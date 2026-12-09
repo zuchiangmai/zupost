@@ -102,17 +102,27 @@ async function upsertReceiptOnCityTab(
   return null;
 }
 
+async function ensureCityBridgeInjected(tabId: number): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "CITY_PULL_STATE" });
+  } catch {
+    await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        files: ["content-scripts/zuchiangmai.js"],
+      })
+      .catch(() => {});
+    await chrome.tabs.sendMessage(tabId, { type: "CITY_PULL_STATE" }).catch(() => {});
+  }
+}
+
 async function pingCityTabsForState(): Promise<number> {
   const tabs = await findCityTabs();
   let pinged = 0;
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
-    try {
-      await chrome.tabs.sendMessage(tab.id, { type: "CITY_PULL_STATE" });
-      pinged += 1;
-    } catch {
-      continue;
-    }
+    await ensureCityBridgeInjected(tab.id);
+    pinged += 1;
   }
   return pinged;
 }
@@ -243,17 +253,18 @@ export default defineBackground(() => {
         };
       }
       case "OPEN_CITY_LOGIN": {
+        const targetUrl = req.cityUrl ?? DEFAULT_CITY_LOGIN_URL;
         const tabs = await findCityTabs();
-        const existing = tabs.find((t) => t.id !== undefined);
-        if (existing && existing.id !== undefined) {
-          await chrome.tabs.update(existing.id, { active: true });
-          if (existing.windowId !== undefined) {
-            await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+        const postTab = tabs.find((t) => t.id !== undefined && typeof t.url === "string" && t.url.includes("/post"));
+        if (postTab && postTab.id !== undefined) {
+          await chrome.tabs.update(postTab.id, { active: true });
+          if (postTab.windowId !== undefined) {
+            await chrome.windows.update(postTab.windowId, { focused: true }).catch(() => {});
           }
-          await chrome.tabs.sendMessage(existing.id, { type: "CITY_PULL_STATE" }).catch(() => {});
-          return { ok: true, openedTabId: existing.id };
+          await ensureCityBridgeInjected(postTab.id);
+          return { ok: true, openedTabId: postTab.id };
         }
-        const created = await chrome.tabs.create({ url: req.cityUrl ?? DEFAULT_CITY_LOGIN_URL, active: true });
+        const created = await chrome.tabs.create({ url: targetUrl, active: true });
         return { ok: true, openedTabId: created.id ?? -1 };
       }
       case "REFRESH_CITY_BRIDGE": {
