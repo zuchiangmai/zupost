@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ROOTS = ["src", "scripts", "test"];
+const ROOTS = ["entrypoints", "src", "scripts", "test"];
 
 function collectTsFiles(dir: string, acc: string[]): void {
   if (!fs.existsSync(dir)) return;
@@ -82,6 +82,8 @@ function findCommentLine(source: string): number | undefined {
 }
 
 const files: string[] = [];
+const configPath = path.resolve(process.cwd(), "wxt.config.ts");
+if (fs.existsSync(configPath)) files.push(configPath);
 for (const r of ROOTS) {
   collectTsFiles(path.resolve(process.cwd(), r), files);
 }

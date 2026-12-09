@@ -1,0 +1,52 @@
+import type {
+  ChannelId,
+  ChannelRunState,
+  CityIdentitySession,
+  CityMaterialItem,
+  PublishJob,
+} from "./composer.ts";
+
+export interface ChannelSessionInfo {
+  readonly channel: ChannelId;
+  readonly signedIn: boolean;
+  readonly activeHandle?: string;
+}
+
+export interface ActiveDeliveryRun {
+  readonly job: PublishJob;
+  readonly startedAt: number;
+  readonly tabGroupId?: number;
+  readonly canonicalUrl?: string;
+  readonly states: Readonly<Record<ChannelId, ChannelRunState>>;
+  readonly noteKey?: string;
+  readonly receiptCount: number;
+}
+
+export interface ClippedSnippet {
+  readonly id: string;
+  readonly text: string;
+  readonly sourceUrl: string;
+  readonly sourceTitle: string;
+  readonly capturedAt: number;
+}
+
+export type ExtensionRequest =
+  | { readonly type: "PING" }
+  | { readonly type: "PROBE_SESSIONS"; readonly channels: readonly ChannelId[] }
+  | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
+  | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId }
+  | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
+  | { readonly type: "GET_DELIVERY_STATE" }
+  | { readonly type: "OPEN_STUDIO"; readonly eventId?: string; readonly draftId?: string }
+  | { readonly type: "GET_CLIPS" }
+  | { readonly type: "CLEAR_CLIP"; readonly id: string }
+  | { readonly type: "BRIDGE_SYNC_CITY"; readonly session: CityIdentitySession; readonly materials: readonly CityMaterialItem[] }
+  | { readonly type: "GET_CACHED_CITY" };
+
+export type ExtensionResponse =
+  | { readonly ok: true; readonly version: string; readonly extensionId: string }
+  | { readonly ok: true; readonly sessions: readonly ChannelSessionInfo[] }
+  | { readonly ok: true; readonly run: ActiveDeliveryRun | null }
+  | { readonly ok: true; readonly clips: readonly ClippedSnippet[] }
+  | { readonly ok: true; readonly session: CityIdentitySession | null; readonly materials: readonly CityMaterialItem[] }
+  | { readonly ok: false; readonly error: string };

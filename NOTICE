@@ -1,0 +1,7 @@
+ZuPost
+Copyright (c) 2026 ZuChiangMai Contributors
+
+This repository includes code adapted from:
+- MultiPost-Extension (https://github.com/leaperone/MultiPost-Extension), licensed under the Apache License, Version 2.0.
+- baoyu-skills (https://github.com/JimLiu/baoyu-skills), licensed under the MIT License.
+- vercel/chatbot (https://github.com/vercel/chatbot), licensed under the Apache License, Version 2.0.

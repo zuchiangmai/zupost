@@ -76,13 +76,13 @@ test("PublishJob and UpsertReceiptRequest preserve Pol provenance, canonical cro
   const receiptReq: UpsertReceiptRequest = {
     cityHost: "zuchiangmai.com",
     draftId: job.draftId,
-    noteKey: job.noteKey,
+    ...(job.noteKey ? { noteKey: job.noteKey } : {}),
     channel: "substack",
     publishedUrl: "https://zuchiangmai.substack.com/p/longevity-biomarkers",
     activeHandle: "zuchiangmai",
     owner: "city",
-    eventId: job.eventId,
-    sourceRefs: job.sourceRefs,
+    ...(job.eventId ? { eventId: job.eventId } : {}),
+    ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),
     archiveDraftWhenComplete: false,
     publishedAt: 1796818800000,
   };

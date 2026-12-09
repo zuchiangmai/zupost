@@ -3,12 +3,38 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ZuChiangMai & Pol multi-platform draft composer browser extension (WXT Manifest V3).",
+  "description": "Independent multi-platform creator publishing browser extension (WXT MV3 + Tiptap + Loro) bridged with zuchiangmai.com identity and material libraries.",
   "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "typecheck": "tsc --noEmit",
     "check:gates": "node --experimental-strip-types scripts/check-gates.ts",
-    "verify:static": "node --experimental-strip-types scripts/check-gates.ts",
+    "verify:static": "node --experimental-strip-types scripts/check-gates.ts && tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "verify": "npm run verify:static && npm test"
+    "verify": "npm run verify:static && npm test && npm run build"
+  },
+  "dependencies": {
+    "@tiptap/extension-link": "^3.35.2",
+    "@tiptap/extension-placeholder": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "loro-crdt": "^1.20.0",
+    "loro-prosemirror": "^0.4.4",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.326",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@wxt-dev/module-react": "^1.1.3",
+    "typescript": "^5.8.3",
+    "vite-plugin-wasm": "^3.4.1",
+    "wxt": "^0.21.5"
   },
   "engines": {
     "node": ">=22.0.0"

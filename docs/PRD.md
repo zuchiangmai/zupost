@@ -76,7 +76,18 @@ flowchart TB
 
 ---
 
-## 4. 分阶段实施路线图
+## 4. 四类不同形态素材（推文 / 文章 / 图文 / 视频）的统一解法
+
+通过 `src/core/format-engine.ts` 将同一份 `Loro` 母稿与城邦素材库统一路由到四类载荷，避免多套内核缝合：
+
+| 内容形态 | 契约载荷 | 处理管道与浏览器注入积木（直接复用 `MultiPost-Extension@5522ca0` + `baoyu-skills@bf1ff07`） |
+|---|---|---|
+| **长文（文章）** | `ArticleWork`（`Tiptap + Loro`） | 语义 HTML 粘贴 + **X 长文按 `blockIndex` 倒序逐段粘贴配图**（防 Draft.js 剥除 `<img>`）；Substack / Medium / LinkedIn Article 走标题框 + ProseMirror 富文本粘贴 + 封面文件框。 |
+| **推文 / 串推** | `ShortPostWork`（`segments[]`） | 按平台字数上限自动切楼（`280` X / `300` Bluesky / `500` Threads），支持 Wave-1 长文正式链接自动回填尾楼；扩展逐楼自动点加楼按钮并挂 `<= 4` 图。 |
+| **图文 / 轮播** | `ShortPostWork`（`media[]` / `deckPdf`） | 按画幅槽（`4:5` / `1:1` / `16:9`）优先取对应裁切变体 `CID`；支持 **`ZuTalk` 金句一键 Canvas 渲染 `4:5` 海报图**；LinkedIn 经 Shadow DOM（`#interop-outlet`）直接粘入讲者 `Deck` 原生 PDF 轮播，Instagram / Reddit 一次性多图 `DataTransfer` 塞入。 |
+| **视频** | `VideoWork` + `AssetRef.stream` | `<= 15 MB` 社媒短视频直走 `File` 喂入 `<input type="file">`（X / Threads / Instagram / YouTube Studio 适配器已就位）；`100 MB+` 完整活动录像经预留的 `AssetRef.stream` 接口在 v2 接入分块流上传，`SequentialRunner` 与界面零重构。 |
+
+## 5. 分阶段实施路线图
 
 | 阶段 | 范围 | 核心交付与验收门槛 |
 |---|---|---|
