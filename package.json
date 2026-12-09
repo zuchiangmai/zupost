@@ -1,0 +1,16 @@
+{
+  "name": "zupost",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ZuChiangMai & Pol multi-platform draft composer browser extension (WXT Manifest V3).",
+  "scripts": {
+    "check:gates": "node --experimental-strip-types scripts/check-gates.ts",
+    "verify:static": "node --experimental-strip-types scripts/check-gates.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "verify": "npm run verify:static && npm test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
