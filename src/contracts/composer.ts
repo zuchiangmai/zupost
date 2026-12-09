@@ -26,39 +26,56 @@ export const V2_RESERVED_CHANNELS = [
   "spotify-pod",
 ] as const;
 
-export type AspectSlot = "1:1" | "4:5" | "16:9" | "9:16" | "2.35:1";
+export type AspectSlot = "1:1" | "4:5" | "16:9" | "1.91:1" | "9:16" | "2.35:1";
 
 export type ChannelSyncMode = "synced" | "customized";
 
 export type ExtensionSurface = "studio" | "side-panel" | "web-bridge";
 
-export type MaterialPool = "archive" | "vault";
+export type MaterialPool = "archive" | "private";
 
-export type MaterialCategory = "photo" | "deck" | "quote" | "note" | "video" | "audio";
+export type MaterialCategory = "image" | "deck" | "audio" | "text" | "video";
 
 export interface CityIdentitySession {
   readonly cityHost: string;
+  readonly cityDid: string;
   readonly viewerDid: string;
   readonly activeEntityId: string;
-  readonly activeEntityKind: "city" | "delegated" | "personal";
+  readonly activeEntityKind: "city" | "delegated" | "me";
   readonly activeEntityName: string;
+  readonly autoCredit: boolean;
   readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+}
+
+export interface DeckChapterSummary {
+  readonly index: number;
+  readonly slide: number;
+  readonly heading: string;
+  readonly paragraphs: readonly string[];
+}
+
+export interface TapeQuoteItem {
+  readonly speaker: string;
+  readonly timeMs: number;
+  readonly timeLabel?: string;
+  readonly text: string;
+  readonly marked?: boolean;
 }
 
 export interface CityMaterialItem {
   readonly id: string;
   readonly ref: string;
   readonly pool: MaterialPool;
-  readonly category: MaterialCategory;
+  readonly kind: MaterialCategory;
   readonly title: string;
   readonly eventId?: string;
   readonly eventTitle?: string;
   readonly collectionId?: string;
+  readonly collectionTitle?: string;
+  readonly usedInActiveDraft?: boolean;
   readonly asset?: AssetRef;
-  readonly deckSlideCount?: number;
-  readonly quoteText?: string;
-  readonly quoteSpeaker?: string;
-  readonly quoteClock?: string;
+  readonly deckPages?: number;
+  readonly inlineQuotes?: readonly TapeQuoteItem[];
   readonly excerpt?: string;
 }
 
@@ -89,6 +106,9 @@ export interface AssetRef {
   readonly size: number;
   readonly width?: number;
   readonly height?: number;
+  readonly origin?: "archive" | "pod" | "local";
+  readonly fromRef?: string;
+  readonly credit?: string;
   readonly source: AssetSource;
   readonly aspectCrops?: Readonly<Partial<Record<AspectSlot, AssetSource>>>;
 }
@@ -96,6 +116,7 @@ export interface AssetRef {
 export interface ArticleFigure {
   readonly blockIndex: number;
   readonly asset: AssetRef;
+  readonly gallery?: readonly AssetRef[];
   readonly caption?: string;
 }
 
@@ -113,6 +134,7 @@ export interface ArticleWork {
 export interface ShortSegment {
   readonly text: string;
   readonly media: readonly AssetRef[];
+  readonly fromRefs?: readonly string[];
 }
 
 export interface ShortPostWork {
@@ -121,7 +143,7 @@ export interface ShortPostWork {
   readonly segments: readonly ShortSegment[];
   readonly tags: readonly string[];
   readonly deckPdf?: AssetRef;
-  readonly community?: string;
+  readonly destinationSubtarget?: string;
 }
 
 export interface VideoWork {
@@ -157,7 +179,9 @@ export interface ChannelOverride {
   readonly tags?: readonly string[];
   readonly excludedCids?: readonly string[];
   readonly extraAssets?: readonly AssetRef[];
-  readonly community?: string;
+  readonly deckPdf?: AssetRef;
+  readonly destinationSubtarget?: string;
+  readonly appendCanonicalFrom?: ChannelId;
 }
 
 export type JobOrigin = "extension" | "web" | "agent";
@@ -171,10 +195,12 @@ export interface PublishJob {
   readonly entityId: string;
   readonly expectedHandles?: Readonly<Partial<Record<ChannelId, string>>>;
   readonly draftId: string;
+  readonly noteKey?: string;
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];
   readonly contentCid: string;
   readonly loroFrontiers?: readonly LoroFrontierRef[];
+  readonly canonicalSourceChannel?: ChannelId;
   readonly targets: readonly ChannelId[];
   readonly work: PublishWork;
   readonly overrides?: Readonly<Record<ChannelId, ChannelOverride>>;
@@ -183,7 +209,14 @@ export interface PublishJob {
 
 export interface PreflightIssue {
   readonly channel: ChannelId;
-  readonly code: "account-mismatch" | "not-signed-in" | "length-limit" | "aspect-ratio" | "compliance-v2";
+  readonly code:
+    | "account-mismatch"
+    | "not-signed-in"
+    | "missing-subtarget"
+    | "missing-visual"
+    | "length-limit"
+    | "aspect-ratio"
+    | "compliance-v2";
   readonly message: string;
   readonly assetCid?: string;
 }
@@ -196,27 +229,47 @@ export interface PreflightHook {
 
 export type ChannelRunState =
   | { readonly state: "idle"; readonly signedIn: boolean; readonly activeHandle?: string; readonly handleMismatch?: boolean }
+  | { readonly state: "awaiting-canonical"; readonly waitingOn: ChannelId }
   | { readonly state: "running"; readonly uploaded: number; readonly total: number }
   | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number }
-  | { readonly state: "published"; readonly publishedUrl: string }
+  | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string }
   | { readonly state: "stopped"; readonly code: "not-signed-in" | "rate-limited" | "dom-changed"; readonly detail: string };
 
-export interface PublishedReceiptPayload {
+export interface UpsertReceiptRequest {
   readonly cityHost: string;
   readonly draftId: string;
+  readonly noteKey?: string;
   readonly channel: ChannelId;
   readonly publishedUrl: string;
   readonly activeHandle?: string;
-  readonly entityId: string;
+  readonly owner: "me" | "city" | "delegated";
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];
+  readonly archiveDraftWhenComplete: boolean;
   readonly publishedAt: number;
+}
+
+export interface PolDataIdentityBridge {
+  getIdentitySession(): Promise<CityIdentitySession | undefined>;
+  listMaterials(filter: {
+    readonly pool: MaterialPool;
+    readonly category?: MaterialCategory;
+    readonly eventId?: string;
+    readonly collectionId?: string;
+    readonly query?: string;
+  }): Promise<readonly CityMaterialItem[]>;
+  readBlobBytes(cid: string, origin: "archive" | "pod"): Promise<Uint8Array | undefined>;
+  loadDeckChapters(itemId: string): Promise<readonly DeckChapterSummary[]>;
+  loadTapeQuotes(itemId: string): Promise<readonly TapeQuoteItem[]>;
+  syncManuscriptLoro(draftId: string, localUpdate: Uint8Array): Promise<Uint8Array>;
+  upsertPublishedReceipt(req: UpsertReceiptRequest): Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
 }
 
 export interface ComposerContext {
   readonly tabId: number;
   readonly job: PublishJob;
   readonly override: ChannelOverride | undefined;
+  readonly canonicalUrl?: string;
   resolveAsset(ref: AssetRef, preferredAspect?: AspectSlot): Promise<File>;
   reportProgress(uploaded: number, total: number): void;
 }
@@ -228,6 +281,8 @@ export interface ComposerAdapter {
   readonly supportedKinds: readonly WorkKind[];
   readonly composeUrl: string;
   readonly loginCookie: { readonly url: string; readonly name: string };
+  readonly requiresSubtarget?: "subreddit" | "publication" | "linkedin-actor";
+  readonly requiresVisualMedia?: boolean;
   readonly maxTitleChars?: number;
   readonly maxSegmentChars?: number;
   readonly maxMediaPerSegment?: number;

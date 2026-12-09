@@ -1,107 +1,86 @@
-# PRD · ZuPost 独立多平台发布扩展（与 zuchiangmai.com 身份及素材库打通）
+# PRD v2 · ZuPost 独立多平台发布扩展（对齐 Pol 素材库细节与普通用户全流程迭代版）
 
 - **远端仓库**：`zuchiangmai/zupost`
-- **产品定位**：独立的多平台内容创作与分发 Chrome 浏览器扩展（基于 `WXT` + Manifest V3 + `Tiptap + Loro`），充分发挥扩展的**独立工作台（Studio Tab）**、**浏览器原生侧边栏（`chrome.sidePanel`）**、**本地免 OAuth 会话复用**与**标签组跨平台富媒体注入**能力；与 `zuchiangmai.com`（`pol`）**仅做「身份」与「数据」两层松耦合打通**。
-- **版本范围**：
-  - **v1 全量实现海外平台矩阵**：X 长文（`x-article`）、X 短帖与多条串推（`x`）、Substack 专栏与 Notes（`substack` / `substack-note`）、Medium（`medium`）、LinkedIn 动态/PDF 幻灯片轮播与长文（`linkedin` / `linkedin-article`）、Threads（`threads`）、Bluesky（`bsky`）、Instagram 组图（`instagram`）、Reddit（`reddit`）、Farcaster（`farcaster`）。
-  - **v2 预留扩展接口（v1 暂不实现）**：国内平台（微信公众号 `wechat-mp`、小红书 `rednote` 及可插拔合规审查钩子 `PreflightHook`）与大体积音视频流（`AssetRef.stream`、`VideoWork / AudioWork`）。
+- **产品定位**：独立的多平台内容创作与分发 Chrome 扩展（`WXT` + Manifest V3 + `Tiptap + Loro`），通过**全屏 `Studio` 工作台**与**Chrome 原生 `Side Panel` 伴随侧边栏**承载完整海外多平台分发体验；与 `zuchiangmai.com`（`pol`）**仅通过 `PolDataIdentityBridge` 打通身份（`did:zu` / 主体权限）与数据（`Archive` & `My Private` 素材库、`Loro` 母稿同步、统一 `post/note` 回执）**。
+- **版本边界**：
+  - **v1 海外全矩阵（11 渠道）**：长文轨（`x-article`、`substack`、`medium`、`linkedin-article`）+ 串推/轮播/社区轨（`x` 串推、`linkedin` PDF 轮播与动态、`threads`、`bsky`、`instagram`、`reddit`、`substack-note`、`farcaster`）。
+  - **v2 接口预留（v1 暂不启用）**：国内平台（`wechat-mp`、`rednote` + `PreflightHook` 合规筛）与百兆流媒体（`AssetRef.stream`、`VideoWork / AudioWork`）。
 
 ---
 
-## 1. 架构边界：为什么「插件独立承载发布能力，与 zuchiangmai.com 仅打通数据与身份」
+## 1. 复盘既有 `pol/market/post`：必须完整继承的 5 项素材库交互细节
 
-1. **避免把第三方社交平台耦合进城邦核心（`pol`）**：海外 10+ 平台的网页写稿台 DOM 选择器、串推切分、PDF/多图上传节奏变化极快。将其完全收敛在独立仓库 `zuchiangmai/zupost` 中，可按浏览器扩展节奏随时独立热修发版，不污染 `pol` 核心代码。
-2. **彻底吃透浏览器扩展原生能力（免 API 费、免配开发者密钥、随处伴随）**：
-   - 无需协调者在大使馆配 X / LinkedIn 昂贵开发者密钥，也无需讲者走繁琐 OAuth 授权，直接在本机复用浏览器已登录的各平台会话（Cookie 100% 留在本机，绝不上传服务器）；
-   - 提供 **`Studio` 全屏工作台标签页**（一次编排 6–10 个海外平台）+ **`chrome.sidePanel` 原生常驻侧边栏**（停在 `x.com`、`substack.com`、`linkedin.com` 或任意资料网页旁直接抽调 `zuchiangmai.com` 素材库填稿，或右键摘录网页图文入母稿）。
-3. **与 `zuchiangmai.com` 只保留三条清晰的数据/身份契约**：
-   - **身份桥（Identity）**：复用 `zuchiangmai.com` 的 `did:zu` 登录态与主体授权（官方号 `ZuChiangMai` / 委托号 `Delegated` / 个人号 `Personal`），校验浏览器当前登录的社交 `@handle` 防串号；
-   - **素材与母稿桥（Data Read & Loro Sync）**：直读 `zuchiangmai.com` 的 **`Archive`（公共活动馆）** 与 **`Vault`（私人数据舱）** 四大素材库（`Photos` 照片、`Decks` 讲者幻灯片拆页、`ZuTalk` 时间戳金句、`Notes` 纪要），并通过 **`Loro`** 双向同步协同母稿与 `svc-agent` 常驻沙盒建议；
-   - **回执桥（Receipt Writeback）**：真人在各海外平台点完发布跳转正式链接瞬间，扩展自动捕获 URL 签回 `zuchiangmai.com` 的 `post/note`，自动点亮活动页、个人 `Garden` 作品集与 `Echo` 互动追踪。
+逐行审查 `pol/market/post/src/client/{article-reference.tsx, article-editor.tsx, crop-sheet.tsx}` 后，既有 `Post` 插件在**城邦素材库消费**上有 5 项极成熟的细节，之前独立原型漏掉了，必须在 `ZuPost` 的 `Studio` 左栏与 `Side Panel` 中 100% 继承：
+
+1. **`Sources (N) | Drafts (M)` 双页签书架 + 三维过滤器（`Filter`）**：
+   - 顶栏一键切换「素材库」与「草稿列表」（支持 `★ Pinned` 置顶过滤、复制草稿协作链接）；
+   - 过滤器整合三个正交维度：**素材空间**（`City Archive` 公共档案馆 vs `My Private` 个人私有舱）、**活动（`Events`）**、**专题（`Collections`）**，以及 **`Credit author on Archive quotes`（自动署名开关 `autoCredit`）**；自动将相机原始文件名（`IMG_4021.JPG`）清洗为活动语境标题。
+2. **五类素材自适应视图 + `Used` 已引用防重角标 + 批量勾选（`Select`）**：
+   - 分类胶囊：`All | Photos | Decks | Audio | Notes`；切到 `Photos` 自动变为高密度双列缩略图墙（`ContactPhotoTile`）；
+   - 凡已被当前母稿或任一单端副本引用过的素材（`usedRefs.has(item.ref)`），卡片右上角即时标出 **`Used`**，防止多图长文重复插图；
+   - 点 `Select` 进入批量模式：勾选多张照片或多条笔记后，一键 **`Merge`（合并入长文）** 或 **`To Thread`（直接拆成多楼串推）**。
+3. **书架内原地深读器（`SideReferenceReader`）——告别「盲插整份文件」**：
+   - **点开 `Deck`（讲者 PDF/PPT）**：上方展示当前页画布与 `P1..P24` 胶片条，下方列出自动提取的章节与段落文字；支持① 单页渲染 `1600px` 高清图 **`+ Insert Slide`**、② 划选任意句子弹出 **`Quote / Insert`**、③ **`Use as LinkedIn / IG Carousel`（直接作为轮播帖文档）**、④ 底部一键 **`Convert Deck to Article`（整份 PPT 转结构化图文初稿，消灭空白画布恐惧）**。
+   - **点开 `ZuTalk Audio`（现场录音）**：支持关键词搜转写与 **`Highlights`（仅看高光句）** 过滤；每条时间戳金句（如 `Dr. Lin · 14:22`）并排提供 **`Quote`（插入正文引用块）** 与 **`Quote Card`（一键生成带声波纹与发言人署名的 `4:5 / 1:1` 金句海报图，直接喂给 Instagram / X / LinkedIn）**。
+4. **段落配图联动与按比例无损裁切（`CropSheet`）**：
+   - 支持从书架直接拖拽（`DRAG_MATERIAL_MIME`）或双图并排成组（`Pair from Archive`）；裁切预设按画幅槽位（`16:9`、`4:5`、`1:1`、`1.91:1`、`9:16`）保存变体 `CID`，裁一次跨所有同比例海外渠道自动共享。
+
+---
+
+## 2. 既有 `pol/market/post` 与 `ZuPost` 没配合好的 5 处断层及修复契约
+
+代码级核对 `pol/market/post/src/{studio.ts, pod-store.ts, units.ts, commands.ts}` 发现 5 处断层，若不对齐会导致运行时直接报错或丢草稿：
+
+| 序号 | `pol` 现有代码断层（根因定位） | 对普通用户的实际破坏 | 跨仓精确修复方案（保持 `pol` 零第三方平台膨胀） |
+|---|---|---|---|
+| **断层 1** | **单篇回执误删草稿与回执碎片化**<br/>`studio.ts:2425-2446` 的 `recordManualPublish` 每次只写单条 receipt，且第 `2446` 行立即执行 **`removeDraftLocal(found.id)`**！ | 用户推了 6 个海外平台，先在 Substack 点发布，回执一写回就把母稿删了！后 5 个平台点发布时报 `Couldn’t find this draft.`，或在 `Garden` 刷出 6 条重复动态。 | 升级为幂等 **`upsertPublishedReceipt`**：同一 `draftId` 绑定唯一 `noteKey`；首个发布平台建 `post/note` 记录，后续平台向同一 `noteKey` 的 `receipts[]` 追加链接，全部目标发完或用户归档时才收起草稿。 |
+| **断层 2** | **四处硬编码 6 平台枚举拦截新渠道**<br/>`units.ts:45`、`model.ts:10`、`pod-store.ts:55`、`commands.ts:111` 写死仅允许 `bsky/farcaster/x/ins/fb/threads`。 | `x-article`、`substack`、`medium`、`linkedin`、`reddit` 的发布回执写回 `pol` 时直接被 schema 校验拒绝。 | `pol` 数据契约将 `ReceiptBody.platform` 放宽为校验 `/^[a-z][a-z0-9-]{0,31}$/` 的 `ChannelId`，`receipts` 上限由 `10` 扩至 `30`（`postNotesUnit` `version: 3`），`variants` 支持按 `AspectSlot` 索引。 |
+| **断层 3** | **跨域存储与非导出私钥隔离**<br/>`chrome-extension://` 与 `https://zuchiangmai.com` 不同源，无法直读 `My Private` 本地加密 OPFS 文件（`ctx.files.read`），更不能把居民 `did:zu` 私钥拷进 `chrome.storage`。 | 扩展切到 `My Private` 素材池读不出图，也无法自己在扩展后台给 `post/note` 签名。 | 私钥 100% 留在 `zuchiangmai.com` 域内：`pol` 提供轻量无界面的 `PolDataIdentityBridge`（经 `externally_connectable` Port 代理 `readBlobBytes` 与 `upsertPublishedReceipt` 签名；公共 `Archive` 与 `Loro` 增量可凭短期会话令牌直读）。 |
+| **断层 4** | **单机草稿孤岛**<br/>`pod-store.ts:154` `DraftStore = local("post/draft")` 仅存单页 IndexedDB，不支持 `Loro`，城邦活动页也无唤醒扩展入口。 | 在城邦里由 PPT 生成的初稿，打开扩展看不到；两边各改各的产生冲突。 | 母稿统一存为 `LoroDoc` 二进制同步单元；在 `zuchiangmai.com` 的 `Events`、`Archive`、`ZuTalk` 与 `Post` 顶栏检测到扩展已安装时，显示一键 **`Open in ZuPost`** 深度带入当前活动过滤条件。 |
+| **断层 5** | **派生串推与轮播丢失 `fromRef` 溯源链**<br/>`studio.ts:2422` 依赖媒体上的 `fromRef` 建立文章与活动素材的双向引用。 | 长文拆成 X 串推或 LinkedIn PDF 轮播后，活动页统计不到该帖引用了哪份讲者 PPT 或谁的录音。 | `AssetRef` 与 `ShortSegment` 全程携带 `fromRef` 与 `credit`，回写 `UpsertReceiptRequest.sourceRefs` 时完整归集进 `post/note.body.from`。 |
+
+---
+
+## 3. 模拟普通用户全流程：发现的 6 个真实卡点与 PRD v2 迭代
+
+模拟一位非技术讲者或社区策展人 **`Alice`**（刚结束清迈 *Longevity Roundtable*，手里有 1 份 12 页 PDF 幻灯片、1 段 `ZuTalk` 录音和几张现场图，想发遍海外平台）走完全流程，针对暴露出的 6 个真实卡点完成迭代：
 
 ```mermaid
-flowchart LR
-  subgraph City["zuchiangmai.com (仅提供身份与数据接口)"]
-    ID["1. 身份与主体权限<br/>did:zu · 官方号/委托号/个人号"]
-    LIB["2. 城邦素材库<br/>Archive 公共馆 + Vault 私人舱<br/>Photos · Decks · ZuTalk 金句 · Notes"]
-    LORO["3. Loro 母稿同步 & svc-agent 沙盒<br/>增量快照同步 · 游标补图/润色建议"]
-    REC["4. post/note 发布回执归档<br/>回流活动页 · Garden · Echo"]
-  end
-
-  subgraph Ext["ZuPost 浏览器扩展 (zuchiangmai/zupost · WXT MV3)"]
-    UI["双原生交互形态<br/>① Studio 全屏三栏工作台<br/>② Chrome Side Panel 伴随侧边栏"]
-    ENG["Tiptap + Loro 编辑与一稿多态引擎<br/>长文 (Full Essay) + 伴生串推/轮播 (Thread & Carousel)"]
-    RUN["SequentialRunner 单标签组执行器<br/>本地登录号防串号校验 · 顺序注入图文 · 原地 Retry/Copy"]
-  end
-
-  subgraph Overseas["v1 海外全平台写稿台 (停在草稿态待真人点发布)"]
-    LONG["长文：X Articles · Substack · Medium · LinkedIn Article"]
-    SHORT["短帖/串推/组图：X Thread · LinkedIn PDF Carousel · Threads · Bluesky · Instagram · Reddit · Farcaster"]
-  end
-
-  ID & LIB <--> UI
-  LORO <--> ENG
-  UI --> ENG --> RUN --> LONG & SHORT
-  LONG & SHORT -->|"捕获正式发布 URL"| REC
+flowchart TB
+  U0["卡点 1 · 冷启动配对繁琐？<br/>→ 解法：从 zuchiangmai.com 活动页点 Open in ZuPost<br/>0ms 免密继承身份并自动锁死该场活动素材池"] --> U1
+  U1["卡点 2 · 面对空白编辑器不会写？<br/>→ 解法：在左栏点开 12 页 PDF Deck 一键 Convert to Article<br/>再点 ZuTalk 高光金句一键生成 4:5 Quote Card 海报"] --> U2
+  U2["卡点 3 · 串推尾楼想挂长文正式链接，但长文还没发？<br/>→ 解法：提供两波智能接力开关 (Append canonical link)<br/>先点发布 Substack/X 长文，插件自动抓正式链接补进 5 大串推尾楼"] --> U3
+  U3["卡点 4 · 缺平台必填子目标导致填稿失败？<br/>→ 解法：发前预检内联补齐 LinkedIn 个人/主页切换、<br/>Substack 专栏域名、Reddit 目标 r/社区、IG 缺图一键补金句卡"] --> U4
+  U4["卡点 5 · 一次弹 8 个网页闪屏卡死电脑？<br/>→ 解法：点 Prepare Drafts 自动呼出右侧常驻 Chrome Side Panel<br/>后台收进 ZuPost 标签组以 concurrency=1 逐个静默填好，未登录平台提前拦截"] --> U5
+  U5["卡点 6 · 逐个点发布后回执散乱或想夜间定时？<br/>→ 解法：每点完一端发布，全部自动归并进城邦同一条 post/note 记录；<br/>需合盖夜间定时发短帖时一键委托回城邦 svc-social 服务端队列"]
 ```
 
----
+### 6 项普通用户流程迭代细则
 
-## 2. 功能需求全集（PRD 模块清单）
-
-### 模块一：直连 `zuchiangmai.com` 素材库（随时可见、可搜、可拖入）
-- **R1.1 双素材池与活动过滤**：在扩展 Studio 左栏及 Chrome Side Panel 内直接切换 `Archive`（公共馆）与 `Vault`（私人舱），按具体活动（如 *Longevity Roundtable*）、专题或关键词筛选。
-- **R1.2 四类素材即取即用**：
-  - **`Photos`（现场照片与图表）**：支持 `16:9` / `4:5` / `1:1` 裁切变体按 `CID` 跨平台自动匹配；
-  - **`Decks`（讲者 PDF/PPT 幻灯片）**：既可拆页插入长文，**也可直接导出整套精选页作为 LinkedIn 原生 PDF 轮播文档或 Instagram `4:5` 轮播组图**；
-  - **`ZuTalk Quotes`（录音时间戳金句）**：按发言人与时间列出金句，一键作为引用块插入长文，或变成 X / Threads / Bluesky 串推开篇金句与声波配图；
-  - **`Notes`（活动纪要）**：一键调取同场活动纪要作为母稿底稿。
-- **R1.3 网页随手摘录（利用扩展 `contextMenus` 能力）**：在任意外部网页选中引文或图片右键 `Save to ZuPost Draft`，直接进入当前母稿参考池。
-
-### 模块二：`Tiptap + Loro` 母稿协同与「一稿双轨派生」
-- **R2.1 `Tiptap + Loro` 单一状态树**：使用 `loro-crdt` + `loro-prosemirror`（`LoroSyncPlugin` + `LoroUndoPlugin`）。`doc.getMap("doc")` 存母稿，`doc.getMap("overrides")` 存各海外渠道定制副本与 `baseFrontiers`，`doc.getList("suggestions")` 存 `svc-agent` 常驻沙盒挂出的补图/润色建议（以原生 ProseMirror `Decoration` 展示 **`Accept` / `Dismiss`**，绝不覆盖人写文字）。
-- **R2.2 海外「长文 + 伴生串推/轮播」双轨自动派生（English Creator Suite 核心工作流）**：
-  - 一篇完整图文母稿自动喂给**长文轨**（`X Articles`、`Substack`、`Medium`、`LinkedIn Article`）；
-  - 同时自动提取核心论点与图表生成**社媒传播轨**（`X Thread` 多条串推、`Bluesky` / `Threads` 串推、`LinkedIn` PDF 幻灯片帖子、`Instagram` `4:5` 组图、`Substack Note` 引流短帖、`Reddit` 社区帖）；
-  - 每个渠道默认标为 **`Synced`（随母稿联动）**，手动微调某端开头 Hook 或单换一张 `Archive` 幻灯片后变为 **`Customized`**（支持一键 **`Reset`** 恢复联动）。
-
-### 模块三：利用扩展能力的四项关键机制
-- **R3.1 双形态协同（`Studio Tab` + `Chrome Side Panel`）**：
-  - 批量多平台分发用 **Studio 全屏工作台**；
-  - 用户已经在逛 `x.com`、`substack.com`、`linkedin.com` 或 `zuchiangmai.com` 时，点右上角图标呼出 **Chrome 原生 `Side Panel`**，无需离开当前网页即可浏览城邦素材库、查看各端投递进度或一键填充当前标签页（`Fill Current Tab`）。
-- **R3.2 本地登录号实时探测与防串号拦截**：扩展本地只读检查各海外平台当前登录状态与 `@handle`；若当前切换为 `ZuChiangMai` 官方身份，但 Chrome 里 Instagram 或 X 登录的是 `@alice` 个人号，直接标出 **`Account Mismatch`** 拦截误发。
-- **R3.3 单标签组顺序注入与原地逃生舱**：点 `Prepare Drafts` 后，扩展把新建的海外写稿页收拢进名为 `ZuPost` 的彩色 Chrome 标签组，按序填入富文本、串推分段与高清图片/PDF（如 X 长文倒序按块贴图防丢图、X/Threads/Bluesky 自动点 `+` 展开多楼层串推并挂图）；全部停在草稿或待发框；单端若因网页改版超时，不阻塞其余平台，原地提供 **`Retry`** + **`Copy`**。
-- **R3.4 自动抓回执回写城邦**：真人在打开的标签页亲手点 `Publish / Post` 后，扩展监听正式帖子 URL 并自动写回 `zuchiangmai.com`，关联原活动与素材引用链。
-
-### 模块四：v2 预留接口（国内平台与音视频流，v1 零界面负担）
-- **R4.1 国内平台与可插拔预检钩子（`PreflightHook`）**：`ComposerAdapter` 保留 `region: "overseas" | "domestic"`，`PreflightHook` 预留发前检查插槽——v1 仅挂载长度/画幅/串号检查，v2 接入 `wechat-mp` 与 `rednote` 时直接插入敏感词改写、二维码图过滤与微信 `500ms` 同源换链积木，核心架构零改动。
-- **R4.2 百兆音视频分块流（`AssetRef.stream`）**：`PublishWork` 预留 `VideoWork` 与 `AudioWork`，v2 对接 YouTube、Spotify for Creators 及国内视频号/小宇宙。
+1. **零登录冷启动与活动上下文直达**：绝不在扩展里弹恢复密钥或服务器地址输入框。浏览器已开过 `zuchiangmai.com` 即 `0ms` 自动认出身份；从城邦任意活动或 `ZuTalk` 点 `Open in ZuPost`，打开 `Studio` 时左栏已自动切好 `City Archive · Event: Longevity Roundtable`。
+2. **「PPT 转初稿 + 录音转金句卡」双破冰器**：针对普通人怕空白页、Instagram 缺竖图的痛点，左栏点击讲者 Deck 可直接转图文初稿或整套挂为 LinkedIn PDF 轮播；点击 `ZuTalk` 金句可一键渲染 `4:5` 声波金句卡喂给 Instagram 与 X 首图。
+3. **两波智能接力（`Canonical Link Relay`）**：海外创作者标准打法是「先发 Substack / X 长文拿正式链接，再发 X Thread / Bluesky / Threads / LinkedIn / Substack Note 在尾楼附长文链接导流」。开启 `Append canonical link from Substack` 后：
+   - 第一波先备好长文草稿；
+   - Alice 在 Substack 点下 `Publish` 的瞬间，插件捕获 `https://zuchiangmai.substack.com/p/...`，**自动把该正式链接填入其余串推尾楼并完成注入**！
+4. **海外各平台必填子目标（`Subtarget`）发前内联补齐**：
+   - `LinkedIn`：明确选择以 `Personal Profile` 还是所管理的 `ZuChiangMai Organization Page` 身份发帖；
+   - `Reddit`：发前必填 `Subreddit`（如 `r/longevity`），避免跳到 `reddit.com/submit` 因未选社区无法落草稿；
+   - `Substack`：多专栏作者显式绑定目标二级域名；
+   - `Instagram`：纯文字帖勾选 IG 时，发前直接提示 `Needs 1 image` 并提供一键选用 `Archive` 首图或生成 `Quote Card`。
+5. **常驻 `Chrome Side Panel` 指挥台 + 单并发静默标签组（杜绝闪屏风暴）**：
+   - 点 `Prepare Drafts` 时自动呼出浏览器右侧原生 `Side Panel` 并锁定为全局指挥台，无论左侧切到哪个社交平台标签页，指挥台始终不动；
+   - 新建标签页折叠进 `ZuPost` 标签组并严格按 `concurrency = 1` 顺序后台填稿，未登录的平台在发前直接标 `Sign In` 拦截，绝不乱弹一堆无效登录页。
+6. **统一回执归并与服务端定时分工**：
+   - 多端发布链接全部聚合回 `zuchiangmai.com` 同一条 `post/note`（活动页与 `Garden` 显示干净的一帖多标：`Substack ↗ · X Article ↗ · LinkedIn ↗ · Bluesky ↗`）；
+   - 需要半夜合盖定时发的纯短帖（已绑城邦 OAuth 的 X / Bluesky / Farcaster），提供 `Schedule on Server` 一键转交 `pol` 现有 `svc-social` 队列，职责清晰不重造轮子。
 
 ---
 
-## 3. v1 海外全平台适配器规格矩阵
+## 4. 分阶段实施路线图
 
-| 渠道 (`ChannelId`) | 体裁分类 | 目标写稿入口 | 选用的扩展能力积木与注入方式 |
-|---|---|---|---|
-| **`x-article`** | 长文 (`article`) | `x.com/compose/articles` | `16:9` 封面 `DataTransfer` 喂入文件框 + Draft.js 纯文本 HTML 粘贴建块 + **按 `blockIndex` 倒序逐段合成粘贴配图**（零索引漂移）。 |
-| **`substack`** | 长文 (`article`) | `*.substack.com/publish/post` | 受控框填 Title / Subtitle + ProseMirror 注入语义 HTML 与高清段落图。 |
-| **`medium`** | 长文 (`article`) | `medium.com/new-story` | 注入 Title / Subtitle 与语义段落 HTML + 按段上传原图。 |
-| **`linkedin-article`** | 长文 (`article`) | `linkedin.com/post/new` | 上传 `16:9` 封面横幅 + Headline + ProseMirror 正文与图表。 |
-| **`x`** | 短帖 / 串推 (`short`) | `x.com/compose/post` | 首楼填入 Hook 与配图，多楼层自动触发添加下一条串推框（`Add post`）逐层填入文字与最多 4 图/楼（免除 X API 费用）。 |
-| **`linkedin`** | 动态 / 轮播 (`short`) | `linkedin.com/feed` | 支持普通多图帖，或**直接将 `Archive` 里的讲者 `Deck` PDF 通过 `DataTransfer` 喂给 LinkedIn 文档上传框生成原生左右滑动轮播帖**。 |
-| **`threads`** | 短帖 / 串推 (`short`) | `threads.net` | 自动展开多楼层串推编辑器，按层注入 `<= 500` 字文本与 `4:5` 配图。 |
-| **`bsky`** | 短帖 / 串推 (`short`) | `bsky.app` | 按 `300` 字切分串推楼层，逐层注入文本、图片及无障碍 `alt` 描述。 |
-| **`instagram`** | 组图 (`short`) | `instagram.com` | 调起网页版新建帖子弹窗，一次性喂入最多 10 张 `4:5` / `1:1` 裁切图并填入 Caption 与 Hashtags。 |
-| **`reddit`** | 社区帖 (`short` / `article`) | `reddit.com/submit` | 预选目标 Subreddit（如 `r/longevity`），填入标题、富文本正文或多图 Gallery。 |
-| **`substack-note` / `farcaster`** | 短帖 (`short`) | `substack.com/notes` · `warpcast.com` | 注入引流金句短帖与精选图表，与已发布长文互相导流。 |
-
----
-
-## 4. 分阶段里程碑
-
-| 里程碑 | 交付重点 | 验收门槛 |
+| 阶段 | 范围 | 核心交付与验收门槛 |
 |---|---|---|
-| **M1 · 数据身份桥 + 扩展双形态骨架 + 四大主力海外端** | 1. 打通 `zuchiangmai.com` `did:zu` 身份与 `Archive / Vault` 素材库直读；<br/>2. WXT 扩展 `Studio` 三栏工作台 + `chrome.sidePanel` 伴随侧边栏 + `Tiptap + Loro` 母稿同步；<br/>3. 跑通 **`x-article`**、**`x`（含串推）**、**`substack`**、**`linkedin`（含 PDF 轮播）** + URL 回执回写 `Pol`。 | 从 `zuchiangmai.com` 活动选幻灯片与 `ZuTalk` 金句成稿，一键在 `ZuPost` 标签组填好 X 长文、X 串推、Substack 与 LinkedIn 轮播草稿，发布后回执自动出现在城邦 `Garden`。 |
-| **M2 · 海外全矩阵补齐（11 渠道全通）与网页摘录** | 补齐 **`medium`**、**`linkedin-article`**、**`threads`**、**`bsky`**、**`instagram`**、**`reddit`**、**`substack-note`**、**`farcaster`** 适配器 + 右键网页摘录素材入稿。 | 一篇圆桌母稿可同时自动派生海外 4 大长文平台 + 7 大社媒串推/组图平台草稿，单端报错原地 `Retry / Copy` 不阻塞全局。 |
-| **M3 · 常驻沙盒 `svc-agent` 自动整稿建议与信箱唤醒** | `svc-agent` 监听新素材入库向 `LoroDoc` 挂出游标补图/改句建议（`Accept / Dismiss`），并支持签名 `PublishJob` 唤醒扩展提前备草稿。 | 活动结束后沙盒自动配好初稿与多端串推草案，运营打开 Studio 核对点一次即可备齐全部海外草稿。 |
-| **M4（v2）· 国内平台（公众号 / 小红书 + 合规钩子）与音视频流** | 插入 `PreflightHook` 国内合规模块、上架 `wechat-mp` 与 `rednote` 适配器；解锁 `AssetRef.stream` 视频/播客分发。 | 核心 `SequentialRunner` 与 `Studio / Side Panel` 零架构返工接入国内双端与音视频平台。 |
+| **M1 · `Pol` 五处契约对齐 + 扩展双形态 + 四大海外主力端** | `pol`（`units.ts` v3 任意 `ChannelId`、`upsertPublishedReceipt` 不误删草稿、`PolDataIdentityBridge`、`Open in ZuPost` 按钮）+ `zupost`（`Studio` 完整继承 5 大素材库交互、`Side Panel`、`Tiptap + Loro`、**`x-article`**、**`x` 串推**、**`substack`**、**`linkedin` PDF 轮播**） | 从 `zuchiangmai.com` 活动页点 `Open in ZuPost`，把讲者 PPT 转长文并挑金句卡，开启长文链接接力，一键备好 Substack、X 长文、X 串推与 LinkedIn 轮播，全部发布后在城邦 `Garden` 聚合为同一条带 4 平台徽章与 `Archive` 溯源链的回执。 |
+| **M2 · 海外 11 渠道全满贯与网页右键摘录** | `zupost` 补齐 **`medium`**、**`linkedin-article`**、**`threads`**、**`bsky`**、**`instagram`**、**`reddit`（含 Subreddit 选择）**、**`substack-note`**、**`farcaster`** + 外部网页右键摘录引文/图片入母稿。 | 11 个海外渠道全通，单并发静默填稿不闪屏，单端报错原地 `Retry / Copy` 兜底。 |
+| **M3 · 常驻沙盒 `svc-agent` 协同建议与唤醒** | `svc-agent` 通过 `Loro` 稳定游标向母稿挂出新入库照片与串推润色建议（`Accept / Dismiss`），支持签名任务唤醒扩展备稿。 | 活动刚结束沙盒已在后台拼好图文初稿与双轨草案，人打开 `Studio` 审阅点一次即发遍海外。 |
+| **M4（v2）· 国内平台（公众号 / 小红书 + `PreflightHook`）与音视频流** | 挂载国内敏感词/二维码图 `PreflightHook`，接入 `wechat-mp` 与 `rednote` 适配器；启用 `AssetRef.stream` 音视频上传。 | 核心架构、城邦数据桥与 `Studio / Side Panel` 零返工扩展至国内与音视频平台。 |

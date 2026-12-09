@@ -4,6 +4,7 @@ import {
   isValidChannelId,
   type PublishJob,
   resolveChannelSyncMode,
+  type UpsertReceiptRequest,
   V1_OVERSEAS_CHANNELS,
   V2_RESERVED_CHANNELS,
 } from "../src/contracts/composer.ts";
@@ -20,9 +21,9 @@ test("V1 overseas and V2 reserved channel identifiers conform to CHANNEL_ID_PATT
   assert.equal(isValidChannelId("-bad"), false);
 });
 
-test("PublishJob bridges zuchiangmai identity, source material refs, Loro frontiers, and overseas multi-format overrides", () => {
+test("PublishJob and UpsertReceiptRequest preserve Pol provenance, canonical cross-linking, and unified noteKey receipts", () => {
   const job: PublishJob = {
-    jobId: "job-overseas-01",
+    jobId: "job-overseas-02",
     origin: "extension",
     surface: "studio",
     cityHost: "zuchiangmai.com",
@@ -35,11 +36,13 @@ test("PublishJob bridges zuchiangmai identity, source material refs, Loro fronti
       linkedin: "zuchiangmai",
     },
     draftId: "draft-01",
+    noteKey: "20261209-longevity",
     eventId: "ev-longevity-roundtable",
     sourceRefs: ["arc:deck-01", "arc:quote-04"],
     contentCid: "bafkreiexample",
     loroFrontiers: [{ peer: "1029384756", counter: 42 }],
-    targets: ["x-article", "substack", "medium", "x", "linkedin", "bsky", "threads"],
+    canonicalSourceChannel: "substack",
+    targets: ["substack", "x-article", "medium", "x", "linkedin", "bsky", "reddit"],
     work: {
       kind: "article",
       title: "Longevity Biomarkers in Clinical Practice",
@@ -53,15 +56,40 @@ test("PublishJob bridges zuchiangmai identity, source material refs, Loro fronti
       x: {
         mode: "customized",
         workKind: "short",
+        appendCanonicalFrom: "substack",
         segments: [
-          { text: "1/ Fasting glucose misses early metabolic drift by years.", media: [] },
-          { text: "2/ Pairing quarterly ApoB with 14-day post-meal curves changes prevention.", media: [] },
+          {
+            text: "1/ Fasting glucose misses early metabolic drift by years.",
+            media: [],
+            fromRefs: ["arc:quote-04"],
+          },
         ],
+      },
+      reddit: {
+        mode: "customized",
+        workKind: "short",
+        destinationSubtarget: "r/longevity",
       },
     },
   };
-  assert.equal(job.targets.length, 7);
+
+  const receiptReq: UpsertReceiptRequest = {
+    cityHost: "zuchiangmai.com",
+    draftId: job.draftId,
+    noteKey: job.noteKey,
+    channel: "substack",
+    publishedUrl: "https://zuchiangmai.substack.com/p/longevity-biomarkers",
+    activeHandle: "zuchiangmai",
+    owner: "city",
+    eventId: job.eventId,
+    sourceRefs: job.sourceRefs,
+    archiveDraftWhenComplete: false,
+    publishedAt: 1796818800000,
+  };
+
+  assert.equal(job.canonicalSourceChannel, "substack");
   assert.equal(resolveChannelSyncMode(job.overrides?.["x-article"]), "synced");
-  assert.equal(resolveChannelSyncMode(job.overrides?.x), "customized");
-  assert.equal(job.overrides?.x?.workKind, "short");
+  assert.equal(job.overrides?.x?.appendCanonicalFrom, "substack");
+  assert.equal(job.overrides?.reddit?.destinationSubtarget, "r/longevity");
+  assert.equal(receiptReq.archiveDraftWhenComplete, false);
 });
