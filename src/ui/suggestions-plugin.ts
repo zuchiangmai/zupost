@@ -38,6 +38,7 @@ export function buildSuggestionDecorations(
   doc: ProseMirrorNode,
   suggestions: readonly StoredSuggestion[],
   onResolve: (id: string, accept: boolean) => void,
+  labels?: { readonly accept: string; readonly dismiss: string },
 ): SuggestionsPluginState {
   const decos: Decoration[] = [];
   const positioned: PositionedSuggestion[] = [];
@@ -67,12 +68,12 @@ export function buildSuggestionDecorations(
           const acceptBtn = document.createElement("button");
           acceptBtn.type = "button";
           acceptBtn.className = "zp-suggest-btn accept";
-          acceptBtn.textContent = "Accept";
+          acceptBtn.textContent = labels?.accept ?? "Accept";
           acceptBtn.onclick = () => onResolve(s.id, true);
           const dismissBtn = document.createElement("button");
           dismissBtn.type = "button";
           dismissBtn.className = "zp-suggest-btn";
-          dismissBtn.textContent = "Dismiss";
+          dismissBtn.textContent = labels?.dismiss ?? "Dismiss";
           dismissBtn.onclick = () => onResolve(s.id, false);
           wrap.append(label, acceptBtn, dismissBtn);
           return wrap;

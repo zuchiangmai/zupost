@@ -41,12 +41,20 @@ export type ExtensionRequest =
   | { readonly type: "GET_CLIPS" }
   | { readonly type: "CLEAR_CLIP"; readonly id: string }
   | { readonly type: "BRIDGE_SYNC_CITY"; readonly session: CityIdentitySession; readonly materials: readonly CityMaterialItem[] }
-  | { readonly type: "GET_CACHED_CITY" };
+  | { readonly type: "GET_CACHED_CITY" }
+  | { readonly type: "OPEN_CITY_LOGIN"; readonly cityUrl?: string }
+  | { readonly type: "REFRESH_CITY_BRIDGE" };
 
 export type ExtensionResponse =
   | { readonly ok: true; readonly version: string; readonly extensionId: string }
   | { readonly ok: true; readonly sessions: readonly ChannelSessionInfo[] }
   | { readonly ok: true; readonly run: ActiveDeliveryRun | null }
   | { readonly ok: true; readonly clips: readonly ClippedSnippet[] }
-  | { readonly ok: true; readonly session: CityIdentitySession | null; readonly materials: readonly CityMaterialItem[] }
+  | {
+      readonly ok: true;
+      readonly session: CityIdentitySession | null;
+      readonly materials: readonly CityMaterialItem[];
+      readonly connected?: boolean;
+    }
+  | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: false; readonly error: string };

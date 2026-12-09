@@ -7,11 +7,14 @@ import type {
   TapeQuoteItem,
 } from "../contracts/composer.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
+import type { MessageKey } from "./i18n.ts";
 
 export interface MaterialShelfProps {
   readonly materials: readonly CityMaterialItem[];
   readonly usedRefs: ReadonlySet<string>;
   readonly eventTitle: string;
+  readonly activeDraftTitle: string;
+  readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onInsertText: (text: string, fromRef?: string) => void;
   readonly onInsertQuote: (quote: TapeQuoteItem, fromRef: string) => void;
   readonly onAttachQuoteCard: (asset: AssetRef) => void;
@@ -24,6 +27,8 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
     materials,
     usedRefs,
     eventTitle,
+    activeDraftTitle,
+    t,
     onInsertText,
     onInsertQuote,
     onAttachQuoteCard,
@@ -58,10 +63,10 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
       <aside className="zp-shelf">
         <div className="zp-kicker">
           <button type="button" className="zp-btn" onClick={() => setFocusedDeck(null)}>
-            Back to Sources
+            {t("shelf.backSources")}
           </button>
           <span className="zp-badge zp-badge-soft">
-            Slide {slidePage} / {pages}
+            {t("shelf.slidePage", { page: slidePage, total: pages })}
           </span>
         </div>
 
@@ -81,19 +86,19 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
         </div>
 
         <div className="zp-mat-quote">
-          {focusedDeck.excerpt ?? `Slide ${slidePage} visual chart and summary notes.`}
+          {focusedDeck.excerpt ?? focusedDeck.title}
         </div>
 
         <div className="zp-bar-group">
           <button
             type="button"
             className="zp-btn zp-btn-primary"
-            onClick={() => onInsertText(`[Slide P${slidePage}] ${focusedDeck.excerpt ?? focusedDeck.title}`, focusedDeck.ref)}
+            onClick={() => onInsertText(`[P${slidePage}] ${focusedDeck.excerpt ?? focusedDeck.title}`, focusedDeck.ref)}
           >
-            Insert Slide
+            {t("shelf.insertSlide")}
           </button>
           <button type="button" className="zp-btn" onClick={() => onUseDeckForLinkedIn(focusedDeck)}>
-            PDF Carousel
+            {t("shelf.pdfCarousel")}
           </button>
         </div>
       </aside>
@@ -103,7 +108,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
   return (
     <aside className="zp-shelf">
       <div className="zp-kicker">
-        <div className="zp-seg" role="tablist" aria-label="Shelf">
+        <div className="zp-seg" role="tablist" aria-label={t("shelf.sources", { count: materials.length })}>
           <button
             type="button"
             role="tab"
@@ -111,7 +116,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
             className={`zp-seg-btn${pane === "sources" ? " on" : ""}`}
             onClick={() => setPane("sources")}
           >
-            Sources ({materials.length})
+            {t("shelf.sources", { count: materials.length })}
           </button>
           <button
             type="button"
@@ -120,7 +125,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
             className={`zp-seg-btn${pane === "drafts" ? " on" : ""}`}
             onClick={() => setPane("drafts")}
           >
-            Drafts (1)
+            {t("shelf.drafts")}
           </button>
         </div>
 
@@ -129,7 +134,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
           className="zp-btn"
           onClick={() => setPool((p) => (p === "all" ? "archive" : p === "archive" ? "private" : "all"))}
         >
-          {pool === "all" ? "All Pools" : pool === "archive" ? "Archive" : "Private"}
+          {pool === "all" ? t("shelf.poolAll") : pool === "archive" ? t("shelf.poolArchive") : t("shelf.poolPrivate")}
         </button>
       </div>
 
@@ -140,24 +145,24 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
             className="zp-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search materials…"
+            placeholder={t("shelf.searchPlaceholder")}
             style={{ marginBottom: 8 }}
           />
 
           <div className="zp-kicker">
-            <span>City Archive · {eventTitle}</span>
-            <span>Auto-Credit</span>
+            <span>{t("shelf.archiveHeader", { event: eventTitle })}</span>
+            <span>{t("shelf.autoCredit")}</span>
           </div>
 
-          <div className="zp-pill-wrap" role="tablist" aria-label="Material kind">
+          <div className="zp-pill-wrap" role="tablist" aria-label={t("shelf.catAll")}>
             {(
               [
-                ["all", "All"],
-                ["deck", "Decks"],
-                ["audio", "Audio"],
-                ["image", "Photos"],
-                ["text", "Notes"],
-                ["video", "Video"],
+                ["all", t("shelf.catAll")],
+                ["deck", t("shelf.catDeck")],
+                ["audio", t("shelf.catAudio")],
+                ["image", t("shelf.catImage")],
+                ["text", t("shelf.catText")],
+                ["video", t("shelf.catVideo")],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -181,16 +186,19 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
                 <div className="zp-kicker">
                   <span>
                     {item.kind === "deck"
-                      ? `Deck · ${item.deckPages ?? 8} Slides`
+                      ? t("shelf.deckMeta", { pages: item.deckPages ?? 8 })
                       : item.kind === "audio"
-                        ? `ZuTalk · ${firstQuote?.speaker ?? "Audio"} ${firstQuote?.timeLabel ?? ""}`
+                        ? t("shelf.audioMeta", {
+                            speaker: firstQuote?.speaker ?? "ZuTalk",
+                            time: firstQuote?.timeLabel ?? "",
+                          })
                         : item.kind === "video"
-                          ? "Video · Clip / Stream"
+                          ? t("shelf.videoMeta")
                           : item.pool === "private"
-                            ? "Photo · My Private"
-                            : "Archive Note"}
+                            ? t("shelf.privatePhoto")
+                            : t("shelf.archiveNote")}
                   </span>
-                  {isUsed ? <span className="zp-badge zp-badge-soft">Used</span> : null}
+                  {isUsed ? <span className="zp-badge zp-badge-soft">{t("shelf.used")}</span> : null}
                 </div>
 
                 {firstQuote ? (
@@ -210,16 +218,16 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
                           setFocusedDeck(item);
                         }}
                       >
-                        Slides
+                        {t("shelf.slidesBtn")}
                       </button>
                       <button type="button" className="zp-btn" onClick={() => onConvertDeckToArticle(item)}>
-                        To Article
+                        {t("shelf.toArticleBtn")}
                       </button>
                     </>
                   ) : item.kind === "audio" && firstQuote ? (
                     <>
                       <button type="button" className="zp-btn" onClick={() => onInsertQuote(firstQuote, item.ref)}>
-                        Quote
+                        {t("shelf.quoteBtn")}
                       </button>
                       <button
                         type="button"
@@ -232,7 +240,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
                           }).then(onAttachQuoteCard);
                         }}
                       >
-                        Quote Card
+                        {t("shelf.quoteCardBtn")}
                       </button>
                     </>
                   ) : (
@@ -241,7 +249,7 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
                       className="zp-btn"
                       onClick={() => onInsertText(item.excerpt ?? item.title, item.ref)}
                     >
-                      Insert
+                      {t("shelf.insertBtn")}
                     </button>
                   )}
                 </div>
@@ -252,10 +260,10 @@ export function MaterialShelf(props: MaterialShelfProps): ReactNode {
       ) : (
         <div className="zp-mat-row">
           <div className="zp-kicker">
-            <span>Loro Synced</span>
-            <span className="zp-badge zp-badge-ok">Active</span>
+            <span>{t("shelf.loroSynced")}</span>
+            <span className="zp-badge zp-badge-ok">{t("shelf.active")}</span>
           </div>
-          <div className="zp-mat-title">Longevity Biomarkers in Clinical Practice</div>
+          <div className="zp-mat-title">{activeDraftTitle}</div>
         </div>
       )}
     </aside>

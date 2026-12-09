@@ -47,16 +47,23 @@ function buildComposeUrl(adapter: ComposerAdapter, job: PublishJob): string {
   return adapter.composeUrl;
 }
 
+export interface RunnerBridgeCallbacks {
+  readonly onReceipt: (
+    req: UpsertReceiptRequest,
+  ) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
+  readonly readBlobBytes?: (cid: string, origin: "archive" | "pod") => Promise<Uint8Array | undefined>;
+}
+
 export class SequentialRunner {
   private activeRun: ActiveDeliveryRun | null = null;
   private readonly tabToChannel = new Map<number, ChannelId>();
   private readonly idempotency = new Map<string, string>();
   private readonly onReceipt: (req: UpsertReceiptRequest) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
+  private readonly readBlobBytes: ((cid: string, origin: "archive" | "pod") => Promise<Uint8Array | undefined>) | undefined;
 
-  constructor(
-    onReceipt: (req: UpsertReceiptRequest) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>,
-  ) {
-    this.onReceipt = onReceipt;
+  constructor(callbacks: RunnerBridgeCallbacks) {
+    this.onReceipt = callbacks.onReceipt;
+    this.readBlobBytes = callbacks.readBlobBytes;
   }
 
   getState(): ActiveDeliveryRun | null {
@@ -222,7 +229,12 @@ export class SequentialRunner {
         job,
         override: job.overrides?.[channel],
         ...(this.activeRun.canonicalUrl ? { canonicalUrl: this.activeRun.canonicalUrl } : {}),
-        resolveAsset: (ref, aspect) => resolveAssetToFile(ref, aspect),
+        resolveAsset: (ref, aspect) =>
+          resolveAssetToFile(
+            ref,
+            aspect,
+            this.readBlobBytes ? { readBlobBytes: this.readBlobBytes } : undefined,
+          ),
         reportProgress: (uploaded, total) => {
           this.patchState(channel, { state: "running", uploaded, total });
         },

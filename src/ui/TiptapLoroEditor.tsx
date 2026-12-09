@@ -15,6 +15,9 @@ import {
 export interface TiptapLoroEditorProps {
   readonly loroDoc: LoroDocType;
   readonly initialHtml: string;
+  readonly placeholder: string;
+  readonly acceptLabel: string;
+  readonly dismissLabel: string;
   readonly suggestions: readonly StoredSuggestion[];
   readonly onEditorReady?: (editor: Editor) => void;
   readonly onUpdateContent: (html: string, plainText: string) => void;
@@ -22,7 +25,17 @@ export interface TiptapLoroEditorProps {
 }
 
 export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
-  const { loroDoc, initialHtml, suggestions, onEditorReady, onUpdateContent, onResolveSuggestion } = props;
+  const {
+    loroDoc,
+    initialHtml,
+    placeholder,
+    acceptLabel,
+    dismissLabel,
+    suggestions,
+    onEditorReady,
+    onUpdateContent,
+    onResolveSuggestion,
+  } = props;
   const seededRef = useRef(false);
 
   const collabExtension = useMemo(
@@ -49,7 +62,7 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
         openOnClick: false,
       }),
       Placeholder.configure({
-        placeholder: "Write your manuscript, or insert slides and ZuTalk quotes from the Archive shelf…",
+        placeholder,
       }),
       collabExtension,
     ],
@@ -76,19 +89,24 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
     if (!editor) return;
     const applyDecos = () => {
       if (editor.isDestroyed) return;
-      const state = buildSuggestionDecorations(editor.state.doc, suggestions, (id, accept) => {
-        const target = suggestions.find((s) => s.id === id);
-        if (accept && target?.proposedText) {
-          editor.chain().focus().insertContent(`<p>${target.proposedText}</p>`).run();
-        }
-        onResolveSuggestion(id, accept);
-      });
+      const state = buildSuggestionDecorations(
+        editor.state.doc,
+        suggestions,
+        (id, accept) => {
+          const target = suggestions.find((s) => s.id === id);
+          if (accept && target?.proposedText) {
+            editor.chain().focus().insertContent(`<p>${target.proposedText}</p>`).run();
+          }
+          onResolveSuggestion(id, accept);
+        },
+        { accept: acceptLabel, dismiss: dismissLabel },
+      );
       const tr = editor.state.tr.setMeta(suggestionsPluginKey, state);
       editor.view.dispatch(tr);
     };
     const timer = setTimeout(applyDecos, 40);
     return () => clearTimeout(timer);
-  }, [editor, suggestions, onResolveSuggestion]);
+  }, [acceptLabel, dismissLabel, editor, suggestions, onResolveSuggestion]);
 
   return (
     <div className="zp-tiptap-surface">

@@ -132,7 +132,7 @@ export async function fetchCityBridgeState(): Promise<{
   if (res.ok && "session" in res && res.session) {
     return {
       session: res.session,
-      materials: res.materials.length > 0 ? res.materials : DEFAULT_CITY_MATERIALS,
+      materials: res.materials,
       connected: true,
     };
   }
@@ -141,6 +141,68 @@ export async function fetchCityBridgeState(): Promise<{
     materials: DEFAULT_CITY_MATERIALS,
     connected: false,
   };
+}
+
+export async function refreshCityBridgeState(): Promise<{
+  readonly session: CityIdentitySession;
+  readonly materials: readonly CityMaterialItem[];
+  readonly connected: boolean;
+  readonly runtimeAvailable: boolean;
+}> {
+  if (!hasChromeRuntime()) {
+    return {
+      session: DEFAULT_CITY_SESSION,
+      materials: DEFAULT_CITY_MATERIALS,
+      connected: false,
+      runtimeAvailable: false,
+    };
+  }
+  const res = await sendExtensionRequest({ type: "REFRESH_CITY_BRIDGE" });
+  if (res.ok && "session" in res && res.session) {
+    return {
+      session: res.session,
+      materials: res.materials,
+      connected: true,
+      runtimeAvailable: true,
+    };
+  }
+  return {
+    session: DEFAULT_CITY_SESSION,
+    materials: DEFAULT_CITY_MATERIALS,
+    connected: false,
+    runtimeAvailable: true,
+  };
+}
+
+export async function openCityLoginTab(cityUrl?: string): Promise<boolean> {
+  if (!hasChromeRuntime()) {
+    if (typeof window !== "undefined") {
+      window.open(cityUrl ?? "https://zuchiangmai.com/post", "_blank", "noopener,noreferrer");
+    }
+    return false;
+  }
+  const res = await sendExtensionRequest({
+    type: "OPEN_CITY_LOGIN",
+    ...(cityUrl ? { cityUrl } : {}),
+  });
+  return res.ok;
+}
+
+export function subscribeCityBridgeUpdates(
+  onUpdate: (session: CityIdentitySession, materials: readonly CityMaterialItem[]) => void,
+): () => void {
+  if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) {
+    return () => {};
+  }
+  const listener = (raw: unknown): void => {
+    if (typeof raw !== "object" || raw === null) return;
+    const msg: Record<string, unknown> = Object.fromEntries(Object.entries(raw));
+    if (msg.type === "CITY_STATE_UPDATED" && msg.session && Array.isArray(msg.materials)) {
+      onUpdate(msg.session as CityIdentitySession, msg.materials as readonly CityMaterialItem[]);
+    }
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => chrome.runtime.onMessage.removeListener(listener);
 }
 
 export async function probeChannelSessions(channels: readonly string[]): Promise<readonly ChannelSessionInfo[]> {

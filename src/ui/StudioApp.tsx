@@ -16,35 +16,33 @@ import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
-  DEFAULT_CITY_MATERIALS,
   DEFAULT_CITY_SESSION,
   fetchCityBridgeState,
+  openCityLoginTab,
   probeChannelSessions,
+  refreshCityBridgeState,
   startDeliveryJob,
+  subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
 import { runChannelPreflight } from "../core/preflight.ts";
+import { getLocalizedSeedData, useLocale } from "./i18n.ts";
 import { MaterialShelf } from "./MaterialShelf.tsx";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
 
 const WAVE1_CHANNELS: readonly ChannelId[] = ["substack", "x-article", "medium", "linkedin-article"];
 const WAVE2_CHANNELS: readonly ChannelId[] = ["x", "linkedin", "bsky", "threads", "instagram", "reddit", "substack-note"];
 
-const INITIAL_HTML = [
-  "<p>Quarterly ApoB checks paired with two-week continuous glucose curves catch metabolic drift years before annual fasting bloodwork shifts outside reference bounds.</p>",
-  "<h2>Cohort Findings</h2>",
-  "<p>Standardized post-meal recovery slopes separated insulin-sensitive participants from early drift cohorts across the 90-day ZuChiangMai roundtable dataset.</p>",
-].join("");
-
-const INITIAL_PLAIN =
-  "Quarterly ApoB checks paired with two-week continuous glucose curves catch metabolic drift years before annual fasting bloodwork shifts outside reference bounds.\n\nCohort Findings\n\nStandardized post-meal recovery slopes separated insulin-sensitive participants from early drift cohorts across the 90-day ZuChiangMai roundtable dataset.";
-
 export function StudioApp(): ReactNode {
+  const { locale, toggleLocale, t } = useLocale();
+  const initialSeed = useMemo(() => getLocalizedSeedData(locale), [locale]);
+  const userEditedRef = useRef(false);
+
   const storeRef = useRef<ManuscriptLoroStore | null>(null);
   if (!storeRef.current) {
     const store = new ManuscriptLoroStore();
     store.setMeta({
-      title: "Longevity Biomarkers in Clinical Practice",
-      lead: "Field notes on post-meal glucose curves, ApoB thresholds, and sleep recovery.",
+      title: initialSeed.title,
+      lead: initialSeed.lead,
       eventId: "ev-longevity",
       noteKey: "note-20261209",
     });
@@ -52,9 +50,9 @@ export function StudioApp(): ReactNode {
       id: "sug-01",
       authorLabel: "Sandbox Agent",
       kind: "insert-figure",
-      summary: "Insert Deck P4 (Meal Slope) after Cohort Findings",
-      targetText: "Cohort Findings",
-      proposedText: "Figure 4 (Deck P4): Two-hour post-meal recovery slope separates early drift cohorts.",
+      summary: initialSeed.suggestionSummary,
+      targetText: initialSeed.suggestionTarget,
+      proposedText: initialSeed.suggestionProposed,
       createdAt: Date.now(),
     });
     storeRef.current = store;
@@ -64,13 +62,13 @@ export function StudioApp(): ReactNode {
   const editorRef = useRef<Editor | null>(null);
 
   const [session, setSession] = useState<CityIdentitySession>(DEFAULT_CITY_SESSION);
-  const [materials, setMaterials] = useState<readonly CityMaterialItem[]>(DEFAULT_CITY_MATERIALS);
+  const [cityMaterials, setCityMaterials] = useState<readonly CityMaterialItem[]>([]);
   const [cityConnected, setCityConnected] = useState(false);
 
-  const [title, setTitle] = useState("Longevity Biomarkers in Clinical Practice");
-  const [lead, setLead] = useState("Field notes on post-meal glucose curves, ApoB thresholds, and sleep recovery.");
-  const [htmlBody, setHtmlBody] = useState(INITIAL_HTML);
-  const [plainBody, setPlainBody] = useState(INITIAL_PLAIN);
+  const [title, setTitle] = useState(initialSeed.title);
+  const [lead, setLead] = useState(initialSeed.lead);
+  const [htmlBody, setHtmlBody] = useState(initialSeed.html);
+  const [plainBody, setPlainBody] = useState(initialSeed.plain);
   const [usedRefs, setUsedRefs] = useState<ReadonlySet<string>>(() => new Set(["arc:deck-01"]));
   const [attachedAssets, setAttachedAssets] = useState<readonly AssetRef[]>([]);
   const [suggestions, setSuggestions] = useState<readonly StoredSuggestion[]>(
@@ -93,13 +91,47 @@ export function StudioApp(): ReactNode {
   const [statusMessage, setStatusMessage] = useState<string>("");
 
   useEffect(() => {
+    if (userEditedRef.current) return;
+    setTitle(initialSeed.title);
+    setLead(initialSeed.lead);
+    setHtmlBody(initialSeed.html);
+    setPlainBody(initialSeed.plain);
+    storeRef.current?.setMeta({ title: initialSeed.title, lead: initialSeed.lead });
+    if (editorRef.current && !editorRef.current.isDestroyed) {
+      editorRef.current.commands.setContent(initialSeed.html);
+    }
+    setSuggestions([
+      {
+        id: "sug-01",
+        authorLabel: "Sandbox Agent",
+        kind: "insert-figure",
+        summary: initialSeed.suggestionSummary,
+        targetText: initialSeed.suggestionTarget,
+        proposedText: initialSeed.suggestionProposed,
+        createdAt: Date.now(),
+      },
+    ]);
+  }, [initialSeed]);
+
+  useEffect(() => {
     void fetchCityBridgeState().then((res) => {
       setSession(res.session);
-      setMaterials(res.materials);
       setCityConnected(res.connected);
+      if (res.connected && res.materials.length > 0) {
+        setCityMaterials(res.materials);
+      }
+    });
+    const unsub = subscribeCityBridgeUpdates((nextSession, nextMaterials) => {
+      setSession(nextSession);
+      setCityConnected(true);
+      setCityMaterials(nextMaterials);
+      setStatusMessage(t("city.syncedNow", { host: nextSession.cityHost, count: nextMaterials.length }));
     });
     void probeChannelSessions([...WAVE1_CHANNELS, ...WAVE2_CHANNELS]).then(setSessions);
-  }, []);
+    return unsub;
+  }, [t]);
+
+  const materials = cityConnected && cityMaterials.length > 0 ? cityMaterials : initialSeed.materials;
 
   const currentJob: PublishJob = useMemo(() => {
     const mergedOverrides: Record<ChannelId, ChannelOverride> = { ...overrides };
@@ -195,18 +227,52 @@ export function StudioApp(): ReactNode {
   };
 
   const handleResolveSuggestion = useCallback((id: string, accept: boolean) => {
+    userEditedRef.current = true;
     storeRef.current?.resolveSuggestion(id, accept);
     setSuggestions(storeRef.current?.snapshot().suggestions ?? []);
   }, []);
 
+  const handleConnectCity = async (): Promise<void> => {
+    const ok = await openCityLoginTab();
+    setStatusMessage(ok ? t("city.openedLogin") : t("city.standaloneHint"));
+  };
+
+  const handleRefreshCity = async (): Promise<void> => {
+    setStatusMessage(t("city.syncing"));
+    const res = await refreshCityBridgeState();
+    if (!res.runtimeAvailable) {
+      setStatusMessage(t("city.standaloneHint"));
+      return;
+    }
+    setSession(res.session);
+    setCityConnected(res.connected);
+    if (res.connected) {
+      setCityMaterials(res.materials);
+      setStatusMessage(t("city.syncedNow", { host: res.session.cityHost, count: res.materials.length }));
+    } else {
+      setStatusMessage(t("city.needTab"));
+    }
+  };
+
   const handlePrepareDrafts = async (): Promise<void> => {
-    setStatusMessage("Preparing overseas drafts in ZuPost tab group…");
+    setStatusMessage(t("studio.preparing"));
     const run = await startDeliveryJob(currentJob);
     if (run) {
-      setStatusMessage(`Opened ${Object.keys(run.states).length} overseas channels in Chrome Side Panel.`);
+      setStatusMessage(t("studio.prepared", { count: Object.keys(run.states).length }));
     } else {
-      setStatusMessage("Load unpacked extension in Chrome to run tab-group draft injection.");
+      setStatusMessage(t("studio.loadExtHint"));
     }
+  };
+
+  const formatIssueMessage = (code: string, fallback: string, channelLabel: string): string => {
+    if (code === "not-signed-in") return t("preflight.notSignedIn", { channel: channelLabel });
+    if (code === "missing-subtarget") return t("preflight.missingSubreddit");
+    if (code === "video-stream-v2-only") return t("preflight.videoStreamV2");
+    if (code === "account-mismatch") {
+      const exp = session.expectedHandles[focusedChannel] ?? "";
+      return t("preflight.accountMismatch", { expected: exp });
+    }
+    return fallback;
   };
 
   return (
@@ -215,9 +281,9 @@ export function StudioApp(): ReactNode {
         <div className="zp-bar-group">
           <span className="zp-brand">
             <span className="zp-brand-mark" aria-hidden="true" />
-            ZuPost
+            {t("app.name")}
           </span>
-          <button type="button" className="zp-identity-btn">
+          <button type="button" className="zp-identity-btn" onClick={() => void handleConnectCity()}>
             <span className="zp-avatar" aria-hidden="true">
               ZC
             </span>
@@ -225,15 +291,26 @@ export function StudioApp(): ReactNode {
               {session.activeEntityName} · {session.cityHost}
             </span>
           </button>
-          <span className={`zp-badge ${cityConnected ? "zp-badge-ok" : "zp-badge-soft"}`}>
-            {cityConnected ? "Bridge Live" : "Local Seed"}
+          <span className={`zp-badge ${cityConnected ? "zp-badge-ok" : "zp-badge-clay"}`}>
+            {cityConnected ? t("city.connected") : t("city.disconnected")}
           </span>
+          {!cityConnected ? (
+            <button type="button" className="zp-btn" onClick={() => void handleConnectCity()}>
+              {t("city.signIn")}
+            </button>
+          ) : null}
+          <button type="button" className="zp-btn" onClick={() => void handleRefreshCity()}>
+            {t("city.sync")}
+          </button>
         </div>
 
         <div className="zp-bar-group">
           {statusMessage ? <span className="zp-badge zp-badge-soft">{statusMessage}</span> : null}
+          <button type="button" className="zp-btn" aria-label={t("lang.aria")} onClick={toggleLocale}>
+            {t("lang.toggle")}
+          </button>
           <button type="button" className="zp-btn zp-btn-primary" onClick={() => void handlePrepareDrafts()}>
-            Prepare {selectedChannels.length} Drafts
+            {t("studio.prepareDrafts", { count: selectedChannels.length })}
           </button>
         </div>
       </header>
@@ -242,12 +319,16 @@ export function StudioApp(): ReactNode {
         <MaterialShelf
           materials={materials}
           usedRefs={usedRefs}
-          eventTitle="Longevity Roundtable"
+          eventTitle={initialSeed.eventTitle}
+          activeDraftTitle={title}
+          t={t}
           onInsertText={(text, ref) => {
+            userEditedRef.current = true;
             editorRef.current?.chain().focus().insertContent(`<p>${text}</p>`).run();
             if (ref) setUsedRefs((prev) => new Set([...prev, ref]));
           }}
           onInsertQuote={(q: TapeQuoteItem, ref: string) => {
+            userEditedRef.current = true;
             const cite = [q.speaker, q.timeLabel].filter(Boolean).join(" · ");
             editorRef.current?.chain().focus().insertContent(`<blockquote><p>“${q.text}” — ${cite}</p></blockquote>`).run();
             if (ref) setUsedRefs((prev) => new Set([...prev, ref]));
@@ -255,13 +336,14 @@ export function StudioApp(): ReactNode {
           onAttachQuoteCard={(asset: AssetRef) => {
             setAttachedAssets((prev) => [...prev, asset]);
             if (asset.fromRef) setUsedRefs((prev) => new Set([...prev, asset.fromRef ?? ""]));
-            setStatusMessage("Added 4:5 Quote Card for Instagram & X.");
+            setStatusMessage(t("studio.quoteCardAdded"));
           }}
           onConvertDeckToArticle={(item) => {
+            userEditedRef.current = true;
             setTitle(item.title);
-            setLead(item.excerpt ?? "Structured field summary generated from Archive Deck.");
+            setLead(item.excerpt ?? initialSeed.lead);
             setUsedRefs((prev) => new Set([...prev, item.ref]));
-            setStatusMessage("Loaded Deck outline into manuscript.");
+            setStatusMessage(t("studio.deckLoaded"));
           }}
           onUseDeckForLinkedIn={(item) => {
             setFocusedChannel("linkedin");
@@ -269,31 +351,35 @@ export function StudioApp(): ReactNode {
               setSelectedChannels((prev) => [...prev, "linkedin"]);
             }
             setUsedRefs((prev) => new Set([...prev, item.ref]));
-            setStatusMessage(`Attached ${item.title} for LinkedIn PDF Carousel.`);
+            setStatusMessage(t("studio.deckLinkedIn", { title: item.title }));
           }}
         />
 
         <section className="zp-manuscript">
           <div className="zp-kicker">
-            <span>Tiptap + Loro Synced · {usedRefs.size} Archive refs</span>
-            <span className="zp-badge zp-badge-ok">Draft Active</span>
+            <span>{t("studio.loroStatus", { count: usedRefs.size })}</span>
+            <span className="zp-badge zp-badge-ok">{t("studio.draftActive")}</span>
           </div>
 
           <input
-            aria-label="Article title"
+            aria-label={t("studio.titlePlaceholder")}
+            placeholder={t("studio.titlePlaceholder")}
             className="zp-title-input"
             value={title}
             onChange={(e) => {
+              userEditedRef.current = true;
               setTitle(e.target.value);
               storeRef.current?.setMeta({ title: e.target.value });
             }}
           />
 
           <input
-            aria-label="Subtitle"
+            aria-label={t("studio.leadPlaceholder")}
+            placeholder={t("studio.leadPlaceholder")}
             className="zp-lead-input"
             value={lead}
             onChange={(e) => {
+              userEditedRef.current = true;
               setLead(e.target.value);
               storeRef.current?.setMeta({ lead: e.target.value });
             }}
@@ -301,7 +387,10 @@ export function StudioApp(): ReactNode {
 
           <TiptapLoroEditor
             loroDoc={pmLoroDoc}
-            initialHtml={INITIAL_HTML}
+            initialHtml={initialSeed.html}
+            placeholder={t("studio.editorPlaceholder")}
+            acceptLabel={t("suggest.accept")}
+            dismissLabel={t("suggest.dismiss")}
             suggestions={suggestions}
             onEditorReady={(ed) => {
               editorRef.current = ed;
@@ -317,8 +406,8 @@ export function StudioApp(): ReactNode {
 
         <aside className="zp-channels">
           <div className="zp-kicker">
-            <span>Wave 1 · Long-Form Essays</span>
-            <span>Canonical</span>
+            <span>{t("studio.wave1")}</span>
+            <span>{t("studio.canonical")}</span>
           </div>
           <div className="zp-pill-wrap">
             {WAVE1_CHANNELS.map((ch) => {
@@ -332,7 +421,9 @@ export function StudioApp(): ReactNode {
                   className={`zp-net-pill${focusedChannel === ch ? " focused" : ""}`}
                   onClick={() => toggleChannel(ch)}
                 >
-                  <span className={`zp-badge ${on ? "zp-badge-ok" : "zp-badge-soft"}`}>{on ? "On" : "Off"}</span>
+                  <span className={`zp-badge ${on ? "zp-badge-ok" : "zp-badge-soft"}`}>
+                    {on ? t("studio.on") : t("studio.off")}
+                  </span>
                   <span>{adapter.label}</span>
                 </button>
               );
@@ -340,9 +431,9 @@ export function StudioApp(): ReactNode {
           </div>
 
           <div className="zp-kicker">
-            <span>Wave 2 · Threads &amp; Carousels</span>
+            <span>{t("studio.wave2")}</span>
             <button type="button" className="zp-btn" onClick={() => setRelayCanonical((v) => !v)}>
-              {relayCanonical ? "Link Relay On" : "Link Relay Off"}
+              {relayCanonical ? t("studio.relayOn") : t("studio.relayOff")}
             </button>
           </div>
           <div className="zp-pill-wrap">
@@ -357,7 +448,9 @@ export function StudioApp(): ReactNode {
                   className={`zp-net-pill${focusedChannel === ch ? " focused" : ""}`}
                   onClick={() => toggleChannel(ch)}
                 >
-                  <span className={`zp-badge ${on ? "zp-badge-soft" : "zp-badge-clay"}`}>{on ? "On" : "Off"}</span>
+                  <span className={`zp-badge ${on ? "zp-badge-soft" : "zp-badge-clay"}`}>
+                    {on ? t("studio.on") : t("studio.off")}
+                  </span>
                   <span>{adapter.label}</span>
                 </button>
               );
@@ -367,8 +460,8 @@ export function StudioApp(): ReactNode {
           {focusedChannel === "reddit" ? (
             <div style={{ marginBottom: 12 }}>
               <div className="zp-kicker">
-                <label htmlFor="zp-reddit-sub">Target Subreddit</label>
-                <span>Required</span>
+                <label htmlFor="zp-reddit-sub">{t("studio.redditSub")}</label>
+                <span>{t("studio.required")}</span>
               </div>
               <input
                 id="zp-reddit-sub"
@@ -379,11 +472,11 @@ export function StudioApp(): ReactNode {
             </div>
           ) : null}
 
-          {focusedIssues.length > 0 ? (
+          {focusedIssues.length > 0 && focusedAdapter ? (
             <div className="zp-sp-row">
               {focusedIssues.map((iss) => (
                 <div key={`${iss.channel}-${iss.code}`} className="zp-badge zp-badge-clay" style={{ marginBottom: 6 }}>
-                  {iss.message}
+                  {formatIssueMessage(iss.code, iss.message, focusedAdapter.label)}
                 </div>
               ))}
             </div>
@@ -392,7 +485,7 @@ export function StudioApp(): ReactNode {
           {focusedAdapter && focusedDelivery ? (
             <div className="zp-proof">
               <div className="zp-kicker">
-                <strong>{focusedAdapter.label} Preview</strong>
+                <strong>{t("studio.preview", { channel: focusedAdapter.label })}</strong>
                 <button
                   type="button"
                   className="zp-btn"
@@ -405,7 +498,7 @@ export function StudioApp(): ReactNode {
                     });
                   }}
                 >
-                  Reset
+                  {t("studio.reset")}
                 </button>
               </div>
 
@@ -418,7 +511,10 @@ export function StudioApp(): ReactNode {
                 <div>
                   <div className="zp-mat-quote">{focusedDelivery.caption.slice(0, 220)}</div>
                   <span className="zp-badge zp-badge-soft">
-                    {focusedDelivery.slides.length} slides · {focusedDelivery.preferredAspect}
+                    {t("studio.slidesMeta", {
+                      count: focusedDelivery.slides.length,
+                      aspect: focusedDelivery.preferredAspect,
+                    })}
                   </span>
                 </div>
               ) : focusedDelivery.kind === "thread" ? (

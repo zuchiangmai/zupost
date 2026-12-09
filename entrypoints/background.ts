@@ -14,41 +14,136 @@ import { SequentialRunner } from "../src/core/runner.ts";
 const STORAGE_CLIPS_KEY = "zupost_clips_v1";
 const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
+const CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"];
+const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
 interface CachedCityPayload {
   readonly session: CityIdentitySession;
   readonly materials: readonly CityMaterialItem[];
+  readonly syncedAt?: number;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
+  return typeof val === "object" && val !== null;
+}
+
+async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
+  return chrome.tabs.query({ url: CITY_TAB_PATTERNS });
+}
+
+async function readBlobFromCityTab(cid: string): Promise<Uint8Array | undefined> {
+  const tabs = await findCityTabs();
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    try {
+      const resp: unknown = await chrome.tabs.sendMessage(tab.id, {
+        type: "CITY_RPC_READ_BLOB",
+        cid,
+      });
+      if (isRecord(resp) && resp.ok && isRecord(resp.data) && typeof resp.data.bytesBase64 === "string" && resp.data.bytesBase64.length > 0) {
+        return base64ToBytes(resp.data.bytesBase64);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+async function upsertReceiptOnCityTab(
+  req: UpsertReceiptRequest,
+  fallbackNoteKey: string,
+): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
+  const tabs = await findCityTabs();
+  const payload = {
+    draftId: req.draftId,
+    ...(req.noteKey ? { noteKey: req.noteKey } : {}),
+    platform: req.channel,
+    url: req.publishedUrl,
+    ...(req.activeHandle ? { handle: req.activeHandle } : {}),
+    ...(req.owner ? { owner: req.owner } : {}),
+    ...(req.eventId ? { event: req.eventId } : {}),
+    ...(req.sourceRefs ? { from: req.sourceRefs } : {}),
+    archiveDraft: Boolean(req.archiveDraftWhenComplete),
+  };
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    try {
+      const resp: unknown = await chrome.tabs.sendMessage(tab.id, {
+        type: "CITY_RPC_UPSERT_RECEIPT",
+        payload,
+      });
+      if (
+        isRecord(resp) &&
+        resp.ok &&
+        isRecord(resp.data) &&
+        typeof resp.data.noteKey === "string" &&
+        typeof resp.data.receiptCount === "number"
+      ) {
+        return {
+          noteKey: resp.data.noteKey,
+          receiptCount: resp.data.receiptCount,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+  void fallbackNoteKey;
+  return null;
+}
+
+async function pingCityTabsForState(): Promise<number> {
+  const tabs = await findCityTabs();
+  let pinged = 0;
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: "CITY_PULL_STATE" });
+      pinged += 1;
+    } catch {
+      continue;
+    }
+  }
+  return pinged;
 }
 
 export default defineBackground(() => {
-  const runner = new SequentialRunner(async (req: UpsertReceiptRequest) => {
-    const raw = await chrome.storage.local.get(STORAGE_RECEIPTS_KEY);
-    const prevList = Array.isArray(raw[STORAGE_RECEIPTS_KEY]) ? raw[STORAGE_RECEIPTS_KEY] : [];
-    const noteKey = req.noteKey ?? `note-${req.draftId}`;
-    const nextList = [...prevList, { ...req, noteKey }];
-    await chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: nextList });
+  const runner = new SequentialRunner({
+    readBlobBytes: async (cid) => readBlobFromCityTab(cid),
+    onReceipt: async (req: UpsertReceiptRequest) => {
+      const raw = await chrome.storage.local.get(STORAGE_RECEIPTS_KEY);
+      const prevList = Array.isArray(raw[STORAGE_RECEIPTS_KEY]) ? raw[STORAGE_RECEIPTS_KEY] : [];
+      const fallbackKey = req.noteKey ?? `note-${req.draftId}`;
+      const cityResult = await upsertReceiptOnCityTab(req, fallbackKey);
+      const noteKey = cityResult?.noteKey ?? fallbackKey;
+      const nextList = [...prevList, { ...req, noteKey }];
+      await chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: nextList });
 
-    const cityTabs = await chrome.tabs.query({
-      url: ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"],
-    });
-    for (const tab of cityTabs) {
-      if (tab.id !== undefined) {
-        chrome.tabs.sendMessage(tab.id, { type: "ZUPOST_RECEIPT_UPSERT", payload: { ...req, noteKey } }).catch(() => {});
-      }
-    }
-
-    const matchingCount = nextList.filter(
-      (item) => typeof item === "object" && item !== null && "noteKey" in item && item.noteKey === noteKey,
-    ).length;
-    return { noteKey, receiptCount: matchingCount };
+      if (cityResult) return cityResult;
+      const matchingCount = nextList.filter(
+        (item) => isRecord(item) && item.noteKey === noteKey,
+      ).length;
+      return { noteKey, receiptCount: matchingCount };
+    },
   });
 
   chrome.runtime.onInstalled.addListener(() => {
     chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+    const isZh = chrome.i18n?.getUILanguage?.().toLowerCase().startsWith("zh") ?? true;
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: "zupost-clip-selection",
-        title: "Save to ZuPost Draft",
+        title: isZh ? "保存到 ZuPost 草稿" : "Save to ZuPost Draft",
         contexts: ["selection"],
       });
     });
@@ -122,9 +217,20 @@ export default defineBackground(() => {
         return { ok: true, clips: next };
       }
       case "BRIDGE_SYNC_CITY": {
-        const payload: CachedCityPayload = { session: req.session, materials: req.materials };
+        const payload: CachedCityPayload = {
+          session: req.session,
+          materials: req.materials,
+          syncedAt: Date.now(),
+        };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
-        return { ok: true, session: req.session, materials: req.materials };
+        chrome.runtime
+          .sendMessage({
+            type: "CITY_STATE_UPDATED",
+            session: req.session,
+            materials: req.materials,
+          })
+          .catch(() => {});
+        return { ok: true, session: req.session, materials: req.materials, connected: true };
       }
       case "GET_CACHED_CITY": {
         const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
@@ -133,6 +239,33 @@ export default defineBackground(() => {
           ok: true,
           session: cached?.session ?? null,
           materials: cached?.materials ?? [],
+          connected: Boolean(cached?.session),
+        };
+      }
+      case "OPEN_CITY_LOGIN": {
+        const tabs = await findCityTabs();
+        const existing = tabs.find((t) => t.id !== undefined);
+        if (existing && existing.id !== undefined) {
+          await chrome.tabs.update(existing.id, { active: true });
+          if (existing.windowId !== undefined) {
+            await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+          }
+          await chrome.tabs.sendMessage(existing.id, { type: "CITY_PULL_STATE" }).catch(() => {});
+          return { ok: true, openedTabId: existing.id };
+        }
+        const created = await chrome.tabs.create({ url: req.cityUrl ?? DEFAULT_CITY_LOGIN_URL, active: true });
+        return { ok: true, openedTabId: created.id ?? -1 };
+      }
+      case "REFRESH_CITY_BRIDGE": {
+        await pingCityTabsForState();
+        await new Promise((r) => setTimeout(r, 350));
+        const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+        const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+        return {
+          ok: true,
+          session: cached?.session ?? null,
+          materials: cached?.materials ?? [],
+          connected: Boolean(cached?.session),
         };
       }
     }
