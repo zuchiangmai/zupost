@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isValidChannelId, type PublishJob } from "../src/contracts/composer.ts";
+import { isValidChannelId, type PublishJob, resolveChannelSyncMode } from "../src/contracts/composer.ts";
 
 test("isValidChannelId accepts lowercase hyphenated channel ids and rejects malformed values", () => {
   assert.equal(isValidChannelId("x-article"), true);
@@ -13,7 +13,7 @@ test("isValidChannelId accepts lowercase hyphenated channel ids and rejects malf
   assert.equal(isValidChannelId("a".repeat(40)), false);
 });
 
-test("PublishJob supports both web and agent origins with article work and channel overrides", () => {
+test("PublishJob supports Loro frontiers, Synced vs Customized channel overrides, and web or agent origins", () => {
   const job: PublishJob = {
     jobId: "job-01",
     origin: "web",
@@ -22,6 +22,7 @@ test("PublishJob supports both web and agent origins with article work and chann
     expectedHandle: "@zuchiangmai",
     draftId: "draft-01",
     contentCid: "bafkreiexample",
+    loroFrontiers: [{ peer: "1029384756", counter: 42 }],
     targets: ["x-article", "wechat-mp", "rednote"],
     work: {
       kind: "article",
@@ -34,12 +35,16 @@ test("PublishJob supports both web and agent origins with article work and chann
     },
     overrides: {
       rednote: {
-        title: "90-Day Glucose Slope",
+        mode: "customized",
+        baseFrontiers: [{ peer: "1029384756", counter: 40 }],
+        title: "90-Day Glucose Drift",
         appendMedicalDisclaimer: true,
         excludedCids: ["bafkreiqrslide"],
       },
     },
   };
   assert.equal(job.targets.length, 3);
-  assert.equal(job.overrides?.rednote?.title, "90-Day Glucose Slope");
+  assert.equal(resolveChannelSyncMode(job.overrides?.["x-article"]), "synced");
+  assert.equal(resolveChannelSyncMode(job.overrides?.rednote), "customized");
+  assert.equal(job.overrides?.rednote?.title, "90-Day Glucose Drift");
 });

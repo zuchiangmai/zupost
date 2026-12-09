@@ -4,6 +4,23 @@ export type ChannelId = string;
 
 export type AspectSlot = "1:1" | "4:5" | "16:9" | "9:16" | "2.35:1";
 
+export type ChannelSyncMode = "synced" | "customized";
+
+export interface LoroFrontierRef {
+  readonly peer: string;
+  readonly counter: number;
+}
+
+export interface ManuscriptSuggestion {
+  readonly id: string;
+  readonly authorDid: string;
+  readonly kind: "replace-text" | "insert-figure";
+  readonly anchorCursor: Uint8Array;
+  readonly proposedText?: string;
+  readonly proposedFigure?: ArticleFigure;
+  readonly createdAt: number;
+}
+
 export type AssetSource =
   | { readonly kind: "inline"; readonly bytes: Uint8Array }
   | { readonly kind: "url"; readonly url: string }
@@ -73,6 +90,8 @@ export type PublishWork = ArticleWork | ShortPostWork | VideoWork | AudioWork;
 export type WorkKind = PublishWork["kind"];
 
 export interface ChannelOverride {
+  readonly mode: ChannelSyncMode;
+  readonly baseFrontiers?: readonly LoroFrontierRef[];
   readonly title?: string;
   readonly bodyHtml?: string;
   readonly digestText?: string;
@@ -91,6 +110,7 @@ export interface PublishJob {
   readonly expectedHandle?: string;
   readonly draftId: string;
   readonly contentCid: string;
+  readonly loroFrontiers?: readonly LoroFrontierRef[];
   readonly targets: readonly ChannelId[];
   readonly work: PublishWork;
   readonly overrides?: Readonly<Record<ChannelId, ChannelOverride>>;
@@ -136,4 +156,9 @@ export interface ComposerAdapter {
 
 export function isValidChannelId(value: string): value is ChannelId {
   return CHANNEL_ID_PATTERN.test(value);
+}
+
+export function resolveChannelSyncMode(override: ChannelOverride | undefined): ChannelSyncMode {
+  if (!override) return "synced";
+  return override.mode;
 }
