@@ -36,15 +36,68 @@ export type MaterialPool = "archive" | "private";
 
 export type MaterialCategory = "image" | "deck" | "audio" | "text" | "video";
 
+export interface CityEntityOption {
+  readonly id: string;
+  readonly kind: "city" | "delegated" | "me";
+  readonly name: string;
+  readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+}
+
+export interface CityEventOption {
+  readonly id: string;
+  readonly title: string;
+  readonly at: number;
+  readonly place?: string;
+}
+
+export interface CityDraftSummary {
+  readonly id: string;
+  readonly format: "article" | "short";
+  readonly title: string;
+  readonly lead: string;
+  readonly plainText: string;
+  readonly eventId?: string;
+  readonly fromRefs?: readonly string[];
+  readonly mediaCount: number;
+  readonly updatedAt: number;
+}
+
+export interface CityPostedReceipt {
+  readonly platform: ChannelId;
+  readonly url: string;
+  readonly handle?: string;
+  readonly owner?: "me" | "city" | "delegated";
+}
+
+export interface CityPostedNote {
+  readonly key: string;
+  readonly at: number;
+  readonly title: string;
+  readonly excerpt: string;
+  readonly eventId?: string;
+  readonly fromRefs?: readonly string[];
+  readonly receipts: readonly CityPostedReceipt[];
+}
+
 export interface CityIdentitySession {
   readonly cityHost: string;
   readonly cityDid: string;
   readonly viewerDid: string;
+  readonly viewerName?: string;
   readonly activeEntityId: string;
   readonly activeEntityKind: "city" | "delegated" | "me";
   readonly activeEntityName: string;
   readonly autoCredit: boolean;
   readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+}
+
+export interface CityBridgeBundle {
+  readonly session: CityIdentitySession;
+  readonly entities: readonly CityEntityOption[];
+  readonly events: readonly CityEventOption[];
+  readonly drafts: readonly CityDraftSummary[];
+  readonly posted: readonly CityPostedNote[];
+  readonly materials: readonly CityMaterialItem[];
 }
 
 export interface DeckChapterSummary {
@@ -73,6 +126,10 @@ export interface CityMaterialItem {
   readonly collectionId?: string;
   readonly collectionTitle?: string;
   readonly usedInActiveDraft?: boolean;
+  readonly at?: number;
+  readonly authorName?: string;
+  readonly thumbCid?: string;
+  readonly thumbMime?: string;
   readonly asset?: AssetRef;
   readonly deckPages?: number;
   readonly inlineQuotes?: readonly TapeQuoteItem[];

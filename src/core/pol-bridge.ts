@@ -1,6 +1,11 @@
 import type {
+  CityBridgeBundle,
+  CityDraftSummary,
+  CityEntityOption,
+  CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
+  CityPostedNote,
   PublishJob,
 } from "../contracts/composer.ts";
 import type {
@@ -11,98 +16,19 @@ import type {
   ExtensionResponse,
 } from "../contracts/messages.ts";
 
-export const DEFAULT_CITY_SESSION: CityIdentitySession = {
+export const EMPTY_CITY_SESSION: CityIdentitySession = {
   cityHost: "zuchiangmai.com",
-  cityDid: "did:web:zuchiangmai.com",
-  viewerDid: "did:zu:alice",
-  activeEntityId: "city:zuchiangmai",
-  activeEntityKind: "city",
-  activeEntityName: "ZuChiangMai",
+  cityDid: "",
+  viewerDid: "",
+  activeEntityId: "local:me",
+  activeEntityKind: "me",
+  activeEntityName: "Local Draft",
   autoCredit: true,
-  expectedHandles: {
-    "x-article": "@zuchiangmai",
-    x: "@zuchiangmai",
-    substack: "zuchiangmai",
-    linkedin: "zuchiangmai",
-    bsky: "@zuchiangmai.bsky.social",
-    threads: "@zuchiangmai",
-    instagram: "@zuchiangmai",
-  },
+  expectedHandles: {},
 };
 
-export const DEFAULT_CITY_MATERIALS: readonly CityMaterialItem[] = [
-  {
-    id: "mat-deck-01",
-    ref: "arc:deck-01",
-    pool: "archive",
-    kind: "deck",
-    title: "90-Day Glucose & ApoB Deck",
-    eventId: "ev-longevity",
-    eventTitle: "Longevity Roundtable",
-    collectionId: "col-metabolic",
-    collectionTitle: "Metabolic Health",
-    usedInActiveDraft: true,
-    deckPages: 12,
-    excerpt: "Two-hour post-meal recovery slope separates insulin-sensitive subjects from early drift cohorts.",
-  },
-  {
-    id: "mat-audio-01",
-    ref: "arc:audio-01",
-    pool: "archive",
-    kind: "audio",
-    title: "Roundtable Key Takeaways",
-    eventId: "ev-longevity",
-    eventTitle: "Longevity Roundtable",
-    collectionId: "col-metabolic",
-    collectionTitle: "Metabolic Health",
-    inlineQuotes: [
-      {
-        speaker: "Dr. Lin",
-        timeMs: 862000,
-        timeLabel: "14:22",
-        text: "Post-meal glucose slope catches metabolic drift years before fasting panels.",
-        marked: true,
-      },
-      {
-        speaker: "Dr. Patel",
-        timeMs: 1485000,
-        timeLabel: "24:45",
-        text: "Pairing quarterly ApoB checks with two-week CGM curves makes prevention concrete.",
-        marked: true,
-      },
-    ],
-  },
-  {
-    id: "mat-photo-01",
-    ref: "pod:photo-01",
-    pool: "private",
-    kind: "image",
-    title: "Roundtable Speaker Panel",
-    eventId: "ev-longevity",
-    eventTitle: "Longevity Roundtable",
-    excerpt: "High-resolution 16:9 and 4:5 cropped speaker panel photograph.",
-  },
-  {
-    id: "mat-note-01",
-    ref: "arc:note-01",
-    pool: "archive",
-    kind: "text",
-    title: "Cohort Protocol Summary",
-    eventId: "ev-longevity",
-    eventTitle: "Longevity Roundtable",
-    excerpt: "Standardized 14-day post-prandial meal logs combined with quarterly lipid apolipoprotein tracking.",
-  },
-  {
-    id: "mat-video-01",
-    ref: "arc:video-01",
-    pool: "archive",
-    kind: "video",
-    title: "Roundtable 90-Second Clip",
-    eventId: "ev-longevity",
-    eventTitle: "Longevity Roundtable",
-    excerpt: "Short clip ready for X/Threads/Bluesky; full 45-min talk uses v2 stream slot.",
-  },
-];
+const thumbCache = new Map<string, string>();
+const thumbInflight = new Map<string, Promise<string | null>>();
 
 function hasChromeRuntime(): boolean {
   return typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
@@ -123,52 +49,105 @@ export async function sendExtensionRequest(req: ExtensionRequest): Promise<Exten
   });
 }
 
+function buildFallbackEntities(session: CityIdentitySession): readonly CityEntityOption[] {
+  return [
+    {
+      id: session.activeEntityId,
+      kind: session.activeEntityKind,
+      name: session.activeEntityName,
+      expectedHandles: session.expectedHandles,
+    },
+  ];
+}
+
+function deriveEventsFromMaterials(materials: readonly CityMaterialItem[]): readonly CityEventOption[] {
+  const seen = new Map<string, CityEventOption>();
+  for (const m of materials) {
+    if (m.eventId && m.eventTitle && !seen.has(m.eventId)) {
+      seen.set(m.eventId, { id: m.eventId, title: m.eventTitle, at: m.at ?? 0 });
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.at - a.at);
+}
+
 export async function fetchCityBridgeState(): Promise<{
-  readonly session: CityIdentitySession;
-  readonly materials: readonly CityMaterialItem[];
+  readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
 }> {
   const res = await sendExtensionRequest({ type: "GET_CACHED_CITY" });
   if (res.ok && "session" in res && res.session) {
+    const entities = res.entities.length > 0 ? res.entities : buildFallbackEntities(res.session);
+    const events = res.events.length > 0 ? res.events : deriveEventsFromMaterials(res.materials);
     return {
-      session: res.session,
-      materials: res.materials,
+      bundle: {
+        session: res.session,
+        entities,
+        events,
+        drafts: res.drafts,
+        posted: res.posted,
+        materials: res.materials,
+      },
       connected: true,
     };
   }
   return {
-    session: DEFAULT_CITY_SESSION,
-    materials: DEFAULT_CITY_MATERIALS,
+    bundle: {
+      session: EMPTY_CITY_SESSION,
+      entities: [],
+      events: [],
+      drafts: [],
+      posted: [],
+      materials: [],
+    },
     connected: false,
   };
 }
 
 export async function refreshCityBridgeState(): Promise<{
-  readonly session: CityIdentitySession;
-  readonly materials: readonly CityMaterialItem[];
+  readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
   readonly runtimeAvailable: boolean;
 }> {
   if (!hasChromeRuntime()) {
     return {
-      session: DEFAULT_CITY_SESSION,
-      materials: DEFAULT_CITY_MATERIALS,
+      bundle: {
+        session: EMPTY_CITY_SESSION,
+        entities: [],
+        events: [],
+        drafts: [],
+        posted: [],
+        materials: [],
+      },
       connected: false,
       runtimeAvailable: false,
     };
   }
   const res = await sendExtensionRequest({ type: "REFRESH_CITY_BRIDGE" });
   if (res.ok && "session" in res && res.session) {
+    const entities = res.entities.length > 0 ? res.entities : buildFallbackEntities(res.session);
+    const events = res.events.length > 0 ? res.events : deriveEventsFromMaterials(res.materials);
     return {
-      session: res.session,
-      materials: res.materials,
+      bundle: {
+        session: res.session,
+        entities,
+        events,
+        drafts: res.drafts,
+        posted: res.posted,
+        materials: res.materials,
+      },
       connected: true,
       runtimeAvailable: true,
     };
   }
   return {
-    session: DEFAULT_CITY_SESSION,
-    materials: DEFAULT_CITY_MATERIALS,
+    bundle: {
+      session: EMPTY_CITY_SESSION,
+      entities: [],
+      events: [],
+      drafts: [],
+      posted: [],
+      materials: [],
+    },
     connected: false,
     runtimeAvailable: true,
   };
@@ -188,9 +167,40 @@ export async function openCityLoginTab(cityUrl?: string): Promise<boolean> {
   return res.ok;
 }
 
-export function subscribeCityBridgeUpdates(
-  onUpdate: (session: CityIdentitySession, materials: readonly CityMaterialItem[]) => void,
-): () => void {
+export async function fetchCityThumbnail(cid: string, mime?: string, maxDim = 320): Promise<string | null> {
+  if (!cid) return null;
+  const cached = thumbCache.get(cid);
+  if (cached) return cached;
+  const pending = thumbInflight.get(cid);
+  if (pending) return pending;
+
+  const task = (async (): Promise<string | null> => {
+    const res = await sendExtensionRequest({
+      type: "READ_CITY_THUMB",
+      cid,
+      ...(mime ? { mime } : {}),
+      maxDim,
+    });
+    if (res.ok && "dataUrl" in res && res.dataUrl) {
+      thumbCache.set(cid, res.dataUrl);
+      if (thumbCache.size > 160) {
+        const firstKey = thumbCache.keys().next().value;
+        if (firstKey) thumbCache.delete(firstKey);
+      }
+      return res.dataUrl;
+    }
+    return null;
+  })();
+
+  thumbInflight.set(cid, task);
+  try {
+    return await task;
+  } finally {
+    thumbInflight.delete(cid);
+  }
+}
+
+export function subscribeCityBridgeUpdates(onUpdate: (bundle: CityBridgeBundle) => void): () => void {
   if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) {
     return () => {};
   }
@@ -198,7 +208,20 @@ export function subscribeCityBridgeUpdates(
     if (typeof raw !== "object" || raw === null) return;
     const msg: Record<string, unknown> = Object.fromEntries(Object.entries(raw));
     if (msg.type === "CITY_STATE_UPDATED" && msg.session && Array.isArray(msg.materials)) {
-      onUpdate(msg.session as CityIdentitySession, msg.materials as readonly CityMaterialItem[]);
+      const session = msg.session as CityIdentitySession;
+      const materials = msg.materials as readonly CityMaterialItem[];
+      const rawEntities = Array.isArray(msg.entities) ? (msg.entities as readonly CityEntityOption[]) : [];
+      const rawEvents = Array.isArray(msg.events) ? (msg.events as readonly CityEventOption[]) : [];
+      const rawDrafts = Array.isArray(msg.drafts) ? (msg.drafts as readonly CityDraftSummary[]) : [];
+      const rawPosted = Array.isArray(msg.posted) ? (msg.posted as readonly CityPostedNote[]) : [];
+      onUpdate({
+        session,
+        entities: rawEntities.length > 0 ? rawEntities : buildFallbackEntities(session),
+        events: rawEvents.length > 0 ? rawEvents : deriveEventsFromMaterials(materials),
+        drafts: rawDrafts,
+        posted: rawPosted,
+        materials,
+      });
     }
   };
   chrome.runtime.onMessage.addListener(listener);
@@ -208,7 +231,7 @@ export function subscribeCityBridgeUpdates(
 export async function probeChannelSessions(channels: readonly string[]): Promise<readonly ChannelSessionInfo[]> {
   const res = await sendExtensionRequest({ type: "PROBE_SESSIONS", channels });
   if (res.ok && "sessions" in res) return res.sessions;
-  return channels.map((ch) => ({ channel: ch, signedIn: ch !== "reddit" }));
+  return channels.map((ch) => ({ channel: ch, signedIn: ch === "x" || ch === "substack" || ch === "linkedin" }));
 }
 
 export async function startDeliveryJob(job: PublishJob): Promise<ActiveDeliveryRun | null> {

@@ -1,5 +1,14 @@
 import { defineContentScript } from "wxt/utils/define-content-script";
-import type { CityIdentitySession, CityMaterialItem } from "../src/contracts/composer.ts";
+import type {
+  AssetRef,
+  CityDraftSummary,
+  CityEntityOption,
+  CityEventOption,
+  CityIdentitySession,
+  CityMaterialItem,
+  CityPostedNote,
+  CityPostedReceipt,
+} from "../src/contracts/composer.ts";
 
 const BRIDGE_CHANNEL = "zupost-city-bridge";
 
@@ -12,6 +21,15 @@ function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
   return typeof val === "object" && val !== null;
 }
 
+function parseHandles(raw: unknown): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!isRecord(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
 function parseSession(raw: unknown): CityIdentitySession | null {
   if (!isRecord(raw)) return null;
   if (
@@ -22,21 +40,96 @@ function parseSession(raw: unknown): CityIdentitySession | null {
   ) {
     return null;
   }
-  const expectedHandles: Record<string, string> = {};
-  if (isRecord(raw.expectedHandles)) {
-    for (const [k, v] of Object.entries(raw.expectedHandles)) {
-      if (typeof v === "string") expectedHandles[k] = v;
-    }
-  }
   return {
     cityHost: raw.cityHost,
     cityDid: typeof raw.cityDid === "string" ? raw.cityDid : "",
     viewerDid: raw.viewerDid,
+    ...(typeof raw.viewerName === "string" && raw.viewerName ? { viewerName: raw.viewerName } : {}),
     activeEntityId: raw.activeEntityId,
     activeEntityKind: raw.activeEntityKind === "city" ? "city" : raw.activeEntityKind === "delegated" ? "delegated" : "me",
     activeEntityName: raw.activeEntityName,
     autoCredit: typeof raw.autoCredit === "boolean" ? raw.autoCredit : true,
-    expectedHandles,
+    expectedHandles: parseHandles(raw.expectedHandles),
+  };
+}
+
+function parseEntity(raw: unknown): CityEntityOption | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.name !== "string") return null;
+  return {
+    id: raw.id,
+    kind: raw.kind === "city" ? "city" : raw.kind === "delegated" ? "delegated" : "me",
+    name: raw.name,
+    expectedHandles: parseHandles(raw.expectedHandles),
+  };
+}
+
+function parseEvent(raw: unknown): CityEventOption | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.title !== "string") return null;
+  return {
+    id: raw.id,
+    title: raw.title,
+    at: typeof raw.at === "number" ? raw.at : 0,
+    ...(typeof raw.place === "string" && raw.place ? { place: raw.place } : {}),
+  };
+}
+
+function parseDraft(raw: unknown): CityDraftSummary | null {
+  if (!isRecord(raw) || typeof raw.id !== "string") return null;
+  const fromRefs = Array.isArray(raw.fromRefs) ? raw.fromRefs.filter((x): x is string => typeof x === "string") : undefined;
+  return {
+    id: raw.id,
+    format: raw.format === "article" ? "article" : "short",
+    title: typeof raw.title === "string" ? raw.title : "",
+    lead: typeof raw.lead === "string" ? raw.lead : "",
+    plainText: typeof raw.plainText === "string" ? raw.plainText : "",
+    ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
+    ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
+    mediaCount: typeof raw.mediaCount === "number" ? raw.mediaCount : 0,
+    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+  };
+}
+
+function parsePosted(raw: unknown): CityPostedNote | null {
+  if (!isRecord(raw) || typeof raw.key !== "string") return null;
+  const receipts: CityPostedReceipt[] = Array.isArray(raw.receipts)
+    ? raw.receipts
+        .filter((r): r is Readonly<Record<string, unknown>> => isRecord(r) && typeof r.platform === "string" && typeof r.url === "string")
+        .map((r) => ({
+          platform: String(r.platform),
+          url: String(r.url),
+          ...(typeof r.handle === "string" ? { handle: r.handle } : {}),
+          ...(r.owner === "city" || r.owner === "me" || r.owner === "delegated" ? { owner: r.owner } : {}),
+        }))
+    : [];
+  const fromRefs = Array.isArray(raw.fromRefs) ? raw.fromRefs.filter((x): x is string => typeof x === "string") : undefined;
+  return {
+    key: raw.key,
+    at: typeof raw.at === "number" ? raw.at : 0,
+    title: typeof raw.title === "string" ? raw.title : "Published",
+    excerpt: typeof raw.excerpt === "string" ? raw.excerpt : "",
+    ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
+    ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
+    receipts,
+  };
+}
+
+function parseAsset(raw: unknown): AssetRef | undefined {
+  if (!isRecord(raw) || typeof raw.cid !== "string" || typeof raw.name !== "string" || typeof raw.mime !== "string") {
+    return undefined;
+  }
+  const src = isRecord(raw.source) && raw.source.kind === "url" && typeof raw.source.url === "string"
+    ? { kind: "url" as const, url: raw.source.url }
+    : { kind: "url" as const, url: `/.well-known/pol-social/media/${raw.cid}.jpg` };
+  return {
+    cid: raw.cid,
+    name: raw.name,
+    mime: raw.mime,
+    size: typeof raw.size === "number" ? raw.size : 0,
+    ...(typeof raw.width === "number" ? { width: raw.width } : {}),
+    ...(typeof raw.height === "number" ? { height: raw.height } : {}),
+    origin: raw.origin === "pod" ? "pod" : raw.origin === "local" ? "local" : "archive",
+    ...(typeof raw.fromRef === "string" ? { fromRef: raw.fromRef } : {}),
+    source: src,
   };
 }
 
@@ -61,6 +154,19 @@ function parseMaterial(raw: unknown): CityMaterialItem | null {
           ...(typeof q.marked === "boolean" ? { marked: q.marked } : {}),
         }))
     : undefined;
+  const asset = parseAsset(raw.asset);
+  const inferredThumbCid =
+    typeof raw.thumbCid === "string"
+      ? raw.thumbCid
+      : asset && asset.mime.startsWith("image/")
+        ? asset.cid
+        : undefined;
+  const inferredThumbMime =
+    typeof raw.thumbMime === "string"
+      ? raw.thumbMime
+      : asset && asset.mime.startsWith("image/")
+        ? asset.mime
+        : undefined;
 
   return {
     id: raw.id,
@@ -68,12 +174,17 @@ function parseMaterial(raw: unknown): CityMaterialItem | null {
     pool,
     kind,
     title: raw.title,
+    ...(typeof raw.at === "number" ? { at: raw.at } : {}),
+    ...(typeof raw.authorName === "string" ? { authorName: raw.authorName } : {}),
     ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
     ...(typeof raw.eventTitle === "string" ? { eventTitle: raw.eventTitle } : {}),
     ...(typeof raw.collectionId === "string" ? { collectionId: raw.collectionId } : {}),
     ...(typeof raw.collectionTitle === "string" ? { collectionTitle: raw.collectionTitle } : {}),
     ...(typeof raw.deckPages === "number" ? { deckPages: raw.deckPages } : {}),
     ...(typeof raw.excerpt === "string" ? { excerpt: raw.excerpt } : {}),
+    ...(inferredThumbCid ? { thumbCid: inferredThumbCid } : {}),
+    ...(inferredThumbMime ? { thumbMime: inferredThumbMime } : {}),
+    ...(asset ? { asset } : {}),
     ...(inlineQuotes && inlineQuotes.length > 0 ? { inlineQuotes } : {}),
   };
 }
@@ -118,7 +229,30 @@ export default defineContentScript({
         if (!session) return;
         const rawMats = Array.isArray(msg.payload.materials) ? msg.payload.materials : [];
         const materials = rawMats.map(parseMaterial).filter((m): m is CityMaterialItem => m !== null);
-        chrome.runtime.sendMessage({ type: "BRIDGE_SYNC_CITY", session, materials }).catch(() => {});
+        const entities = (Array.isArray(msg.payload.entities) ? msg.payload.entities : [])
+          .map(parseEntity)
+          .filter((e): e is CityEntityOption => e !== null);
+        const events = (Array.isArray(msg.payload.events) ? msg.payload.events : [])
+          .map(parseEvent)
+          .filter((e): e is CityEventOption => e !== null);
+        const drafts = (Array.isArray(msg.payload.drafts) ? msg.payload.drafts : [])
+          .map(parseDraft)
+          .filter((d): d is CityDraftSummary => d !== null);
+        const posted = (Array.isArray(msg.payload.posted) ? msg.payload.posted : [])
+          .map(parsePosted)
+          .filter((p): p is CityPostedNote => p !== null);
+
+        chrome.runtime
+          .sendMessage({
+            type: "BRIDGE_SYNC_CITY",
+            session,
+            entities,
+            events,
+            drafts,
+            posted,
+            materials,
+          })
+          .catch(() => {});
         return;
       }
 
@@ -161,7 +295,11 @@ export default defineContentScript({
         return false;
       }
       if (rawMsg.type === "CITY_RPC_READ_BLOB" && typeof rawMsg.cid === "string") {
-        void callCityRpc("ZUPOST_READ_BLOB", { cid: rawMsg.cid }).then(sendResponse);
+        void callCityRpc("ZUPOST_READ_BLOB", {
+          cid: rawMsg.cid,
+          ...(typeof rawMsg.mime === "string" ? { mime: rawMsg.mime } : {}),
+          ...(typeof rawMsg.maxDim === "number" ? { maxDim: rawMsg.maxDim } : {}),
+        }).then(sendResponse);
         return true;
       }
       if (rawMsg.type === "CITY_RPC_UPSERT_RECEIPT" && isRecord(rawMsg.payload)) {

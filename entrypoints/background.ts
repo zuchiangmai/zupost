@@ -1,7 +1,11 @@
 import { defineBackground } from "wxt/utils/define-background";
 import type {
+  CityDraftSummary,
+  CityEntityOption,
+  CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
+  CityPostedNote,
   UpsertReceiptRequest,
 } from "../src/contracts/composer.ts";
 import type {
@@ -19,6 +23,10 @@ const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
 interface CachedCityPayload {
   readonly session: CityIdentitySession;
+  readonly entities: readonly CityEntityOption[];
+  readonly events: readonly CityEventOption[];
+  readonly drafts: readonly CityDraftSummary[];
+  readonly posted: readonly CityPostedNote[];
   readonly materials: readonly CityMaterialItem[];
   readonly syncedAt?: number;
 }
@@ -40,17 +48,36 @@ async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
   return chrome.tabs.query({ url: CITY_TAB_PATTERNS });
 }
 
-async function readBlobFromCityTab(cid: string): Promise<Uint8Array | undefined> {
+async function readBlobFromCityTab(
+  cid: string,
+  opts?: { readonly mime?: string; readonly maxDim?: number },
+): Promise<{ readonly bytesBase64: string; readonly mime: string } | undefined> {
   const tabs = await findCityTabs();
-  for (const tab of tabs) {
+  const ordered = [...tabs].sort((a, b) => {
+    const aPost = typeof a.url === "string" && a.url.includes("/post") ? 0 : 1;
+    const bPost = typeof b.url === "string" && b.url.includes("/post") ? 0 : 1;
+    return aPost - bPost;
+  });
+  for (const tab of ordered) {
     if (tab.id === undefined) continue;
     try {
       const resp: unknown = await chrome.tabs.sendMessage(tab.id, {
         type: "CITY_RPC_READ_BLOB",
         cid,
+        ...(opts?.mime ? { mime: opts.mime } : {}),
+        ...(opts?.maxDim ? { maxDim: opts.maxDim } : {}),
       });
-      if (isRecord(resp) && resp.ok && isRecord(resp.data) && typeof resp.data.bytesBase64 === "string" && resp.data.bytesBase64.length > 0) {
-        return base64ToBytes(resp.data.bytesBase64);
+      if (
+        isRecord(resp) &&
+        resp.ok &&
+        isRecord(resp.data) &&
+        typeof resp.data.bytesBase64 === "string" &&
+        resp.data.bytesBase64.length > 0
+      ) {
+        return {
+          bytesBase64: resp.data.bytesBase64,
+          mime: typeof resp.data.mime === "string" ? resp.data.mime : opts?.mime ?? "image/jpeg",
+        };
       }
     } catch {
       continue;
@@ -61,7 +88,6 @@ async function readBlobFromCityTab(cid: string): Promise<Uint8Array | undefined>
 
 async function upsertReceiptOnCityTab(
   req: UpsertReceiptRequest,
-  fallbackNoteKey: string,
 ): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
   const tabs = await findCityTabs();
   const payload = {
@@ -98,7 +124,6 @@ async function upsertReceiptOnCityTab(
       continue;
     }
   }
-  void fallbackNoteKey;
   return null;
 }
 
@@ -129,20 +154,21 @@ async function pingCityTabsForState(): Promise<number> {
 
 export default defineBackground(() => {
   const runner = new SequentialRunner({
-    readBlobBytes: async (cid) => readBlobFromCityTab(cid),
+    readBlobBytes: async (cid) => {
+      const res = await readBlobFromCityTab(cid);
+      return res ? base64ToBytes(res.bytesBase64) : undefined;
+    },
     onReceipt: async (req: UpsertReceiptRequest) => {
       const raw = await chrome.storage.local.get(STORAGE_RECEIPTS_KEY);
       const prevList = Array.isArray(raw[STORAGE_RECEIPTS_KEY]) ? raw[STORAGE_RECEIPTS_KEY] : [];
       const fallbackKey = req.noteKey ?? `note-${req.draftId}`;
-      const cityResult = await upsertReceiptOnCityTab(req, fallbackKey);
+      const cityResult = await upsertReceiptOnCityTab(req);
       const noteKey = cityResult?.noteKey ?? fallbackKey;
       const nextList = [...prevList, { ...req, noteKey }];
       await chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: nextList });
 
       if (cityResult) return cityResult;
-      const matchingCount = nextList.filter(
-        (item) => isRecord(item) && item.noteKey === noteKey,
-      ).length;
+      const matchingCount = nextList.filter((item) => isRecord(item) && item.noteKey === noteKey).length;
       return { noteKey, receiptCount: matchingCount };
     },
   });
@@ -206,12 +232,26 @@ export default defineBackground(() => {
       case "GET_DELIVERY_STATE":
         return { ok: true, run: runner.getState() };
       case "OPEN_STUDIO": {
+        const baseUrl = chrome.runtime.getURL("studio.html");
         const params = new URLSearchParams();
         if (req.eventId) params.set("event", req.eventId);
         if (req.draftId) params.set("draft", req.draftId);
+        if (req.clipText) params.set("clip", req.clipText.slice(0, 600));
         const query = params.toString();
-        const url = chrome.runtime.getURL(`studio.html${query ? `?${query}` : ""}`);
-        await chrome.tabs.create({ url });
+        const fullUrl = `${baseUrl}${query ? `?${query}` : ""}`;
+
+        if (!query) {
+          const existingTabs = await chrome.tabs.query({ url: `${baseUrl}*` });
+          const hit = existingTabs.find((t) => t.id !== undefined);
+          if (hit && hit.id !== undefined) {
+            await chrome.tabs.update(hit.id, { active: true });
+            if (hit.windowId !== undefined) {
+              await chrome.windows.update(hit.windowId, { focused: true }).catch(() => {});
+            }
+            return { ok: true, run: runner.getState() };
+          }
+        }
+        await chrome.tabs.create({ url: fullUrl });
         return { ok: true, run: runner.getState() };
       }
       case "GET_CLIPS": {
@@ -229,6 +269,10 @@ export default defineBackground(() => {
       case "BRIDGE_SYNC_CITY": {
         const payload: CachedCityPayload = {
           session: req.session,
+          entities: req.entities ?? [],
+          events: req.events ?? [],
+          drafts: req.drafts ?? [],
+          posted: req.posted ?? [],
           materials: req.materials,
           syncedAt: Date.now(),
         };
@@ -236,11 +280,19 @@ export default defineBackground(() => {
         chrome.runtime
           .sendMessage({
             type: "CITY_STATE_UPDATED",
-            session: req.session,
-            materials: req.materials,
+            ...payload,
           })
           .catch(() => {});
-        return { ok: true, session: req.session, materials: req.materials, connected: true };
+        return {
+          ok: true,
+          session: payload.session,
+          entities: payload.entities,
+          events: payload.events,
+          drafts: payload.drafts,
+          posted: payload.posted,
+          materials: payload.materials,
+          connected: true,
+        };
       }
       case "GET_CACHED_CITY": {
         const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
@@ -248,6 +300,10 @@ export default defineBackground(() => {
         return {
           ok: true,
           session: cached?.session ?? null,
+          entities: cached?.entities ?? [],
+          events: cached?.events ?? [],
+          drafts: cached?.drafts ?? [],
+          posted: cached?.posted ?? [],
           materials: cached?.materials ?? [],
           connected: Boolean(cached?.session),
         };
@@ -275,9 +331,21 @@ export default defineBackground(() => {
         return {
           ok: true,
           session: cached?.session ?? null,
+          entities: cached?.entities ?? [],
+          events: cached?.events ?? [],
+          drafts: cached?.drafts ?? [],
+          posted: cached?.posted ?? [],
           materials: cached?.materials ?? [],
           connected: Boolean(cached?.session),
         };
+      }
+      case "READ_CITY_THUMB": {
+        const blob = await readBlobFromCityTab(req.cid, {
+          ...(req.mime ? { mime: req.mime } : {}),
+          maxDim: req.maxDim ?? 320,
+        });
+        if (!blob) return { ok: false, error: "Thumbnail unavailable." };
+        return { ok: true, dataUrl: `data:${blob.mime};base64,${blob.bytesBase64}` };
       }
     }
   }

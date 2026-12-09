@@ -1,8 +1,12 @@
 import type {
   ChannelId,
   ChannelRunState,
+  CityDraftSummary,
+  CityEntityOption,
+  CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
+  CityPostedNote,
   PublishJob,
 } from "./composer.ts";
 
@@ -37,13 +41,22 @@ export type ExtensionRequest =
   | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId }
   | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
   | { readonly type: "GET_DELIVERY_STATE" }
-  | { readonly type: "OPEN_STUDIO"; readonly eventId?: string; readonly draftId?: string }
+  | { readonly type: "OPEN_STUDIO"; readonly eventId?: string; readonly draftId?: string; readonly clipText?: string }
   | { readonly type: "GET_CLIPS" }
   | { readonly type: "CLEAR_CLIP"; readonly id: string }
-  | { readonly type: "BRIDGE_SYNC_CITY"; readonly session: CityIdentitySession; readonly materials: readonly CityMaterialItem[] }
+  | {
+      readonly type: "BRIDGE_SYNC_CITY";
+      readonly session: CityIdentitySession;
+      readonly entities?: readonly CityEntityOption[];
+      readonly events?: readonly CityEventOption[];
+      readonly drafts?: readonly CityDraftSummary[];
+      readonly posted?: readonly CityPostedNote[];
+      readonly materials: readonly CityMaterialItem[];
+    }
   | { readonly type: "GET_CACHED_CITY" }
   | { readonly type: "OPEN_CITY_LOGIN"; readonly cityUrl?: string }
-  | { readonly type: "REFRESH_CITY_BRIDGE" };
+  | { readonly type: "REFRESH_CITY_BRIDGE" }
+  | { readonly type: "READ_CITY_THUMB"; readonly cid: string; readonly mime?: string; readonly maxDim?: number };
 
 export type ExtensionResponse =
   | { readonly ok: true; readonly version: string; readonly extensionId: string }
@@ -53,8 +66,13 @@ export type ExtensionResponse =
   | {
       readonly ok: true;
       readonly session: CityIdentitySession | null;
+      readonly entities: readonly CityEntityOption[];
+      readonly events: readonly CityEventOption[];
+      readonly drafts: readonly CityDraftSummary[];
+      readonly posted: readonly CityPostedNote[];
       readonly materials: readonly CityMaterialItem[];
       readonly connected?: boolean;
     }
   | { readonly ok: true; readonly openedTabId: number }
+  | { readonly ok: true; readonly dataUrl: string }
   | { readonly ok: false; readonly error: string };
