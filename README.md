@@ -15,6 +15,12 @@ Multi-platform creator studio and draft composer Chrome extension (WXT + Manifes
   - **Bluesky**, **Instagram** (`4:5` carousel), **Reddit**, **Medium**, **Threads**, **Farcaster**
 - **Zero Credential Export**: Reuses your existing local Chrome login sessions without uploading cookies or tokens, and avoids `<all_urls>` or `debugger` permissions.
 
+## Official Chrome Web Store Identity
+
+- **Extension ID**: `mjbnpdpglidodmhpfkealfefkohbkobc`
+- **Chrome Web Store URL**: `https://chromewebstore.google.com/detail/zupost/mjbnpdpglidodmhpfkealfefkohbkobc`
+- **Privacy Policy**: [PRIVACY.md](PRIVACY.md)
+
 ## Build & Load in Chrome
 
 ```sh

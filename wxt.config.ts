@@ -1,6 +1,15 @@
 import { defineConfig } from "wxt";
 import wasm from "vite-plugin-wasm";
 
+const OFFICIAL_EXTENSION_PUBLIC_KEY =
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwFBQmTmAz91CutlhBcRt" +
+  "tXk50GXRSQJr22AnAcuEsRt7TVWH85riGPmN1bo581ZtvG3DX+nlevzIktb6yZuM" +
+  "yLHCexvjZleqrDgLCWtTFf0c+rRa4qBbdEug/pGsYzD8p4sK/kPQ3E7FKBemFvk1" +
+  "zm1zUdK4UOMkLMAGzMlsFfROT8yPeMbU9XfzhAY7jEmN8mOjus1ZMUchbaUSVW5j" +
+  "7t1tTq78lfnLLgnxYqwBtLkfw14qDVuFOpK+CXI2Wp+IsOYOiS/2Q4j2RKbFLf4K" +
+  "m6DYMAotku+AJK0Kr+LStl18KGYCQGUwrFO5T6dVEdpXuDOaSex8BRKxr+cEOsrt" +
+  "swIDAQAB";
+
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
   vite: () => ({
@@ -31,6 +40,7 @@ export default defineConfig({
       name: "ZuPost",
       short_name: "ZuPost",
       description: "Multi-platform creator studio and draft composer bridged with zuchiangmai.com identity and Archive.",
+      key: OFFICIAL_EXTENSION_PUBLIC_KEY,
       icons: iconMap,
       permissions: [
         "tabs",
