@@ -71,6 +71,7 @@ import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { AssetGrid } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
+import { writeRichClipboard } from "../core/rich-clipboard.ts";
 import { useLocale } from "./i18n.ts";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
 import { type HubTab, type LocalDraftListItem, WorkspaceHub } from "./WorkspaceHub.tsx";
@@ -1253,6 +1254,14 @@ export function StudioApp(): ReactNode {
     [showToast],
   );
 
+  const handleCopyRich = useCallback(
+    async (html: string, plain: string, msg: string): Promise<void> => {
+      const wrote = await writeRichClipboard(html, plain);
+      showToast(wrote ? msg : t("dist.copyFailed"));
+    },
+    [showToast, t],
+  );
+
   const togglePick = useCallback((item: CityMaterialItem): void => {
     setPickedIds((prev) =>
       prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
@@ -1463,6 +1472,7 @@ export function StudioApp(): ReactNode {
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
           onResetRunView={() => setActiveRun(null)}
           onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
+          onCopyRich={(html, plain, msg) => void handleCopyRich(html, plain, msg)}
           onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}
           onAddLocalPhoto={() => imageInputRef.current?.click()}
         />

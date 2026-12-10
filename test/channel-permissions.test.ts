@@ -15,6 +15,7 @@ test("every UI and Side Panel venue social channel maps to explicit optional_hos
   const deduped = getHostOriginsForChannels(["x", "x-article", "x-long", "substack", "substack-note", "medium", "threads"]);
   assert.deepEqual(deduped, [
     "https://x.com/*",
+    "https://twitter.com/*",
     "https://substack.com/*",
     "https://*.substack.com/*",
     "https://medium.com/*",

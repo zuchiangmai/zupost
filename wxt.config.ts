@@ -58,6 +58,7 @@ export default defineConfig({
       ],
       optional_host_permissions: [
         "https://x.com/*",
+        "https://twitter.com/*",
         "https://*.substack.com/*",
         "https://substack.com/*",
         "https://medium.com/*",

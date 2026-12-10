@@ -9,6 +9,7 @@ import type {
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
+import { buildRichClipboardParts } from "../core/rich-clipboard.ts";
 import {
   FAMILY_LOGIN_URLS,
   FAMILY_SWITCH_URLS,
@@ -61,6 +62,7 @@ export interface DistributeStudioProps {
   readonly onOpenExternalUrl: (url: string) => void;
   readonly onResetRunView: () => void;
   readonly onCopyText: (text: string, toastMsg: string) => void;
+  readonly onCopyRich: (html: string, plain: string, toastMsg: string) => void;
   readonly onInspectMaterial: (item: CityMaterialItem) => void;
   readonly onAddLocalPhoto: () => void;
 }
@@ -116,6 +118,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onOpenExternalUrl,
     onResetRunView,
     onCopyText,
+    onCopyRich,
     onInspectMaterial,
     onAddLocalPhoto,
   } = props;
@@ -403,9 +406,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     ? t("dist.runStoppedTitle", { name: curName })
                     : t("dist.runFillingTitle", { name: curName })}
             </h2>
-            <p style={{ fontSize: 14.5, color: "var(--zp-ink-2)", margin: "0 0 20px" }}>
-              {curState?.state === "stopped" ? curState.detail : t("dist.runReadyDesc", { name: curName })}
+            <p style={{ fontSize: 14.5, color: "var(--zp-ink-2)", margin: "0 0 8px" }}>
+              {curState?.state === "stopped"
+                ? curState.detail
+                : curState?.state === "running"
+                  ? t("dist.runFillingDesc", { name: curName })
+                  : t("dist.runReadyDesc", { name: curName })}
             </p>
+            {curState?.state === "running" || curState?.state === "stopped" ? (
+              <p style={{ fontSize: 13, color: "var(--zp-ink-3)", margin: "0 0 20px" }}>{t("dist.pasteHint")}</p>
+            ) : (
+              <div style={{ height: 12 }} />
+            )}
 
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
               {curState?.state === "stopped" ? (
@@ -414,12 +426,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     <button
                       type="button"
                       className="zp-link-btn"
-                      onClick={() =>
-                        onCopyText(
-                          work.kind === "article" ? `${work.title}\n\n${work.plainText}` : "",
-                          t("sp.copied"),
-                        )
-                      }
+                      onClick={() => {
+                        const parts = buildRichClipboardParts(work);
+                        onCopyRich(parts.html, parts.plain, t("sp.copied"));
+                      }}
                     >
                       {t("dist.copyFallback")}
                     </button>
@@ -452,7 +462,17 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 </>
               ) : (
                 <>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="zp-link-btn"
+                      onClick={() => {
+                        const parts = buildRichClipboardParts(work);
+                        onCopyRich(parts.html, parts.plain, t("sp.copied"));
+                      }}
+                    >
+                      {t("dist.copyFallback")}
+                    </button>
                     <button type="button" className="zp-link-btn" onClick={onResetRunView}>
                       {t("dist.pauseBack")}
                     </button>
