@@ -19,9 +19,7 @@ import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/message
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
   ALL_PROBE_CHANNELS,
-  buildMaterialUsageIndex,
   cleanMaterialTitle,
-  lookupMaterialUsage,
 } from "../core/material-usage.ts";
 import {
   EMPTY_CITY_SESSION,
@@ -41,7 +39,7 @@ import { AssetLightbox } from "./AssetLightbox.tsx";
 import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
 import { useLocale } from "./i18n.ts";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
-import { type HubTab, type LocalDraftListItem, type UsageFilter, WorkspaceHub } from "./WorkspaceHub.tsx";
+import { type HubTab, type LocalDraftListItem, WorkspaceHub } from "./WorkspaceHub.tsx";
 
 const LOCAL_DRAFTS_STORAGE_KEY = "zupost_local_drafts_v2";
 
@@ -127,7 +125,6 @@ export function StudioApp(): ReactNode {
     return "hub";
   });
   const [hubTab, setHubTab] = useState<HubTab>("drafts");
-  const [usageFilter, setUsageFilter] = useState<UsageFilter>("all");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerAssetTab, setDrawerAssetTab] = useState<"photos" | "decks" | "audio">("photos");
   const [drawerQuery, setDrawerQuery] = useState("");
@@ -272,20 +269,6 @@ export function StudioApp(): ReactNode {
       return next;
     });
   }, [activeDraftId, bodyHtml, composerFormat, lead, plainText, screen, shortSegments, sourceRefs, title]);
-
-  const usageIndex = useMemo(() => {
-    return buildMaterialUsageIndex({
-      cityDrafts,
-      localDrafts: localDrafts.map((d) => ({
-        id: d.id,
-        title: d.title || t("studio.untitled"),
-        updatedAt: d.updatedAt,
-        fromRefs: d.sourceRefs,
-      })),
-      posted: postedNotes,
-      activeRun,
-    });
-  }, [activeRun, cityDrafts, localDrafts, postedNotes, t]);
 
   const activeEntity = useMemo(
     () => entities.find((e) => e.id === activeEntityId),
@@ -667,7 +650,6 @@ export function StudioApp(): ReactNode {
       {screen === "hub" ? (
         <WorkspaceHub
           activeTab={hubTab}
-          usageFilter={usageFilter}
           cityConnected={cityConnected}
           session={citySession}
           entities={entities}
@@ -678,11 +660,9 @@ export function StudioApp(): ReactNode {
           posted={postedNotes}
           materials={materials}
           pickedIds={pickedIds}
-          usageIndex={usageIndex}
           langToggleLabel={t("lang.toggle")}
           t={t}
           onChangeTab={setHubTab}
-          onChangeUsageFilter={setUsageFilter}
           onToggleLocale={toggleLocale}
           onSelectEntity={setActiveEntityId}
           onConnectCity={() => void handleConnectCity()}
@@ -746,9 +726,8 @@ export function StudioApp(): ReactNode {
           usedMaterials={usedMaterialsForCurrent}
           t={t}
           onBackToEditor={() => setScreen("editor")}
-          onBackToHub={(tab, filter) => {
+          onBackToHub={(tab) => {
             if (tab) setHubTab(tab);
-            if (filter) setUsageFilter(filter);
             setScreen("hub");
           }}
           onToggleFamily={(fid) =>
@@ -853,8 +832,8 @@ export function StudioApp(): ReactNode {
                   items={drawerMaterials}
                   compact={true}
                   assetTab={drawerAssetTab}
+                  groupBy="event"
                   pickedIds={pickedIds}
-                  usageIndex={usageIndex}
                   t={t}
                   onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
                   onTogglePick={(item) => void attachMaterialAsset(item, false)}
@@ -1091,7 +1070,6 @@ export function StudioApp(): ReactNode {
         <AssetLightbox
           item={lightbox.item}
           siblings={lightbox.siblings}
-          usage={lookupMaterialUsage(usageIndex, lightbox.item)}
           picked={pickedIds.includes(lightbox.item.id)}
           mode={screen}
           t={t}

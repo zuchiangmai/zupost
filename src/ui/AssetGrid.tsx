@@ -1,10 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CityMaterialItem } from "../contracts/composer.ts";
-import {
-  cleanMaterialTitle,
-  lookupMaterialUsage,
-  type MaterialUsageSummary,
-} from "../core/material-usage.ts";
+import { cleanMaterialTitle } from "../core/material-usage.ts";
 import { fetchCityThumbnail } from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
 
@@ -12,14 +8,23 @@ export interface AssetGridProps {
   readonly items: readonly CityMaterialItem[];
   readonly compact: boolean;
   readonly assetTab: "photos" | "decks" | "audio";
+  readonly groupBy: "event" | "calendar";
   readonly pickedIds: readonly string[];
-  readonly usageIndex: ReadonlyMap<string, MaterialUsageSummary>;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onOpenLightbox: (item: CityMaterialItem, siblings: readonly CityMaterialItem[]) => void;
   readonly onTogglePick: (item: CityMaterialItem) => void;
 }
 
-function formatShortDate(ts: number | undefined): string {
+export function toDateKey(ts: number | undefined): string {
+  if (!ts) return "undated";
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function formatShortDate(ts: number | undefined): string {
   if (!ts) return "";
   const d = new Date(ts);
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -27,15 +32,21 @@ function formatShortDate(ts: number | undefined): string {
   return `${mm}/${dd}`;
 }
 
+export function formatCalendarHeading(dateKey: string): string {
+  if (dateKey === "undated") return "—";
+  const parts = dateKey.split("-");
+  if (parts.length !== 3) return dateKey;
+  return `${parts[0]}/${parts[1]}/${parts[2]}`;
+}
+
 function PhotoTile(props: {
   readonly item: CityMaterialItem;
   readonly pickNumber: number;
-  readonly usage: MaterialUsageSummary;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onOpen: () => void;
   readonly onTogglePick: () => void;
 }): ReactNode {
-  const { item, pickNumber, usage, t, onOpen, onTogglePick } = props;
+  const { item, pickNumber, t, onOpen, onTogglePick } = props;
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(item.title, t("studio.untitled"));
 
@@ -64,13 +75,12 @@ function PhotoTile(props: {
       >
         {thumb ? <img className="zp-tile-img" src={thumb} alt={title} loading="lazy" /> : null}
         <span className="zp-tile-scrim" aria-hidden="true" />
-        {usage.status === "published" ? (
-          <span className="zp-usage-pill pub">{t("hub.badgePublished", { count: usage.channelCount })}</span>
-        ) : usage.status === "draft" ? (
-          <span className="zp-usage-pill">{t("hub.badgeDraft")}</span>
-        ) : null}
         <span className="zp-tile-text">{title}</span>
-        {item.at ? <span className="zp-tile-sub">{formatShortDate(item.at)}</span> : null}
+        {item.at || item.eventTitle ? (
+          <span className="zp-tile-sub">
+            {[formatShortDate(item.at), item.eventTitle].filter(Boolean).join(" · ")}
+          </span>
+        ) : null}
       </button>
       <button
         type="button"
@@ -88,12 +98,12 @@ function PhotoTile(props: {
 }
 
 export function AssetGrid(props: AssetGridProps): ReactNode {
-  const { items, compact, assetTab, pickedIds, usageIndex, t, onOpenLightbox, onTogglePick } = props;
+  const { items, compact, assetTab, groupBy, pickedIds, t, onOpenLightbox, onTogglePick } = props;
   const [visibleLimit, setVisibleLimit] = useState(compact ? 24 : 48);
 
   useEffect(() => {
     setVisibleLimit(compact ? 24 : 48);
-  }, [assetTab, compact, items.length]);
+  }, [assetTab, compact, groupBy, items.length]);
 
   if (items.length === 0) {
     return (
@@ -110,7 +120,6 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
       <div>
         <div className={`zp-doc-card-list ${compact ? "single" : ""}`}>
           {sliced.map((item) => {
-            const usage = lookupMaterialUsage(usageIndex, item);
             const title = cleanMaterialTitle(item.title, t("studio.untitled"));
             const snippet = item.inlineQuotes?.[0]?.text ?? item.excerpt ?? "";
             return (
@@ -122,16 +131,12 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
               >
                 <div className="zp-adc-top">
                   <span className="zp-adc-kicker">{item.eventTitle ?? item.collectionTitle ?? item.kind}</span>
-                  {usage.status === "published" ? (
-                    <span className="zp-adc-badge">{t("hub.badgePublished", { count: usage.channelCount })}</span>
-                  ) : usage.status === "draft" ? (
-                    <span className="zp-adc-badge draft">{t("hub.badgeDraft")}</span>
-                  ) : null}
+                  {item.at ? <span className="zp-adc-meta">{formatShortDate(item.at)}</span> : null}
                 </div>
                 <span className="zp-adc-title">{title}</span>
                 {snippet ? <span className="zp-adc-body">{snippet.slice(0, 140)}</span> : null}
                 <span className="zp-adc-meta">
-                  {[formatShortDate(item.at), item.deckPages ? `${item.deckPages}p` : undefined]
+                  {[item.authorName, item.deckPages ? `${item.deckPages}p` : undefined]
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
@@ -152,7 +157,10 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
 
   const groups = new Map<string, CityMaterialItem[]>();
   for (const item of sliced) {
-    const label = item.eventTitle ?? item.collectionTitle ?? t("hub.archiveGroup");
+    const label =
+      groupBy === "calendar"
+        ? formatCalendarHeading(toDateKey(item.at))
+        : item.eventTitle ?? item.collectionTitle ?? t("hub.archiveGroup");
     const bucket = groups.get(label) ?? [];
     bucket.push(item);
     groups.set(label, bucket);
@@ -173,7 +181,6 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
                   key={item.id}
                   item={item}
                   pickNumber={idx === -1 ? 0 : idx + 1}
-                  usage={lookupMaterialUsage(usageIndex, item)}
                   t={t}
                   onOpen={() => onOpenLightbox(item, items)}
                   onTogglePick={() => onTogglePick(item)}

@@ -584,6 +584,49 @@ a {
   color: var(--zp-ink);
 }
 
+.zp-cal-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 14px;
+  margin-bottom: 6px;
+}
+
+.zp-cal-day {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 13px;
+  border: 1px solid var(--zp-hair-2);
+  border-radius: 10px;
+  background: var(--zp-raised);
+  color: var(--zp-ink-2);
+  font-size: 12.5px;
+  font-weight: 580;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.zp-cal-day:hover {
+  border-color: var(--zp-accent);
+  color: var(--zp-ink);
+}
+
+.zp-cal-day.on {
+  background: var(--zp-accent-soft);
+  border-color: var(--zp-accent);
+  color: var(--zp-accent);
+  font-weight: 650;
+}
+
+.zp-cal-count {
+  font-size: 11.5px;
+  opacity: 0.78;
+}
+
 .zp-album-date {
   font-size: 12.5px;
   font-weight: 640;

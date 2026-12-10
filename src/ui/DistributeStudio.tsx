@@ -40,7 +40,7 @@ export interface DistributeStudioProps {
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onBackToEditor: () => void;
-  readonly onBackToHub: (tab?: "drafts" | "published" | "assets", usageFilter?: "all" | "unused") => void;
+  readonly onBackToHub: (tab?: "drafts" | "published" | "assets") => void;
   readonly onToggleFamily: (familyId: string) => void;
   readonly onChangeFormat: (familyId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
@@ -305,9 +305,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 <button
                   type="button"
                   className="zp-link-btn accent"
-                  onClick={() => onBackToHub("assets", "unused")}
+                  onClick={() => onBackToHub("assets")}
                 >
-                  {t("dist.goUnused")}
+                  {t("dist.goAssets")}
                 </button>
                 <button
                   type="button"

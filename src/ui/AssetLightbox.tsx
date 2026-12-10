@@ -1,13 +1,12 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CityMaterialItem } from "../contracts/composer.ts";
-import { cleanMaterialTitle, type MaterialUsageSummary } from "../core/material-usage.ts";
+import { cleanMaterialTitle } from "../core/material-usage.ts";
 import { fetchCityThumbnail } from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
 
 export interface AssetLightboxProps {
   readonly item: CityMaterialItem;
   readonly siblings: readonly CityMaterialItem[];
-  readonly usage: MaterialUsageSummary;
   readonly picked: boolean;
   readonly mode: "hub" | "editor" | "distribute";
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
@@ -23,16 +22,16 @@ export interface AssetLightboxProps {
 function formatDate(ts: number | undefined): string {
   if (!ts) return "";
   const d = new Date(ts);
+  const y = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
-  return `${mm}/${dd}`;
+  return `${y}/${mm}/${dd}`;
 }
 
 export function AssetLightbox(props: AssetLightboxProps): ReactNode {
   const {
     item,
     siblings,
-    usage,
     picked,
     mode,
     t,
@@ -157,42 +156,15 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
             ) : null}
 
             <div className="zp-usage-box">
-              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ink-3)" }}>
-                {usage.status === "unused" ? t("modal.unusedTitle") : t("modal.usageTitle")}
+              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ink-3)" }}>{t("modal.sourceTitle")}</div>
+              <div style={{ fontSize: 13, color: "var(--zp-ink)" }}>
+                {t("modal.eventLabel")}：{item.eventTitle ?? item.collectionTitle ?? "zuchiangmai.com"}
               </div>
-              {usage.status === "unused" ? (
-                <div style={{ fontSize: 13, color: "var(--zp-ok)", fontWeight: 600 }}>{t("modal.unusedDesc")}</div>
-              ) : (
-                <>
-                  {usage.publishedPosts.map((pub) => (
-                    <div key={pub.key} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                      <div style={{ fontSize: 13, fontWeight: 620 }}>
-                        {t("modal.publishedPrefix")}
-                        {pub.title}
-                      </div>
-                      <div className="zp-pub-links" style={{ marginTop: 0 }}>
-                        {pub.channels.map((ch) => (
-                          <a
-                            key={`${pub.key}-${ch.platform}`}
-                            className="zp-ext-tag"
-                            href={ch.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {ch.platform} ↗
-                          </a>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {usage.draftPosts.map((d) => (
-                    <div key={d.id} style={{ fontSize: 13, color: "var(--zp-accent)", fontWeight: 600 }}>
-                      {t("modal.draftPrefix")}
-                      {d.title}
-                    </div>
-                  ))}
-                </>
-              )}
+              {item.at ? (
+                <div style={{ fontSize: 13, color: "var(--zp-ink-2)" }}>
+                  {t("modal.dateLabel")}：{formatDate(item.at)}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -223,7 +195,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                   {picked ? t("modal.removePick") : t("modal.addPick")}
                 </button>
                 <button type="button" className="zp-cta" onClick={() => onWriteWith(item)}>
-                  {usage.status === "published" ? t("modal.reuseWrite") : t("modal.writeNew")}
+                  {t("modal.writeNew")}
                 </button>
               </>
             ) : (
