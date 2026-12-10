@@ -649,6 +649,7 @@ export function StudioApp(): ReactNode {
 
       {screen === "hub" ? (
         <WorkspaceHub
+          locale={locale}
           activeTab={hubTab}
           cityConnected={cityConnected}
           session={citySession}

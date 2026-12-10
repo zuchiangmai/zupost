@@ -8,11 +8,11 @@ import type {
   CityPostedNote,
 } from "../contracts/composer.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
-import { AssetGrid, formatCalendarHeading, toDateKey } from "./AssetGrid.tsx";
-import type { MessageKey } from "./i18n.ts";
+import { AssetGrid } from "./AssetGrid.tsx";
+import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
+import type { Locale, MessageKey } from "./i18n.ts";
 
 export type HubTab = "drafts" | "published" | "assets";
-export type AssetBrowseMode = "event" | "calendar";
 
 export interface LocalDraftListItem {
   readonly id: string;
@@ -25,6 +25,7 @@ export interface LocalDraftListItem {
 }
 
 export interface WorkspaceHubProps {
+  readonly locale: Locale;
   readonly activeTab: HubTab;
   readonly cityConnected: boolean;
   readonly session: CityIdentitySession;
@@ -65,6 +66,7 @@ function formatDate(ts: number): string {
 
 export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   const {
+    locale,
     activeTab,
     cityConnected,
     session,
@@ -97,8 +99,8 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
   const [query, setQuery] = useState("");
   const [assetTab, setAssetTab] = useState<"photos" | "decks" | "audio">("photos");
-  const [browseMode, setBrowseMode] = useState<AssetBrowseMode>("event");
   const [eventFilter, setEventFilter] = useState("all");
+  const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
   const [expandedPubKey, setExpandedPubKey] = useState<string | null>(null);
 
@@ -128,27 +130,13 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     });
   }, [assetTab, materials, q]);
 
-  const calendarDates = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of materialsForCategory) {
-      const key = toDateKey(item.at);
-      if (key === "undated") continue;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-  }, [materialsForCategory]);
-
   const filteredMaterials = useMemo(() => {
     return materialsForCategory.filter((item) => {
-      if (browseMode === "event" && eventFilter !== "all" && item.eventId !== eventFilter) {
-        return false;
-      }
-      if (browseMode === "calendar" && selectedDateKey !== "all" && toDateKey(item.at) !== selectedDateKey) {
-        return false;
-      }
+      if (eventFilter !== "all" && item.eventId !== eventFilter) return false;
+      if (!matchMaterialDateFilter(item.at, selectedDateKey, datePreset)) return false;
       return true;
     });
-  }, [browseMode, eventFilter, materialsForCategory, selectedDateKey]);
+  }, [datePreset, eventFilter, materialsForCategory, selectedDateKey]);
 
   const activeEntity = entities.find((e) => e.id === activeEntityId);
   const displayName = activeEntity?.name ?? session.activeEntityName;
@@ -474,70 +462,25 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     </button>
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                    <div className="zp-seg" role="group">
-                      <button
-                        type="button"
-                        className={`zp-seg-btn ${browseMode === "event" ? "on" : ""}`}
-                        onClick={() => setBrowseMode("event")}
-                      >
-                        {t("hub.browseByEvent")}
-                      </button>
-                      <button
-                        type="button"
-                        className={`zp-seg-btn ${browseMode === "calendar" ? "on" : ""}`}
-                        onClick={() => setBrowseMode("calendar")}
-                      >
-                        {t("hub.browseByCalendar")}
-                      </button>
-                    </div>
-
-                    {browseMode === "event" && events.length > 0 ? (
-                      <select
-                        className="zp-event-select"
-                        value={eventFilter}
-                        onChange={(ev) => setEventFilter(ev.target.value)}
-                      >
-                        <option value="all">{t("hub.allEvents")}</option>
-                        {events.map((ev) => (
-                          <option key={ev.id} value={ev.id}>
-                            {ev.title}
-                          </option>
-                        ))}
-                      </select>
-                    ) : null}
-                  </div>
+                  <CalendarEventFilter
+                    locale={locale}
+                    materials={materialsForCategory}
+                    events={events}
+                    datePreset={datePreset}
+                    selectedDate={selectedDateKey}
+                    selectedEventId={eventFilter}
+                    t={t}
+                    onChangeDatePreset={setDatePreset}
+                    onSelectDate={setSelectedDateKey}
+                    onSelectEvent={setEventFilter}
+                  />
                 </div>
-
-                {browseMode === "calendar" && calendarDates.length > 0 ? (
-                  <div className="zp-cal-strip">
-                    <button
-                      type="button"
-                      className={`zp-cal-day ${selectedDateKey === "all" ? "on" : ""}`}
-                      onClick={() => setSelectedDateKey("all")}
-                    >
-                      <span>{t("hub.allDates")}</span>
-                      <span className="zp-cal-count">{materialsForCategory.length}</span>
-                    </button>
-                    {calendarDates.map(([dateKey, count]) => (
-                      <button
-                        key={dateKey}
-                        type="button"
-                        className={`zp-cal-day ${selectedDateKey === dateKey ? "on" : ""}`}
-                        onClick={() => setSelectedDateKey(dateKey)}
-                      >
-                        <span>{formatCalendarHeading(dateKey)}</span>
-                        <span className="zp-cal-count">{count}</span>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
 
                 <AssetGrid
                   items={filteredMaterials}
                   compact={false}
                   assetTab={assetTab}
-                  groupBy={browseMode}
+                  groupBy={selectedDateKey !== "all" ? "calendar" : "event"}
                   pickedIds={pickedIds}
                   t={t}
                   onOpenLightbox={onOpenLightbox}
