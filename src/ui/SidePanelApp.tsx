@@ -26,6 +26,7 @@ import {
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
+import { buildRichClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { useLocale } from "./i18n.ts";
 
 const QUICK_VENUE_CHANNELS: readonly ChannelId[] = [
@@ -119,6 +120,18 @@ export function SidePanelApp(): ReactNode {
 
   const copyText = async (key: string, text: string): Promise<void> => {
     await navigator.clipboard.writeText(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(""), 1800);
+  };
+
+  const copyDraft = async (key: string): Promise<void> => {
+    if (!run) return;
+    const parts = buildRichClipboardParts(run.job.work);
+    const wrote = await writeRichClipboard(parts.html, parts.plain);
+    if (!wrote) {
+      setSyncNotice(t("dist.copyFailed"));
+      return;
+    }
     setCopiedId(key);
     setTimeout(() => setCopiedId(""), 1800);
   };
@@ -459,6 +472,14 @@ export function SidePanelApp(): ReactNode {
                   type="button"
                   className="zp-link-btn"
                   style={{ width: "100%" }}
+                  onClick={() => void copyDraft(`draft-${nextChannel}`)}
+                >
+                  {copiedId === `draft-${nextChannel}` ? t("sp.copied") : t("dist.copyFallback")}
+                </button>
+                <button
+                  type="button"
+                  className="zp-link-btn"
+                  style={{ width: "100%" }}
                   onClick={() =>
                     void sendExtensionRequest({ type: "SKIP_CHANNEL", channel: nextChannel }).then(
                       () => void refresh(),
@@ -523,6 +544,13 @@ export function SidePanelApp(): ReactNode {
                 {st?.state === "stopped" && st.detail ? (
                   <div style={{ fontSize: 12, color: "var(--zp-ink-3)", lineHeight: 1.4 }}>{st.detail}</div>
                 ) : null}
+                <button
+                  type="button"
+                  className="zp-link-btn"
+                  onClick={() => void copyDraft(`stopped-${ch}`)}
+                >
+                  {copiedId === `stopped-${ch}` ? t("sp.copied") : t("dist.copyFallback")}
+                </button>
               </div>
             );
           })}

@@ -1,6 +1,7 @@
 import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
+import { isPageAccessError, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import {
   injectBlueskyMainWorld,
   injectInstagramMainWorld,
@@ -12,12 +13,14 @@ import {
   injectSubstackNoteMainWorld,
   injectThreadsMainWorld,
   injectXArticleMainWorld,
+  injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
   injectYouTubeVideoMainWorld,
   type ArticleInjectPayload,
   type InjectResult,
   type ThreadInjectPayload,
   type VideoInjectPayload,
+  type XMediaInjectPayload,
 } from "./overseas-injectors.ts";
 
 export class AdapterStopError extends Error {
@@ -34,29 +37,171 @@ export class AdapterStopError extends Error {
   }
 }
 
+const FILL_TIMEOUT_DETAIL =
+  "Filling the draft timed out. Copy the formatted text and paste it into the open tab. ZuPost will not click Publish.";
+
+async function runInjected<TArg>(
+  tabId: number,
+  func: (arg: TArg) => Promise<InjectResult>,
+  arg: TArg,
+  timeoutMs: number,
+): Promise<InjectResult> {
+  try {
+    const results = await withDeadline(
+      chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func,
+        args: [arg],
+      }),
+      timeoutMs,
+      new AdapterStopError(FILL_TIMEOUT_DETAIL, "dom-changed"),
+    );
+    const first = results[0]?.result;
+    if (!first) {
+      throw new AdapterStopError(
+        "The composer tab closed before the draft was filled. Copy the text and paste it manually.",
+        "dom-changed",
+      );
+    }
+    return first;
+  } catch (err) {
+    if (err instanceof AdapterStopError) throw err;
+    if (isPageAccessError(err)) {
+      throw new AdapterStopError(
+        "Allow site access for this platform and retry. You can also copy the text and paste it manually.",
+        "not-signed-in",
+      );
+    }
+    throw new AdapterStopError(
+      err instanceof Error ? err.message : "Couldn’t reach the composer tab.",
+      "dom-changed",
+    );
+  }
+}
+
+function settledInject(result: InjectResult): { readonly draftUrl: string; readonly activeHandle?: string } {
+  if (!result.ok) {
+    throw new AdapterStopError(
+      result.detail || "Couldn’t fill draft on target page.",
+      result.code ?? "dom-changed",
+      result.activeHandle,
+    );
+  }
+  return {
+    draftUrl: result.draftUrl,
+    ...(result.activeHandle ? { activeHandle: result.activeHandle } : {}),
+  };
+}
+
 async function execMainWorld<TArg>(
   tabId: number,
   func: (arg: TArg) => Promise<InjectResult>,
   arg: TArg,
+  timeoutMs = 45000,
 ): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: "MAIN",
-    func,
-    args: [arg],
-  });
-  const first = results[0]?.result;
-  if (!first || !first.ok) {
-    throw new AdapterStopError(
-      first?.detail || "Couldn’t fill draft on target page.",
-      first?.code ?? "dom-changed",
-      first?.activeHandle,
-    );
+  return settledInject(await runInjected(tabId, func, arg, timeoutMs));
+}
+
+async function attachXArticleMedia(
+  tabId: number,
+  payload: XMediaInjectPayload,
+  activeHandle: string | undefined,
+): Promise<InjectResult> {
+  try {
+    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 12000);
+  } catch (err) {
+    if (err instanceof AdapterStopError) {
+      throw new AdapterStopError(
+        "The article text is in the editor, but an image didn’t finish uploading. Paste that image, or copy the article and paste it again.",
+        "dom-changed",
+        activeHandle,
+      );
+    }
+    throw err;
   }
-  return {
-    draftUrl: first.draftUrl,
-    ...(first.activeHandle ? { activeHandle: first.activeHandle } : {}),
+}
+
+async function fillXArticleText(tabId: number, payload: ArticleInjectPayload): Promise<InjectResult> {
+  const attempt = async (next: ArticleInjectPayload, timeoutMs: number): Promise<InjectResult> =>
+    runInjected(tabId, injectXArticleMainWorld, next, timeoutMs);
+
+  let result: InjectResult;
+  try {
+    result = await attempt(payload, 18000);
+  } catch (err) {
+    if (!(err instanceof AdapterStopError) || payload.skipOpen || !/timed out/i.test(err.message)) throw err;
+    await waitForTabComplete(tabId, 8000);
+    result = await attempt({ ...payload, skipOpen: true }, 18000);
+  }
+
+  if (!result.ok && result.reopenUrl !== undefined && !payload.skipOpen) {
+    if (result.reopenUrl) {
+      await chrome.tabs.update(tabId, { url: result.reopenUrl, active: true }).catch(() => {});
+    }
+    await waitForTabComplete(tabId, 10000);
+    result = await attempt({ ...payload, skipOpen: true }, 18000);
+  }
+  return result;
+}
+
+async function fillXArticleDraft(
+  ctx: ComposerContext,
+): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
+  const delivery = resolveDeliveryForChannel("x-article", ctx.job.work, {
+    ...(ctx.override ? { override: ctx.override } : {}),
+    preferredAspect: "16:9",
+  });
+  if (delivery.kind !== "article") {
+    throw new Error("This channel requires an article manuscript.");
+  }
+  const expectedHandle = ctx.job.expectedHandles?.["x-article"] ?? ctx.job.expectedHandles?.x;
+  const textPayload: ArticleInjectPayload = {
+    title: delivery.title,
+    ...(delivery.lead ? { lead: delivery.lead } : {}),
+    htmlContent: delivery.cleanHtml,
+    plainText: delivery.plainText,
+    ...(expectedHandle ? { expectedHandle } : {}),
+    ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
+    reverseFigures: [],
   };
+  const total = 1 + (delivery.cover ? 1 : 0) + delivery.reverseFigures.length;
+  ctx.reportProgress(0, total);
+  await chrome.tabs.update(ctx.tabId, { active: true }).catch(() => {});
+  const textResult = settledInject(await fillXArticleText(ctx.tabId, textPayload));
+  ctx.reportProgress(1, total);
+  let uploaded = 1;
+  if (delivery.cover) {
+    const file = await serializeFileForPage(await ctx.resolveAsset(delivery.cover, "16:9"));
+    const media = await attachXArticleMedia(ctx.tabId, { file, role: "cover" }, textResult.activeHandle);
+    if (!media.ok) {
+      throw new AdapterStopError(
+        media.detail || "The article text is in the editor, but the cover image was not attached.",
+        "dom-changed",
+        textResult.activeHandle,
+      );
+    }
+    uploaded += 1;
+    ctx.reportProgress(uploaded, total);
+  }
+  for (const fig of delivery.reverseFigures) {
+    const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, "16:9"));
+    const media = await attachXArticleMedia(
+      ctx.tabId,
+      { file, role: "inline", blockIndex: fig.blockIndex },
+      textResult.activeHandle,
+    );
+    if (!media.ok) {
+      throw new AdapterStopError(
+        media.detail || "The article text is in the editor, but an inline image was not attached.",
+        "dom-changed",
+        textResult.activeHandle,
+      );
+    }
+    uploaded += 1;
+    ctx.reportProgress(uploaded, total);
+  }
+  return textResult;
 }
 
 async function prepareArticleInjectPayload(
@@ -178,8 +323,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     loginCookie: { url: "https://x.com", name: "auth_token" },
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload("x-article", ctx, "16:9");
-      return execMainWorld(ctx.tabId, injectXArticleMainWorld, payload);
+      return fillXArticleDraft(ctx);
     },
     matchPublishedUrl(url) {
       return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)

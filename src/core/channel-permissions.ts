@@ -1,9 +1,9 @@
 import type { ChannelId } from "../contracts/composer.ts";
 
 const CHANNEL_HOST_ORIGINS: Readonly<Partial<Record<ChannelId, readonly string[]>>> = {
-  x: ["https://x.com/*"],
-  "x-article": ["https://x.com/*"],
-  "x-long": ["https://x.com/*"],
+  x: ["https://x.com/*", "https://twitter.com/*"],
+  "x-article": ["https://x.com/*", "https://twitter.com/*"],
+  "x-long": ["https://x.com/*", "https://twitter.com/*"],
   substack: ["https://substack.com/*", "https://*.substack.com/*"],
   "substack-note": ["https://substack.com/*", "https://*.substack.com/*"],
   medium: ["https://medium.com/*"],

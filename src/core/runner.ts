@@ -10,11 +10,12 @@ import { probePageActiveHandleMainWorld } from "../adapters/overseas-injectors.t
 import { AdapterStopError, getComposerAdapter } from "../adapters/registry.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
+import { waitForTabComplete } from "./scripting-deadline.ts";
 
 const CHANNEL_TAB_PATTERNS: Readonly<Record<string, readonly string[]>> = {
-  x: ["https://x.com/*"],
-  "x-article": ["https://x.com/*"],
-  "x-long": ["https://x.com/*"],
+  x: ["https://x.com/*", "https://twitter.com/*"],
+  "x-article": ["https://x.com/*", "https://twitter.com/*"],
+  "x-long": ["https://x.com/*", "https://twitter.com/*"],
   substack: ["https://substack.com/*", "https://*.substack.com/*"],
   "substack-note": ["https://substack.com/*", "https://*.substack.com/*"],
   linkedin: ["https://www.linkedin.com/*"],
@@ -24,25 +25,6 @@ const CHANNEL_TAB_PATTERNS: Readonly<Record<string, readonly string[]>> = {
   reddit: ["https://www.reddit.com/*"],
   medium: ["https://medium.com/*"],
 };
-
-function waitForTabComplete(tabId: number, timeoutMs = 20000): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      chrome.tabs.onUpdated.removeListener(onUpdate);
-      resolve();
-    }, timeoutMs);
-
-    function onUpdate(updatedId: number, info: chrome.tabs.TabChangeInfo): void {
-      if (updatedId === tabId && info.status === "complete") {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(onUpdate);
-        resolve();
-      }
-    }
-
-    chrome.tabs.onUpdated.addListener(onUpdate);
-  });
-}
 
 function buildComposeUrl(adapter: ComposerAdapter, job: PublishJob): string {
   const override = job.overrides?.[adapter.channel];
@@ -435,7 +417,8 @@ export class SequentialRunner {
         await chrome.tabs.group({ groupId: this.activeRun.tabGroupId, tabIds: [tabId] });
       }
 
-      await waitForTabComplete(tabId);
+      await waitForTabComplete(tabId, 20000);
+      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
 
       const res = await adapter.fillDraft({
         tabId,
