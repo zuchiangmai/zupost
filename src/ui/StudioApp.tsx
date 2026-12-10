@@ -1,8 +1,7 @@
 import type { Editor } from "@tiptap/react";
 import { LoroDoc } from "loro-crdt";
 import type { LoroDocType } from "loro-prosemirror";
-import { type ChangeEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getComposerAdapter, OVERSEAS_ADAPTERS } from "../adapters/registry.ts";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AssetRef,
   ChannelId,
@@ -15,14 +14,19 @@ import type {
   CityPostedNote,
   PublishJob,
   PublishWork,
-  TapeQuoteItem,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
-import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
+import {
+  ALL_PROBE_CHANNELS,
+  buildMaterialUsageIndex,
+  cleanMaterialTitle,
+  lookupMaterialUsage,
+} from "../core/material-usage.ts";
 import {
   EMPTY_CITY_SESSION,
   fetchCityBridgeState,
+  fetchCityThumbnail,
   fetchDeliveryState,
   openCityLoginTab,
   probeChannelSessions,
@@ -31,40 +35,37 @@ import {
   startDeliveryJob,
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
-import { runChannelPreflight } from "../core/preflight.ts";
-import { ChannelPanel } from "./ChannelPanel.tsx";
+import { renderQuoteCardAsset } from "../core/quote-card.ts";
+import { AssetGrid } from "./AssetGrid.tsx";
+import { AssetLightbox } from "./AssetLightbox.tsx";
+import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
 import { useLocale } from "./i18n.ts";
-import { type LocalDraftListItem, MaterialShelf } from "./MaterialShelf.tsx";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
+import { type HubTab, type LocalDraftListItem, type UsageFilter, WorkspaceHub } from "./WorkspaceHub.tsx";
 
-const LONG_CHANNELS: readonly ChannelId[] = ["substack", "x-article", "medium", "linkedin-article"];
-const SHORT_CHANNELS: readonly ChannelId[] = ["x", "linkedin", "bsky", "threads", "instagram", "reddit", "substack-note"];
 const LOCAL_DRAFTS_STORAGE_KEY = "zupost_local_drafts_v2";
 
+type StudioScreen = "hub" | "editor" | "distribute";
 type ComposerFormat = "article" | "short" | "carousel" | "video";
-
-interface AttachedMediaView {
-  readonly asset: AssetRef;
-  readonly previewUrl?: string;
-}
 
 interface LocalDraftRecord {
   readonly id: string;
   readonly format: ComposerFormat;
   readonly title: string;
   readonly lead: string;
-  readonly html: string;
-  readonly plain: string;
-  readonly segments: readonly string[];
+  readonly bodyHtml: string;
+  readonly plainText: string;
+  readonly shortSegments: readonly string[];
+  readonly sourceRefs: readonly string[];
   readonly updatedAt: number;
 }
 
 function escapeHtml(text: string): string {
   return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function plainToHtml(plain: string): string {
@@ -72,20 +73,21 @@ function plainToHtml(plain: string): string {
     .split(/\n{2,}/)
     .map((b) => b.trim())
     .filter(Boolean);
-  if (blocks.length === 0) return "";
-  return blocks.map((b) => `<p>${escapeHtml(b).replaceAll("\n", "<br>")}</p>`).join("");
+  if (blocks.length === 0) return "<p></p>";
+  return blocks.map((b) => `<p>${escapeHtml(b)}</p>`).join("");
 }
 
 function makeBlankDraft(clipText?: string): LocalDraftRecord {
-  const text = clipText?.trim() ?? "";
+  const cleanClip = clipText?.trim() ?? "";
   return {
-    id: `local-${Date.now()}`,
+    id: `draft-${Date.now()}`,
     format: "article",
     title: "",
     lead: "",
-    html: text ? plainToHtml(text) : "",
-    plain: text,
-    segments: [text],
+    bodyHtml: cleanClip ? `<blockquote><p>${escapeHtml(cleanClip)}</p></blockquote><p></p>` : "<p></p>",
+    plainText: cleanClip,
+    shortSegments: [cleanClip],
+    sourceRefs: [],
     updatedAt: Date.now(),
   };
 }
@@ -97,12 +99,11 @@ function loadLocalDrafts(): LocalDraftRecord[] {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (x): x is LocalDraftRecord =>
-        typeof x === "object" &&
-        x !== null &&
-        typeof x.id === "string" &&
-        typeof x.title === "string" &&
-        typeof x.plain === "string",
+      (item): item is LocalDraftRecord =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as LocalDraftRecord).id === "string" &&
+        typeof (item as LocalDraftRecord).title === "string",
     );
   } catch {
     return [];
@@ -118,1024 +119,1005 @@ function saveLocalDrafts(list: readonly LocalDraftRecord[]): void {
 }
 
 export function StudioApp(): ReactNode {
-  const { toggleLocale, t } = useLocale();
-  const storeRef = useRef<ManuscriptLoroStore | null>(null);
-  if (!storeRef.current) {
-    storeRef.current = new ManuscriptLoroStore();
-  }
-  const pmLoroDoc = useMemo(() => new LoroDoc() as LoroDocType, []);
-  const editorRef = useRef<Editor | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const { locale, toggleLocale, t } = useLocale();
+  const initialQuery = useMemo(() => new URLSearchParams(window.location.search), []);
 
+  const [screen, setScreen] = useState<StudioScreen>(() => {
+    if (initialQuery.get("clip") || initialQuery.get("draft")) return "editor";
+    return "hub";
+  });
+  const [hubTab, setHubTab] = useState<HubTab>("drafts");
+  const [usageFilter, setUsageFilter] = useState<UsageFilter>("all");
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [cityConnected, setCityConnected] = useState(false);
+  const [drawerAssetTab, setDrawerAssetTab] = useState<"photos" | "decks" | "audio">("photos");
+  const [drawerQuery, setDrawerQuery] = useState("");
+
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
+  const [cityConnected, setCityConnected] = useState(false);
   const [entities, setEntities] = useState<readonly CityEntityOption[]>([]);
-  const [activeEntityId, setActiveEntityId] = useState<string>("");
+  const [activeEntityId, setActiveEntityId] = useState<string>(EMPTY_CITY_SESSION.activeEntityId);
   const [events, setEvents] = useState<readonly CityEventOption[]>([]);
   const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
   const [postedNotes, setPostedNotes] = useState<readonly CityPostedNote[]>([]);
   const [materials, setMaterials] = useState<readonly CityMaterialItem[]>([]);
+  const [pickedIds, setPickedIds] = useState<string[]>([]);
 
-  const initialClip = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    return new URLSearchParams(window.location.search).get("clip") ?? "";
-  }, []);
-
-  const [localDrafts, setLocalDrafts] = useState<readonly LocalDraftRecord[]>(() => {
-    const existing = typeof window !== "undefined" ? loadLocalDrafts() : [];
-    if (initialClip) {
-      return [makeBlankDraft(initialClip), ...existing];
-    }
-    return existing.length > 0 ? existing : [makeBlankDraft()];
+  const [localDrafts, setLocalDrafts] = useState<LocalDraftRecord[]>(() => {
+    const saved = loadLocalDrafts();
+    const clip = initialQuery.get("clip") ?? undefined;
+    if (clip) return [makeBlankDraft(clip), ...saved];
+    return saved;
   });
 
-  const [activeDraftId, setActiveDraftId] = useState<string>(() => localDrafts[0]?.id ?? "local-init");
-  const activeLocal = localDrafts.find((d) => d.id === activeDraftId);
+  const initialDraft = localDrafts[0] ?? makeBlankDraft();
+  const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft.id);
+  const [editorMountKey, setEditorMountKey] = useState<number>(1);
+  const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
+  const [title, setTitle] = useState<string>(initialDraft.title);
+  const [lead, setLead] = useState<string>(initialDraft.lead);
+  const [bodyHtml, setBodyHtml] = useState<string>(initialDraft.bodyHtml);
+  const [plainText, setPlainText] = useState<string>(initialDraft.plainText);
+  const [shortSegments, setShortSegments] = useState<string[]>([...initialDraft.shortSegments]);
+  const [sourceRefs, setSourceRefs] = useState<string[]>([...initialDraft.sourceRefs]);
+  const [coverMedia, setCoverMedia] = useState<AttachedMediaItem | null>(null);
+  const [attachedMedia, setAttachedMedia] = useState<AttachedMediaItem[]>([]);
+  const [videoMedia, setVideoMedia] = useState<AttachedMediaItem | null>(null);
 
-  const [format, setFormat] = useState<ComposerFormat>(activeLocal?.format ?? "article");
-  const [title, setTitle] = useState<string>(activeLocal?.title ?? "");
-  const [lead, setLead] = useState<string>(activeLocal?.lead ?? "");
-  const [htmlBody, setHtmlBody] = useState<string>(activeLocal?.html ?? "");
-  const [plainBody, setPlainBody] = useState<string>(activeLocal?.plain ?? "");
-  const [shortSegments, setShortSegments] = useState<readonly string[]>(
-    activeLocal && activeLocal.segments.length > 0 ? activeLocal.segments : [""],
-  );
-  const [coverMedia, setCoverMedia] = useState<AttachedMediaView | null>(null);
-  const [attachedMedia, setAttachedMedia] = useState<readonly AttachedMediaView[]>([]);
-  const [videoAsset, setVideoAsset] = useState<AssetRef | null>(null);
-  const [usedRefs, setUsedRefs] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedFamilies, setSelectedFamilies] = useState<string[]>(["substack", "x", "linkedin"]);
+  const [familyFormats, setFamilyFormats] = useState<Record<string, ChannelId>>({
+    substack: "substack",
+    x: "x-article",
+    linkedin: "linkedin",
+    bsky: "bsky",
+    instagram: "instagram",
+    reddit: "reddit",
+  });
+  const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
+  const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
+  const [activeRun, setActiveRun] = useState<ActiveDeliveryRun | null>(null);
+
+  const [lightbox, setLightbox] = useState<{
+    readonly item: CityMaterialItem;
+    readonly siblings: readonly CityMaterialItem[];
+  } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const editorRef = useRef<Editor | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const manuscript = useMemo(() => new ManuscriptLoroStore(), [editorMountKey]);
+  const editorLoroDoc = useMemo<LoroDocType>(() => new LoroDoc(), [editorMountKey]);
   const [suggestions, setSuggestions] = useState<readonly StoredSuggestion[]>([]);
 
-  const [selectedChannels, setSelectedChannels] = useState<readonly ChannelId[]>(["substack", "x-article", "x"]);
-  const [focusedChannel, setFocusedChannel] = useState<ChannelId>("substack");
-  const [relayCanonical, setRelayCanonical] = useState(true);
-  const [redditSub, setRedditSub] = useState("r/longevity");
-  const [substackPub, setSubstackPub] = useState("");
-  const [overrides, setOverrides] = useState<Readonly<Record<ChannelId, ChannelOverride>>>({});
-  const [sessions, setSessions] = useState<readonly ChannelSessionInfo[]>([]);
-  const [activeRun, setActiveRun] = useState<ActiveDeliveryRun | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>("");
+  const showToast = useCallback((msg: string): void => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
 
-  const applyBundle = useCallback((bundle: {
-    readonly session: CityIdentitySession;
-    readonly entities: readonly CityEntityOption[];
-    readonly events: readonly CityEventOption[];
-    readonly drafts: readonly CityDraftSummary[];
-    readonly posted: readonly CityPostedNote[];
-    readonly materials: readonly CityMaterialItem[];
-  }) => {
-    setCitySession(bundle.session);
-    setEntities(bundle.entities);
-    setActiveEntityId((prev) =>
-      prev && bundle.entities.some((e) => e.id === prev) ? prev : bundle.session.activeEntityId,
-    );
-    setEvents(bundle.events);
-    setCityDrafts(bundle.drafts);
-    setPostedNotes(bundle.posted);
-    setMaterials(bundle.materials);
-    setCityConnected(true);
+  const applyCityBundle = useCallback(
+    (bundle: {
+      readonly session: CityIdentitySession;
+      readonly entities: readonly CityEntityOption[];
+      readonly events: readonly CityEventOption[];
+      readonly drafts: readonly CityDraftSummary[];
+      readonly posted: readonly CityPostedNote[];
+      readonly materials: readonly CityMaterialItem[];
+    }) => {
+      setCitySession(bundle.session);
+      setEntities(bundle.entities);
+      setActiveEntityId((prev) =>
+        bundle.entities.some((e) => e.id === prev) ? prev : bundle.session.activeEntityId,
+      );
+      setEvents(bundle.events);
+      setCityDrafts(bundle.drafts);
+      setPostedNotes(bundle.posted);
+      setMaterials(bundle.materials);
+    },
+    [],
+  );
+
+  const refreshSessions = useCallback(async (): Promise<void> => {
+    const probed = await probeChannelSessions(ALL_PROBE_CHANNELS);
+    const map: Record<ChannelId, ChannelSessionInfo> = {};
+    for (const s of probed) map[s.channel] = s;
+    setSessions(map);
   }, []);
 
   useEffect(() => {
-    void fetchCityBridgeState().then((res) => {
-      if (res.connected) {
-        applyBundle(res.bundle);
-      }
+    void fetchCityBridgeState().then(({ bundle, connected }) => {
+      applyCityBundle(bundle);
+      setCityConnected(connected);
     });
-    void probeChannelSessions([...LONG_CHANNELS, ...SHORT_CHANNELS]).then(setSessions);
-    void fetchDeliveryState().then(setActiveRun);
+    void refreshSessions();
+    void fetchDeliveryState().then((run) => {
+      if (run) setActiveRun(run);
+    });
 
     const unsub = subscribeCityBridgeUpdates((bundle) => {
-      applyBundle(bundle);
-      setStatusMessage(t("city.syncedNow", { count: bundle.materials.length }));
+      applyCityBundle(bundle);
+      setCityConnected(true);
     });
-    const timer = setInterval(() => {
-      void fetchDeliveryState().then(setActiveRun);
-    }, 3000);
+    const timer = window.setInterval(() => {
+      void fetchDeliveryState().then((run) => {
+        if (run) setActiveRun(run);
+      });
+    }, 2500);
     return () => {
       unsub();
-      clearInterval(timer);
+      window.clearInterval(timer);
     };
-  }, [applyBundle, t]);
+  }, [applyCityBundle, refreshSessions]);
 
   useEffect(() => {
+    if (screen !== "editor" && screen !== "distribute") return;
+    const record: LocalDraftRecord = {
+      id: activeDraftId,
+      format: composerFormat,
+      title,
+      lead,
+      bodyHtml,
+      plainText,
+      shortSegments,
+      sourceRefs,
+      updatedAt: Date.now(),
+    };
     setLocalDrafts((prev) => {
       const idx = prev.findIndex((d) => d.id === activeDraftId);
-      if (idx === -1) return prev;
-      const next = [...prev];
-      next[idx] = {
-        id: activeDraftId,
-        format,
-        title,
-        lead,
-        html: htmlBody,
-        plain: plainBody,
-        segments: shortSegments,
-        updatedAt: Date.now(),
-      };
+      const next =
+        idx === -1 ? [record, ...prev] : prev.map((d) => (d.id === activeDraftId ? record : d));
       saveLocalDrafts(next);
       return next;
     });
-  }, [activeDraftId, format, title, lead, htmlBody, plainBody, shortSegments]);
+  }, [activeDraftId, bodyHtml, composerFormat, lead, plainText, screen, shortSegments, sourceRefs, title]);
 
-  const activeEntity = useMemo(() => {
-    return entities.find((e) => e.id === activeEntityId) ?? entities[0];
-  }, [activeEntityId, entities]);
+  const usageIndex = useMemo(() => {
+    return buildMaterialUsageIndex({
+      cityDrafts,
+      localDrafts: localDrafts.map((d) => ({
+        id: d.id,
+        title: d.title || t("studio.untitled"),
+        updatedAt: d.updatedAt,
+        fromRefs: d.sourceRefs,
+      })),
+      posted: postedNotes,
+      activeRun,
+    });
+  }, [activeRun, cityDrafts, localDrafts, postedNotes, t]);
 
-  const effectiveSession: CityIdentitySession = useMemo(() => {
-    if (!activeEntity) return citySession;
-    return {
-      ...citySession,
-      activeEntityId: activeEntity.id,
-      activeEntityKind: activeEntity.kind,
-      activeEntityName: activeEntity.name,
-      expectedHandles: activeEntity.expectedHandles,
-    };
-  }, [activeEntity, citySession]);
+  const activeEntity = useMemo(
+    () => entities.find((e) => e.id === activeEntityId),
+    [activeEntityId, entities],
+  );
+  const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
+  const activeExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
 
-  const combinedDraftList: readonly LocalDraftListItem[] = useMemo(() => {
-    const locals: LocalDraftListItem[] = localDrafts.map((d) => ({
-      id: d.id,
-      title: d.title || d.plain.split("\n")[0]?.slice(0, 48) || "",
-      format: d.format,
-      source: "local",
-      updatedAt: d.updatedAt,
-    }));
-    const cities: LocalDraftListItem[] = cityDrafts.map((d) => ({
-      id: `city:${d.id}`,
-      title: d.title || d.plainText.split("\n")[0]?.slice(0, 48) || "",
-      format: d.format,
-      source: "city",
-      updatedAt: d.updatedAt,
-    }));
-    return [...locals, ...cities].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [cityDrafts, localDrafts]);
-
-  const switchFormat = (next: ComposerFormat): void => {
-    setFormat(next);
-    if (next === "article") {
-      setSelectedChannels(["substack", "x-article", "x"]);
-      setFocusedChannel("substack");
-    } else if (next === "short") {
-      setSelectedChannels(["x", "linkedin", "bsky"]);
-      setFocusedChannel("x");
-      if (shortSegments.every((s) => !s.trim()) && plainBody.trim()) {
-        setShortSegments([plainBody.trim()]);
-      }
-    } else if (next === "carousel") {
-      setSelectedChannels(["instagram", "linkedin", "x"]);
-      setFocusedChannel("instagram");
-    } else {
-      setSelectedChannels(["x", "threads", "bsky"]);
-      setFocusedChannel("x");
-    }
-  };
-
-  const handleSelectDraft = (id: string): void => {
-    if (id.startsWith("city:")) {
-      const cityId = id.slice(5);
-      const found = cityDrafts.find((d) => d.id === cityId);
-      if (!found) return;
-      const imported: LocalDraftRecord = {
-        id: `local-city-${found.id}`,
-        format: found.format === "article" ? "article" : "short",
-        title: found.title,
-        lead: found.lead,
-        html: plainToHtml(found.plainText),
-        plain: found.plainText,
-        segments: [found.plainText],
-        updatedAt: found.updatedAt,
-      };
-      setLocalDrafts((prev) => {
-        const exists = prev.some((x) => x.id === imported.id);
-        const next = exists ? prev : [imported, ...prev];
-        saveLocalDrafts(next);
-        return next;
-      });
-      setActiveDraftId(imported.id);
-      setFormat(imported.format);
-      setTitle(imported.title);
-      setLead(imported.lead);
-      setHtmlBody(imported.html);
-      setPlainBody(imported.plain);
-      setShortSegments(imported.segments);
-      if (editorRef.current && !editorRef.current.isDestroyed) {
-        editorRef.current.commands.setContent(imported.html);
-      }
-      setDrawerOpen(false);
-      return;
-    }
-
-    const found = localDrafts.find((d) => d.id === id);
-    if (!found) return;
-    setActiveDraftId(found.id);
-    setFormat(found.format);
-    setTitle(found.title);
-    setLead(found.lead);
-    setHtmlBody(found.html);
-    setPlainBody(found.plain);
-    setShortSegments(found.segments.length > 0 ? found.segments : [""]);
-    if (editorRef.current && !editorRef.current.isDestroyed) {
-      editorRef.current.commands.setContent(found.html);
-    }
+  const openDraftRecord = useCallback((rec: LocalDraftRecord): void => {
+    setActiveDraftId(rec.id);
+    setComposerFormat(rec.format);
+    setTitle(rec.title);
+    setLead(rec.lead);
+    setBodyHtml(rec.bodyHtml);
+    setPlainText(rec.plainText);
+    setShortSegments(rec.shortSegments.length > 0 ? [...rec.shortSegments] : [""]);
+    setSourceRefs([...rec.sourceRefs]);
+    setEditorMountKey((k) => k + 1);
     setDrawerOpen(false);
-  };
+    setScreen("editor");
+  }, []);
 
-  const handleCreateDraft = (): void => {
+  const handleNewDraft = useCallback((): void => {
     const fresh = makeBlankDraft();
     setLocalDrafts((prev) => {
       const next = [fresh, ...prev];
       saveLocalDrafts(next);
       return next;
     });
-    setActiveDraftId(fresh.id);
-    setFormat("article");
-    setTitle("");
-    setLead("");
-    setHtmlBody("");
-    setPlainBody("");
-    setShortSegments([""]);
     setCoverMedia(null);
     setAttachedMedia([]);
-    setVideoAsset(null);
-    setUsedRefs(new Set());
+    setVideoMedia(null);
     setOverrides({});
-    if (editorRef.current && !editorRef.current.isDestroyed) {
-      editorRef.current.commands.setContent("");
-    }
-    setDrawerOpen(false);
-  };
+    openDraftRecord(fresh);
+  }, [openDraftRecord]);
 
-  const handleDeleteLocalDraft = (id: string): void => {
-    setLocalDrafts((prev) => {
-      const next = prev.filter((d) => d.id !== id);
-      const safe = next.length > 0 ? next : [makeBlankDraft()];
-      saveLocalDrafts(safe);
-      if (activeDraftId === id && safe[0]) {
-        setActiveDraftId(safe[0].id);
-        setFormat(safe[0].format);
-        setTitle(safe[0].title);
-        setLead(safe[0].lead);
-        setHtmlBody(safe[0].html);
-        setPlainBody(safe[0].plain);
-        setShortSegments(safe[0].segments.length > 0 ? safe[0].segments : [""]);
-        if (editorRef.current && !editorRef.current.isDestroyed) {
-          editorRef.current.commands.setContent(safe[0].html);
+  const handleOpenCityDraft = useCallback(
+    (draft: CityDraftSummary): void => {
+      const rec: LocalDraftRecord = {
+        id: draft.id,
+        format: draft.format === "short" ? "short" : "article",
+        title: draft.title,
+        lead: draft.lead,
+        bodyHtml: plainToHtml(draft.plainText),
+        plainText: draft.plainText,
+        shortSegments: [draft.plainText],
+        sourceRefs: [...(draft.fromRefs ?? [])],
+        updatedAt: draft.updatedAt,
+      };
+      openDraftRecord(rec);
+    },
+    [openDraftRecord],
+  );
+
+  const attachMaterialAsset = useCallback(
+    async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
+      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
+      if (item.kind === "image" && item.asset) {
+        const preview =
+          item.asset.source.kind === "url"
+            ? item.asset.source.url
+            : (await fetchCityThumbnail(item.thumbCid ?? item.asset.cid, item.asset.mime, 480)) ?? undefined;
+        const entry: AttachedMediaItem = {
+          asset: item.asset,
+          ...(preview ? { previewUrl: preview } : {}),
+        };
+        if (asCover) {
+          setCoverMedia(entry);
+          showToast(t("studio.coverUpdated"));
+        } else {
+          setAttachedMedia((prev) =>
+            prev.some((m) => m.asset.cid === item.asset?.cid) ? prev : [...prev, entry],
+          );
+          showToast(t("studio.photoAdded"));
         }
+        return;
       }
-      return safe;
-    });
-  };
+      const text = item.inlineQuotes?.[0]?.text ?? item.excerpt ?? item.title;
+      const author = item.inlineQuotes?.[0]?.speaker ?? item.authorName ?? "";
+      const html = `<blockquote><p>${escapeHtml(text)}${author ? ` — ${escapeHtml(author)}` : ""}</p></blockquote><p></p>`;
+      if (composerFormat === "article") {
+        editorRef.current?.chain().focus().insertContent(html).run();
+        setBodyHtml((prev) => `${prev}${html}`);
+        setPlainText((prev) => `${prev}\n\n${text}`.trim());
+      } else {
+        setShortSegments((prev) => {
+          const next = [...prev];
+          const last = next.length - 1;
+          next[last] = `${next[last] ? `${next[last]}\n\n` : ""}${text}`;
+          return next;
+        });
+      }
+      showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.photoAdded"));
+    },
+    [composerFormat, showToast, t],
+  );
 
-  const buildWork = useCallback((): PublishWork => {
-    const allAssets = attachedMedia.map((m) => m.asset);
-    if (format === "video" && videoAsset) {
+  const handleMakeQuoteCard = useCallback(
+    async (item: CityMaterialItem): Promise<void> => {
+      const quoteItem = item.inlineQuotes?.[0] ?? {
+        speaker: item.authorName ?? activeEntityName,
+        timeMs: 0,
+        text: item.excerpt ?? item.title,
+      };
+      const cardAsset = await renderQuoteCardAsset({
+        quote: quoteItem,
+        eventTitle: item.eventTitle ?? activeEntityName,
+        fromRef: item.ref,
+      });
+      let previewUrl: string | undefined;
+      if (cardAsset.source.kind === "inline") {
+        const copy = new Uint8Array(cardAsset.source.bytes.byteLength);
+        copy.set(cardAsset.source.bytes);
+        previewUrl = URL.createObjectURL(new Blob([copy], { type: "image/png" }));
+      }
+      setAttachedMedia((prev) => [
+        ...prev,
+        { asset: cardAsset, ...(previewUrl ? { previewUrl } : {}) },
+      ]);
+      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
+      showToast(t("studio.quoteCardAdded"));
+    },
+    [activeEntityName, showToast, t],
+  );
+
+  const handleWriteWithItems = useCallback(
+    async (items: readonly CityMaterialItem[]): Promise<void> => {
+      const fresh = makeBlankDraft();
+      setLocalDrafts((prev) => {
+        const next = [fresh, ...prev];
+        saveLocalDrafts(next);
+        return next;
+      });
+      setCoverMedia(null);
+      setAttachedMedia([]);
+      setVideoMedia(null);
+      setOverrides({});
+      openDraftRecord(fresh);
+      let coverAssigned = false;
+      for (const item of items) {
+        if (item.kind === "image" && !coverAssigned) {
+          coverAssigned = true;
+          await attachMaterialAsset(item, true);
+        }
+        await attachMaterialAsset(item, false);
+      }
+      setPickedIds([]);
+    },
+    [attachMaterialAsset, openDraftRecord],
+  );
+
+  const handleLocalImageUpload = useCallback(
+    async (files: FileList | null): Promise<void> => {
+      if (!files || files.length === 0) return;
+      const added: AttachedMediaItem[] = [];
+      for (const file of Array.from(files)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const cid = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const asset: AssetRef = {
+          cid,
+          name: file.name,
+          mime: file.type || "image/jpeg",
+          size: bytes.byteLength,
+          origin: "local",
+          source: { kind: "inline", bytes },
+        };
+        added.push({ asset, previewUrl: URL.createObjectURL(file) });
+      }
+      setAttachedMedia((prev) => [...prev, ...added]);
+      if (!coverMedia && added[0]) setCoverMedia(added[0]);
+      showToast(t("studio.photoAdded"));
+    },
+    [coverMedia, showToast, t],
+  );
+
+  const handleLocalVideoUpload = useCallback(async (files: FileList | null): Promise<void> => {
+    const file = files?.[0];
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const asset: AssetRef = {
+      cid: `local-vid-${Date.now()}`,
+      name: file.name,
+      mime: file.type || "video/mp4",
+      size: bytes.byteLength,
+      origin: "local",
+      source: { kind: "inline", bytes },
+    };
+    setVideoMedia({ asset, previewUrl: URL.createObjectURL(file) });
+  }, []);
+
+  const currentWork: PublishWork = useMemo(() => {
+    if (composerFormat === "video" && videoMedia) {
       return {
         kind: "video",
-        title: title || "Video Clip",
-        description: plainBody || shortSegments.join("\n\n"),
-        video: videoAsset,
+        title: title || t("studio.untitled"),
+        description: lead || plainText,
+        video: videoMedia.asset,
         ...(coverMedia ? { coverHorizontal: coverMedia.asset } : {}),
         tags: [],
       };
     }
-    if (format === "short" || format === "carousel") {
-      const segs = (format === "short" ? shortSegments : [plainBody || title])
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const nonEmpty = segs.length > 0 ? segs : [""];
+    if (composerFormat === "short" || composerFormat === "carousel") {
+      const mediaAssets = attachedMedia.map((m) => m.asset);
+      const segs = shortSegments
+        .map((txt, idx) => ({
+          text: txt.trim() || (idx === 0 ? title : ""),
+          media: idx === 0 ? mediaAssets : [],
+          ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
+        }))
+        .filter((s) => s.text.length > 0 || s.media.length > 0);
       return {
         kind: "short",
         ...(title ? { title } : {}),
-        segments: nonEmpty.map((text, idx) => ({
-          text,
-          media: idx === 0 ? allAssets : [],
-        })),
+        segments: segs.length > 0 ? segs : [{ text: title || lead, media: mediaAssets }],
         tags: [],
       };
     }
     return {
       kind: "article",
-      title,
+      title: title || t("studio.untitled"),
       ...(lead ? { lead } : {}),
       ...(coverMedia ? { cover: coverMedia.asset } : {}),
-      cleanHtml: htmlBody,
-      plainText: plainBody,
+      cleanHtml: bodyHtml,
+      plainText,
       links: [],
-      figures: allAssets.map((asset, index) => ({
-        blockIndex: index,
-        asset,
-      })),
+      figures: attachedMedia.map((m, idx) => ({ blockIndex: idx + 1, asset: m.asset })),
     };
-  }, [attachedMedia, coverMedia, format, htmlBody, lead, plainBody, shortSegments, title, videoAsset]);
+  }, [attachedMedia, bodyHtml, composerFormat, coverMedia, lead, plainText, shortSegments, sourceRefs, t, title, videoMedia]);
 
-  const buildJobForTargets = useCallback(
-    (targets: readonly ChannelId[]): PublishJob => {
-      const mergedOverrides: Record<ChannelId, ChannelOverride> = { ...overrides };
-      const hasLong = targets.some((ch) => LONG_CHANNELS.includes(ch));
-      if (relayCanonical && hasLong) {
-        const canonicalSource = targets.find((ch) => LONG_CHANNELS.includes(ch)) ?? "substack";
-        for (const ch of SHORT_CHANNELS) {
-          if (!targets.includes(ch)) continue;
-          const prev = mergedOverrides[ch];
+  const handleStartDelivery = useCallback(
+    async (channels: readonly ChannelId[]): Promise<void> => {
+      if (channels.length === 0) return;
+      const canonical = channels.includes("substack") ? "substack" : undefined;
+      const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
+      for (const ch of channels) {
+        const base = overrides[ch];
+        const shouldRelay = Boolean(canonical && ch !== canonical);
+        if (base || shouldRelay) {
           mergedOverrides[ch] = {
-            mode: prev?.mode ?? "synced",
-            ...prev,
-            appendCanonicalFrom: canonicalSource,
+            mode: base?.mode ?? "synced",
+            ...base,
+            ...(shouldRelay && canonical ? { appendCanonicalFrom: canonical } : {}),
           };
         }
       }
-      if (targets.includes("reddit")) {
-        const prev = mergedOverrides.reddit;
-        mergedOverrides.reddit = {
-          mode: prev?.mode ?? "customized",
-          ...prev,
-          destinationSubtarget: redditSub,
-        };
-      }
-      if (targets.includes("substack") && substackPub.trim()) {
-        const prev = mergedOverrides.substack;
-        mergedOverrides.substack = {
-          mode: prev?.mode ?? "customized",
-          ...prev,
-          destinationSubtarget: substackPub.trim(),
-        };
-      }
-
-      const work = buildWork();
-      const canonicalSource = hasLong ? targets.find((ch) => LONG_CHANNELS.includes(ch)) : undefined;
-
-      return {
+      const job: PublishJob = {
         jobId: `job-${Date.now()}`,
         origin: "extension",
         surface: "studio",
-        cityHost: effectiveSession.cityHost,
-        authorDid: effectiveSession.viewerDid || "did:zu:local",
-        entityId: effectiveSession.activeEntityId,
-        expectedHandles: effectiveSession.expectedHandles,
+        cityHost: citySession.cityHost,
+        authorDid: citySession.viewerDid || "did:zu:local",
+        entityId: activeEntityId,
+        expectedHandles: activeExpectedHandles,
         draftId: activeDraftId,
-        sourceRefs: [...usedRefs],
-        contentCid: `cid-${title.length}-${plainBody.length}-${attachedMedia.length}`,
-        loroFrontiers: storeRef.current?.getFrontiers() ?? [],
-        ...(relayCanonical && canonicalSource ? { canonicalSourceChannel: canonicalSource } : {}),
-        targets,
-        work,
-        overrides: mergedOverrides,
+        ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
+        contentCid: `draft-${activeDraftId}-${Date.now()}`,
+        ...(canonical ? { canonicalSourceChannel: canonical } : {}),
+        targets: channels,
+        work: currentWork,
+        ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
+      const run = await startDeliveryJob(job);
+      if (run) {
+        setActiveRun(run);
+        showToast(t("studio.prepareDrafts", { count: channels.length }));
+      } else {
+        showToast(t("studio.loadExtHint"));
+      }
     },
     [
       activeDraftId,
-      attachedMedia.length,
-      buildWork,
-      effectiveSession,
+      activeEntityId,
+      activeExpectedHandles,
+      citySession.cityHost,
+      citySession.viewerDid,
+      currentWork,
       overrides,
-      plainBody.length,
-      redditSub,
-      relayCanonical,
-      substackPub,
-      title.length,
-      usedRefs,
+      showToast,
+      sourceRefs,
+      t,
     ],
   );
 
-  const currentJob = useMemo(() => buildJobForTargets(selectedChannels), [buildJobForTargets, selectedChannels]);
-
-  const focusedAdapter = getComposerAdapter(focusedChannel) ?? OVERSEAS_ADAPTERS[0];
-  const focusedDelivery = useMemo(() => {
-    if (!focusedAdapter) return undefined;
-    const ov = currentJob.overrides?.[focusedAdapter.channel];
-    return resolveDeliveryForChannel(focusedAdapter.channel, currentJob.work, {
-      ...(ov ? { override: ov } : {}),
-      ...(focusedAdapter.preferredAspect ? { preferredAspect: focusedAdapter.preferredAspect } : {}),
-      ...(focusedAdapter.maxSegmentChars !== undefined ? { maxSegmentChars: focusedAdapter.maxSegmentChars } : {}),
-      ...(focusedAdapter.maxMediaPerSegment !== undefined ? { maxMediaPerSegment: focusedAdapter.maxMediaPerSegment } : {}),
-    });
-  }, [currentJob, focusedAdapter]);
-
-  const focusedIssues = useMemo(() => {
-    if (!focusedAdapter) return [];
-    const sess = sessions.find((s) => s.channel === focusedAdapter.channel);
-    return runChannelPreflight({
-      job: currentJob,
-      adapter: focusedAdapter,
-      ...(sess ? { session: sess } : {}),
-    });
-  }, [currentJob, focusedAdapter, sessions]);
-
-  const handleLocalImageUpload = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    for (const file of Array.from(files)) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const previewUrl = URL.createObjectURL(file);
-      const asset: AssetRef = {
-        cid: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        name: file.name,
-        mime: file.type || "image/jpeg",
-        size: bytes.byteLength,
-        origin: "local",
-        source: { kind: "inline", bytes },
-      };
-      setAttachedMedia((prev) => [...prev, { asset, previewUrl }]);
-    }
-    e.target.value = "";
-    setStatusMessage(t("studio.photoAdded"));
-  };
-
-  const handleLocalVideoUpload = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const isLarge = file.size > 15 * 1024 * 1024;
-    const asset: AssetRef = isLarge
-      ? {
-          cid: `local-vid-${Date.now()}`,
-          name: file.name,
-          mime: file.type || "video/mp4",
-          size: file.size,
-          origin: "local",
-          source: { kind: "stream", streamId: `v2-stream-${Date.now()}` },
-        }
-      : {
-          cid: `local-vid-${Date.now()}`,
-          name: file.name,
-          mime: file.type || "video/mp4",
-          size: file.size,
-          origin: "local",
-          source: { kind: "inline", bytes: new Uint8Array(await file.arrayBuffer()) },
-        };
-    setVideoAsset(asset);
-    e.target.value = "";
-  };
-
-  const handleConnectCity = async (): Promise<void> => {
+  const handleConnectCity = useCallback(async (): Promise<void> => {
     const ok = await openCityLoginTab();
-    setStatusMessage(ok ? t("city.openedLogin") : t("city.standaloneHint"));
-  };
+    showToast(ok ? t("city.openedLogin") : t("city.standaloneHint"));
+  }, [showToast, t]);
 
-  const handleRefreshCity = async (): Promise<void> => {
-    setStatusMessage(t("city.syncing"));
+  const handleRefreshCity = useCallback(async (): Promise<void> => {
+    showToast(t("city.syncing"));
     const res = await refreshCityBridgeState();
     if (!res.runtimeAvailable) {
-      setStatusMessage(t("city.standaloneHint"));
+      showToast(t("city.standaloneHint"));
       return;
     }
-    if (res.connected) {
-      applyBundle(res.bundle);
-      setStatusMessage(t("city.syncedNow", { count: res.bundle.materials.length }));
-    } else {
-      setStatusMessage(t("city.needTab"));
-    }
-  };
+    applyCityBundle(res.bundle);
+    setCityConnected(res.connected);
+    showToast(
+      res.connected
+        ? t("city.syncedNow", { count: res.bundle.materials.length })
+        : t("city.needTab"),
+    );
+  }, [applyCityBundle, showToast, t]);
 
-  const handlePrepareTargets = async (targets: readonly ChannelId[]): Promise<void> => {
-    if (targets.length === 0) return;
-    setStatusMessage(t("studio.preparing"));
-    const run = await startDeliveryJob(buildJobForTargets(targets));
-    if (run) {
-      setActiveRun(run);
-      setStatusMessage(t("studio.prepared", { count: Object.keys(run.states).length }));
-    } else {
-      setStatusMessage(t("studio.loadExtHint"));
-    }
-  };
+  const handleCopyText = useCallback(
+    async (text: string, msg: string): Promise<void> => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(msg);
+      } catch {
+        showToast(msg);
+      }
+    },
+    [showToast],
+  );
 
-  const handleResolveSuggestion = useCallback((id: string, accept: boolean) => {
-    storeRef.current?.resolveSuggestion(id, accept);
-    setSuggestions(storeRef.current?.snapshot().suggestions ?? []);
+  const togglePick = useCallback((item: CityMaterialItem): void => {
+    setPickedIds((prev) =>
+      prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+    );
   }, []);
 
-  const handleChangeChannelText = (ch: ChannelId, text: string): void => {
-    const parts = text
-      .split(/\n+---\n+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    setOverrides((prev) => ({
-      ...prev,
-      [ch]: {
-        ...prev[ch],
-        mode: "customized",
-        bodyHtml: plainToHtml(text),
-        segments: (parts.length > 0 ? parts : [text]).map((seg) => ({ text: seg, media: [] })),
-      },
-    }));
-  };
-
-  const handleResetChannel = (ch: ChannelId): void => {
-    storeRef.current?.resetChannelOverride(ch);
-    setOverrides((prev) => {
-      const next = { ...prev };
-      delete next[ch];
-      return next;
+  const drawerMaterials = useMemo(() => {
+    const q = drawerQuery.trim().toLowerCase();
+    return materials.filter((item) => {
+      if (drawerAssetTab === "photos" && item.kind !== "image") return false;
+      if (drawerAssetTab === "decks" && item.kind !== "deck" && item.kind !== "text") return false;
+      if (drawerAssetTab === "audio" && item.kind !== "audio" && item.kind !== "video") return false;
+      if (!q) return true;
+      return `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase().includes(q);
     });
-  };
+  }, [drawerAssetTab, drawerQuery, materials]);
+
+  const usedMaterialsForCurrent = useMemo(() => {
+    const refSet = new Set(sourceRefs);
+    return materials.filter((m) => refSet.has(m.ref) || refSet.has(m.id));
+  }, [materials, sourceRefs]);
+
+  const localDraftItems: readonly LocalDraftListItem[] = useMemo(
+    () =>
+      localDrafts.map((d) => ({
+        id: d.id,
+        format: d.format,
+        title: d.title,
+        lead: d.lead,
+        plainText: d.plainText,
+        fromRefs: d.sourceRefs,
+        updatedAt: d.updatedAt,
+      })),
+    [localDrafts],
+  );
+
+  const readMinutes = Math.max(1, Math.round(plainText.trim().length / 360));
 
   return (
     <div>
-      <header className="zp-top-bar">
-        <div className="zp-bar-group">
-          <span className="zp-brand">
-            <span className="zp-brand-mark" aria-hidden="true" />
-            {t("app.name")}
-          </span>
-
-          <button
-            type="button"
-            className="zp-btn zp-btn-sm zp-drawer-toggle"
-            onClick={() => setDrawerOpen((v) => !v)}
-          >
-            {t("studio.libraryBtn")} ({materials.length})
-          </button>
-
-          {cityConnected ? (
-            <>
-              <select
-                aria-label={t("city.identityAria")}
-                className="zp-select"
-                style={{ minHeight: 38 }}
-                value={activeEntityId}
-                onChange={(e) => setActiveEntityId(e.target.value)}
-              >
-                {entities.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    {ent.name} · {ent.kind === "me" ? t("city.personalSuffix") : t("city.citySuffix")}
-                  </option>
-                ))}
-              </select>
-              <span className="zp-badge zp-badge-ok">
-                <span className="zp-dot zp-dot-ok" aria-hidden="true" />
-                {t("city.connected")}
-              </span>
-              <button type="button" className="zp-btn zp-btn-sm" onClick={() => void handleRefreshCity()}>
-                {t("city.sync")}
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="zp-btn zp-btn-sm" onClick={() => void handleConnectCity()}>
-                {t("city.connect")}
-              </button>
-              <button type="button" className="zp-btn zp-btn-sm" onClick={() => void handleRefreshCity()}>
-                {t("city.sync")}
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="zp-bar-group">
-          <button type="button" className="zp-btn zp-btn-sm" onClick={handleCreateDraft}>
-            + {t("studio.newDraft")}
-          </button>
-          <button type="button" className="zp-btn zp-btn-sm" aria-label={t("lang.aria")} onClick={toggleLocale}>
-            {t("lang.toggle")}
-          </button>
-          <button
-            type="button"
-            className="zp-btn zp-btn-primary"
-            onClick={() => void handlePrepareTargets(selectedChannels)}
-          >
-            {t("studio.prepareDrafts", { count: selectedChannels.length })}
-          </button>
-        </div>
-      </header>
-
-      <div
-        className={`zp-drawer-backdrop${drawerOpen ? " open" : ""}`}
-        onClick={() => setDrawerOpen(false)}
-        aria-hidden="true"
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={(ev) => {
+          void handleLocalImageUpload(ev.target.files);
+          ev.target.value = "";
+        }}
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/*"
+        style={{ display: "none" }}
+        onChange={(ev) => {
+          void handleLocalVideoUpload(ev.target.files);
+          ev.target.value = "";
+        }}
       />
 
-      <main className="zp-studio-grid">
-        <MaterialShelf
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          materials={materials}
+      {screen === "hub" ? (
+        <WorkspaceHub
+          activeTab={hubTab}
+          usageFilter={usageFilter}
+          cityConnected={cityConnected}
+          session={citySession}
+          entities={entities}
+          activeEntityId={activeEntityId}
           events={events}
-          drafts={combinedDraftList}
-          activeDraftId={activeDraftId}
+          localDrafts={localDraftItems}
+          cityDrafts={cityDrafts}
           posted={postedNotes}
-          usedRefs={usedRefs}
-          isArticleMode={format === "article"}
+          materials={materials}
+          pickedIds={pickedIds}
+          usageIndex={usageIndex}
+          langToggleLabel={t("lang.toggle")}
           t={t}
-          onSelectDraft={handleSelectDraft}
-          onCreateDraft={handleCreateDraft}
-          onDeleteLocalDraft={handleDeleteLocalDraft}
-          onAttachPhoto={(item, thumbUrl) => {
-            if (item.asset) {
-              setAttachedMedia((prev) => [...prev, { asset: item.asset!, ...(thumbUrl ? { previewUrl: thumbUrl } : {}) }]);
-            }
-            setUsedRefs((prev) => new Set([...prev, item.ref]));
-            setStatusMessage(t("studio.photoAdded"));
+          onChangeTab={setHubTab}
+          onChangeUsageFilter={setUsageFilter}
+          onToggleLocale={toggleLocale}
+          onSelectEntity={setActiveEntityId}
+          onConnectCity={() => void handleConnectCity()}
+          onRefreshCity={() => void handleRefreshCity()}
+          onNewDraft={handleNewDraft}
+          onOpenLocalDraft={(id) => {
+            const hit = localDrafts.find((d) => d.id === id);
+            if (hit) openDraftRecord(hit);
           }}
-          onSetCoverPhoto={(item, thumbUrl) => {
-            if (item.asset) {
-              setCoverMedia({ asset: item.asset, ...(thumbUrl ? { previewUrl: thumbUrl } : {}) });
-              setUsedRefs((prev) => new Set([...prev, item.ref]));
-            }
+          onDeleteLocalDraft={(id) => {
+            setLocalDrafts((prev) => {
+              const next = prev.filter((d) => d.id !== id);
+              saveLocalDrafts(next);
+              return next;
+            });
           }}
-          onInsertText={(text, ref) => {
-            if (format === "article") {
-              editorRef.current?.chain().focus().insertContent(`<p>${escapeHtml(text)}</p>`).run();
-            } else {
-              setShortSegments((prev) => {
-                const copy = [...prev];
-                const last = copy.length - 1;
-                copy[last] = copy[last] ? `${copy[last]}\n\n${text}` : text;
-                return copy;
-              });
-            }
-            if (ref) setUsedRefs((prev) => new Set([...prev, ref]));
+          onOpenCityDraft={handleOpenCityDraft}
+          onRepostPublished={(note) => {
+            const rec: LocalDraftRecord = {
+              id: `repost-${Date.now()}`,
+              format: "article",
+              title: note.title,
+              lead: note.excerpt,
+              bodyHtml: plainToHtml(note.excerpt),
+              plainText: note.excerpt,
+              shortSegments: [note.excerpt],
+              sourceRefs: [...(note.fromRefs ?? [])],
+              updatedAt: Date.now(),
+            };
+            openDraftRecord(rec);
+            setActiveRun(null);
+            setScreen("distribute");
           }}
-          onInsertQuote={(q: TapeQuoteItem, ref: string) => {
-            const cite = [q.speaker, q.timeLabel].filter(Boolean).join(" · ");
-            const line = `“${q.text}” — ${cite}`;
-            if (format === "article") {
-              editorRef.current?.chain().focus().insertContent(`<blockquote><p>${escapeHtml(line)}</p></blockquote>`).run();
-            } else {
-              setShortSegments((prev) => [...prev, line]);
-            }
-            if (ref) setUsedRefs((prev) => new Set([...prev, ref]));
-          }}
-          onAttachQuoteCard={(asset, previewUrl) => {
-            setAttachedMedia((prev) => [...prev, { asset, ...(previewUrl ? { previewUrl } : {}) }]);
-            if (asset.fromRef) setUsedRefs((prev) => new Set([...prev, asset.fromRef ?? ""]));
-            setStatusMessage(t("studio.quoteCardAdded"));
-          }}
-          onConvertDeckToArticle={(item) => {
-            setFormat("article");
-            setTitle(item.title);
-            setLead(item.excerpt ?? "");
-            setUsedRefs((prev) => new Set([...prev, item.ref]));
-            setStatusMessage(t("studio.deckLoaded"));
-          }}
-          onUseDeckForLinkedIn={(item) => {
-            setFormat("carousel");
-            setFocusedChannel("linkedin");
-            if (!selectedChannels.includes("linkedin")) {
-              setSelectedChannels((prev) => [...prev, "linkedin"]);
-            }
-            setUsedRefs((prev) => new Set([...prev, item.ref]));
-            setStatusMessage(t("studio.deckLinkedIn", { title: item.title }));
+          onCopyLinks={(urls) =>
+            void handleCopyText(urls.join("\n"), t("hub.linksCopied", { count: urls.length }))
+          }
+          onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
+          onTogglePick={togglePick}
+          onClearPick={() => setPickedIds([])}
+          onWriteWithPicked={() => {
+            const chosen = materials.filter((m) => pickedIds.includes(m.id));
+            void handleWriteWithItems(chosen);
           }}
         />
-
-        <section className="zp-manuscript">
-          {!cityConnected ? <div className="zp-notice">{t("studio.disconnectedHint")}</div> : null}
-          {statusMessage ? <div className="zp-notice">{statusMessage}</div> : null}
-
-          <div className="zp-kicker">
-            <div className="zp-seg" role="tablist" aria-label={t("studio.typeArticle")}>
-              {(
-                [
-                  ["article", t("studio.typeArticle")],
-                  ["short", t("studio.typeShort")],
-                  ["carousel", t("studio.typeCarousel")],
-                  ["video", t("studio.typeVideo")],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={format === id}
-                  className={`zp-seg-btn${format === id ? " on" : ""}`}
-                  onClick={() => switchFormat(id)}
-                >
-                  {label}
-                </button>
-              ))}
+      ) : screen === "distribute" ? (
+        <DistributeStudio
+          locale={locale}
+          draftTitle={title}
+          draftLead={lead}
+          draftHtml={bodyHtml}
+          work={currentWork}
+          coverMedia={coverMedia}
+          attachedMedia={attachedMedia}
+          activeEntityName={activeEntityName}
+          expectedHandles={activeExpectedHandles}
+          sessions={sessions}
+          selectedFamilies={selectedFamilies}
+          familyFormats={familyFormats}
+          overrides={overrides}
+          activeRun={activeRun}
+          usedMaterials={usedMaterialsForCurrent}
+          t={t}
+          onBackToEditor={() => setScreen("editor")}
+          onBackToHub={(tab, filter) => {
+            if (tab) setHubTab(tab);
+            if (filter) setUsageFilter(filter);
+            setScreen("hub");
+          }}
+          onToggleFamily={(fid) =>
+            setSelectedFamilies((prev) =>
+              prev.includes(fid) ? prev.filter((id) => id !== fid) : [...prev, fid],
+            )
+          }
+          onChangeFormat={(fid, ch) => setFamilyFormats((prev) => ({ ...prev, [fid]: ch }))}
+          onUpdateOverride={(ch, next) =>
+            setOverrides((prev) => {
+              const copy = { ...prev };
+              if (next) copy[ch] = next;
+              else delete copy[ch];
+              return copy;
+            })
+          }
+          onRecheckSessions={() => void refreshSessions()}
+          onStartDelivery={(channels) => void handleStartDelivery(channels)}
+          onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
+          onRetryChannel={(ch) =>
+            void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then((res) => {
+              if (res.ok && "run" in res) setActiveRun(res.run);
+            })
+          }
+          onResetRunView={() => setActiveRun(null)}
+          onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
+          onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}
+          onAddLocalPhoto={() => imageInputRef.current?.click()}
+        />
+      ) : (
+        <div>
+          <header className="zp-bar">
+            <div className="zp-bar-side">
+              <button type="button" className="zp-ghost" onClick={() => setScreen("hub")}>
+                {t("studio.backHub")}
+              </button>
+              <span className="zp-bar-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`zp-ghost ${drawerOpen ? "on" : ""}`}
+                onClick={() => setDrawerOpen((v) => !v)}
+              >
+                {t("studio.insertAsset")}
+              </button>
             </div>
+            <div className="zp-bar-side">
+              <span className="zp-saved-hint">
+                {sourceRefs.length > 0
+                  ? t("studio.savedWithRefs", { count: sourceRefs.length })
+                  : t("studio.savedStatus")}
+              </span>
+              <button
+                type="button"
+                className="zp-cta"
+                onClick={() => {
+                  setActiveRun(null);
+                  void refreshSessions();
+                  setScreen("distribute");
+                }}
+              >
+                {t("studio.goDistribute")}
+              </button>
+            </div>
+          </header>
 
-            <span>
-              {usedRefs.size > 0
-                ? t("studio.savedWithRefs", { count: usedRefs.size })
-                : t("studio.savedStatus")}
-            </span>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            style={{ display: "none" }}
-            onChange={(e) => void handleLocalImageUpload(e)}
-          />
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept="video/*"
-            style={{ display: "none" }}
-            onChange={(e) => void handleLocalVideoUpload(e)}
-          />
-
-          {format === "article" ? (
-            <>
-              <div className="zp-cover-bar">
-                <div className="zp-bar-group">
-                  {coverMedia?.previewUrl ? (
-                    <img src={coverMedia.previewUrl} alt={t("studio.coverLabel")} className="zp-cover-preview" />
-                  ) : null}
-                  <span>
-                    {t("studio.coverLabel")}
-                    {coverMedia ? ` · ${coverMedia.asset.name}` : ""}
-                  </span>
+          <div className={`zp-editor-shell ${drawerOpen ? "left-on" : ""}`}>
+            {drawerOpen ? (
+              <aside className="zp-drawer-l">
+                <input
+                  className="zp-search full"
+                  type="search"
+                  value={drawerQuery}
+                  onChange={(ev) => setDrawerQuery(ev.target.value)}
+                  placeholder={t("hub.searchAssets", { count: materials.length })}
+                />
+                <div className="zp-uline-tabs" style={{ width: "100%", marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className={`zp-uline-tab ${drawerAssetTab === "photos" ? "on" : ""}`}
+                    onClick={() => setDrawerAssetTab("photos")}
+                  >
+                    {t("hub.catPhotos")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`zp-uline-tab ${drawerAssetTab === "decks" ? "on" : ""}`}
+                    onClick={() => setDrawerAssetTab("decks")}
+                  >
+                    {t("hub.catDecks")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`zp-uline-tab ${drawerAssetTab === "audio" ? "on" : ""}`}
+                    onClick={() => setDrawerAssetTab("audio")}
+                  >
+                    {t("hub.catAudio")}
+                  </button>
                 </div>
-                <div className="zp-bar-group">
-                  {coverMedia ? (
-                    <button type="button" className="zp-btn zp-btn-sm" onClick={() => setCoverMedia(null)}>
-                      {t("studio.removeCover")}
-                    </button>
-                  ) : (
+                <div className="zp-drawer-hint">{t("studio.drawerHint")}</div>
+
+                <AssetGrid
+                  items={drawerMaterials}
+                  compact={true}
+                  assetTab={drawerAssetTab}
+                  pickedIds={pickedIds}
+                  usageIndex={usageIndex}
+                  t={t}
+                  onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
+                  onTogglePick={(item) => void attachMaterialAsset(item, false)}
+                />
+              </aside>
+            ) : null}
+
+            <main className="zp-stage">
+              <article className="zp-doc">
+                <div className="zp-doc-meta">
+                  <div className="zp-uline-tabs" style={{ border: 0 }}>
+                    {(
+                      [
+                        ["article", t("studio.typeArticle")],
+                        ["short", t("studio.typeShort")],
+                        ["carousel", t("studio.typeCarousel")],
+                        ["video", t("studio.typeVideo")],
+                      ] as const
+                    ).map(([fmt, label]) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        className={`zp-uline-tab ${composerFormat === fmt ? "on" : ""}`}
+                        onClick={() => setComposerFormat(fmt)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <button
                       type="button"
-                      className="zp-btn zp-btn-sm"
-                      onClick={() => fileInputRef.current?.click()}
+                      className="zp-link-btn"
+                      onClick={() => imageInputRef.current?.click()}
                     >
                       {t("studio.uploadLocal")}
                     </button>
-                  )}
-                </div>
-              </div>
-
-              <input
-                aria-label={t("studio.titlePlaceholder")}
-                placeholder={t("studio.titlePlaceholder")}
-                className="zp-title-input"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  storeRef.current?.setMeta({ title: e.target.value });
-                }}
-              />
-
-              <input
-                aria-label={t("studio.leadPlaceholder")}
-                placeholder={t("studio.leadPlaceholder")}
-                className="zp-lead-input"
-                value={lead}
-                onChange={(e) => {
-                  setLead(e.target.value);
-                  storeRef.current?.setMeta({ lead: e.target.value });
-                }}
-              />
-
-              <div className="zp-toolbar">
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => editorRef.current?.chain().focus().toggleHeading({ level: 2 }).run()}
-                >
-                  {t("studio.toolH2")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => editorRef.current?.chain().focus().toggleBold().run()}
-                >
-                  {t("studio.toolBold")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => editorRef.current?.chain().focus().toggleBlockquote().run()}
-                >
-                  {t("studio.toolQuote")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => {
-                    const url = window.prompt(t("studio.toolLinkPrompt"));
-                    if (url && /^https?:\/\//i.test(url.trim())) {
-                      editorRef.current?.chain().focus().setLink({ href: url.trim() }).run();
-                    }
-                  }}
-                >
-                  {t("studio.toolLink")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {t("studio.uploadLocal")}
-                </button>
-              </div>
-
-              <TiptapLoroEditor
-                loroDoc={pmLoroDoc}
-                initialHtml={htmlBody}
-                placeholder={t("studio.editorPlaceholder")}
-                acceptLabel={t("suggest.accept")}
-                dismissLabel={t("suggest.dismiss")}
-                suggestions={suggestions}
-                onEditorReady={(ed) => {
-                  editorRef.current = ed;
-                }}
-                onUpdateContent={(nextHtml, nextPlain) => {
-                  setHtmlBody(nextHtml);
-                  setPlainBody(nextPlain);
-                  storeRef.current?.setBodyText(nextPlain);
-                }}
-                onResolveSuggestion={handleResolveSuggestion}
-              />
-            </>
-          ) : format === "short" ? (
-            <div>
-              {shortSegments.map((seg, idx) => (
-                <div key={`seg-${idx}`} className="zp-proof" style={{ marginBottom: 10 }}>
-                  <div className="zp-kicker" style={{ marginBottom: 6 }}>
-                    <span>{t("studio.segmentLabel", { n: idx + 1 })}</span>
-                    <div className="zp-bar-group">
-                      <span className={`zp-badge ${seg.length > 280 ? "zp-badge-clay" : "zp-badge-soft"}`}>
-                        {seg.length} / 280
-                      </span>
-                      {shortSegments.length > 1 ? (
-                        <button
-                          type="button"
-                          className="zp-btn zp-btn-sm"
-                          onClick={() => setShortSegments((prev) => prev.filter((_, i) => i !== idx))}
-                        >
-                          {t("studio.removeSegment")}
-                        </button>
-                      ) : null}
-                    </div>
+                    <span>{t("studio.readMinutes", { min: readMinutes })}</span>
                   </div>
-                  <textarea
-                    className="zp-textarea"
-                    placeholder={t("studio.shortPlaceholder")}
-                    value={seg}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setShortSegments((prev) => prev.map((item, i) => (i === idx ? val : item)));
-                      setPlainBody(shortSegments.map((item, i) => (i === idx ? val : item)).join("\n\n"));
-                    }}
-                  />
                 </div>
-              ))}
-              <div className="zp-bar-group">
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => setShortSegments((prev) => [...prev, ""])}
-                >
-                  {t("studio.addSegment")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {t("studio.uploadLocal")}
-                </button>
-              </div>
-            </div>
-          ) : format === "carousel" ? (
-            <div>
-              <input
-                aria-label={t("studio.titlePlaceholder")}
-                placeholder={t("studio.titlePlaceholder")}
-                className="zp-title-input"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <textarea
-                className="zp-textarea"
-                placeholder={t("studio.shortPlaceholder")}
-                value={plainBody}
-                onChange={(e) => setPlainBody(e.target.value)}
-              />
-              <div className="zp-bar-group" style={{ marginTop: 10 }}>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {t("studio.uploadLocal")}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="zp-proof">
-              <div className="zp-mat-quote">{t("studio.videoV2Hint")}</div>
-              <div className="zp-bar-group" style={{ marginBottom: 12 }}>
-                <button
-                  type="button"
-                  className="zp-btn zp-btn-primary"
-                  onClick={() => videoInputRef.current?.click()}
-                >
-                  {t("studio.uploadVideo")}
-                </button>
-                {videoAsset ? (
-                  <span className="zp-badge zp-badge-ok">
-                    {videoAsset.name} ({Math.max(1, Math.round(videoAsset.size / 1024))} KB)
-                  </span>
-                ) : null}
-              </div>
-              <input
-                aria-label={t("studio.titlePlaceholder")}
-                placeholder={t("studio.titlePlaceholder")}
-                className="zp-input"
-                style={{ marginBottom: 8 }}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <textarea
-                className="zp-textarea"
-                placeholder={t("studio.shortPlaceholder")}
-                value={plainBody}
-                onChange={(e) => setPlainBody(e.target.value)}
-              />
-            </div>
-          )}
 
-          <div style={{ marginTop: 16 }}>
-            <div className="zp-kicker" style={{ marginBottom: 6 }}>
-              <span>{t("studio.attachedMedia", { count: attachedMedia.length })}</span>
-              <button
-                type="button"
-                className="zp-btn zp-btn-sm"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                + {t("studio.uploadLocal")}
-              </button>
-            </div>
-            {attachedMedia.length === 0 ? (
-              <div className="zp-mat-quote">{t("studio.noMediaYet")}</div>
-            ) : (
-              <div className="zp-media-strip">
-                {attachedMedia.map((m, idx) => (
-                  <div key={`${m.asset.cid}-${idx}`} className="zp-media-chip">
-                    {m.previewUrl ? (
-                      <img src={m.previewUrl} alt={m.asset.name} />
-                    ) : (
-                      <div className="zp-photo-box" style={{ height: 66 }}>
-                        <span>{m.asset.name.slice(0, 10)}</span>
-                      </div>
-                    )}
-                    <div className="zp-media-chip-actions">
-                      {format === "article" ? (
-                        <button
-                          type="button"
-                          className="zp-btn zp-btn-sm"
-                          style={{ minHeight: 26, minWidth: 26, padding: "0 4px", fontSize: 11 }}
-                          onClick={() => setCoverMedia(m)}
-                        >
-                          {t("studio.setCover")}
-                        </button>
-                      ) : (
-                        <span style={{ fontSize: 11, padding: "2px 4px" }}>#{idx + 1}</span>
-                      )}
+                {coverMedia ? (
+                  <div className="zp-cover-box">
+                    {coverMedia.previewUrl ? (
+                      <img className="zp-cover-img" src={coverMedia.previewUrl} alt={coverMedia.asset.name} />
+                    ) : null}
+                    <button
+                      type="button"
+                      className="zp-cover-rm"
+                      onClick={() => setCoverMedia(null)}
+                    >
+                      {t("studio.removeCover")}
+                    </button>
+                  </div>
+                ) : null}
+
+                {composerFormat === "article" ? (
+                  <>
+                    <input
+                      className="zp-title-input"
+                      type="text"
+                      value={title}
+                      onChange={(ev) => setTitle(ev.target.value)}
+                      placeholder={t("studio.titlePlaceholder")}
+                    />
+                    <textarea
+                      className="zp-lead-input"
+                      rows={2}
+                      value={lead}
+                      onChange={(ev) => setLead(ev.target.value)}
+                      placeholder={t("studio.leadPlaceholder")}
+                    />
+                    <div className="zp-quiet-tools">
                       <button
                         type="button"
-                        className="zp-btn zp-btn-sm"
-                        style={{ minHeight: 26, minWidth: 26, padding: "0 4px", fontSize: 11 }}
-                        onClick={() => setAttachedMedia((prev) => prev.filter((_, i) => i !== idx))}
+                        className="zp-ghost"
+                        onClick={() => editorRef.current?.chain().focus().toggleHeading({ level: 2 }).run()}
                       >
-                        ×
+                        {t("studio.toolH2")}
+                      </button>
+                      <button
+                        type="button"
+                        className="zp-ghost"
+                        onClick={() => editorRef.current?.chain().focus().toggleBold().run()}
+                      >
+                        {t("studio.toolBold")}
+                      </button>
+                      <button
+                        type="button"
+                        className="zp-ghost"
+                        onClick={() => editorRef.current?.chain().focus().toggleBlockquote().run()}
+                      >
+                        {t("studio.toolQuote")}
+                      </button>
+                      <button
+                        type="button"
+                        className="zp-ghost"
+                        onClick={() => {
+                          const url = window.prompt(t("studio.toolLinkPrompt"));
+                          if (url) editorRef.current?.chain().focus().setLink({ href: url }).run();
+                        }}
+                      >
+                        {t("studio.toolLink")}
                       </button>
                     </div>
+                    <TiptapLoroEditor
+                      key={editorMountKey}
+                      loroDoc={editorLoroDoc}
+                      initialHtml={bodyHtml}
+                      placeholder={t("studio.editorPlaceholder")}
+                      acceptLabel={t("suggest.accept")}
+                      dismissLabel={t("suggest.dismiss")}
+                      suggestions={suggestions}
+                      onEditorReady={(ed) => {
+                        editorRef.current = ed;
+                      }}
+                      onUpdateContent={(html, txt) => {
+                        setBodyHtml(html);
+                        setPlainText(txt);
+                      }}
+                      onResolveSuggestion={(id, accept) => {
+                        manuscript.resolveSuggestion(id, accept);
+                        setSuggestions(manuscript.snapshot().suggestions);
+                      }}
+                    />
+                  </>
+                ) : composerFormat === "video" ? (
+                  <div>
+                    <input
+                      className="zp-title-input"
+                      type="text"
+                      value={title}
+                      onChange={(ev) => setTitle(ev.target.value)}
+                      placeholder={t("studio.titlePlaceholder")}
+                    />
+                    <textarea
+                      className="zp-lead-input"
+                      rows={3}
+                      value={lead}
+                      onChange={(ev) => setLead(ev.target.value)}
+                      placeholder={t("studio.leadPlaceholder")}
+                    />
+                    <button
+                      type="button"
+                      className="zp-cta"
+                      onClick={() => videoInputRef.current?.click()}
+                    >
+                      {t("studio.uploadVideo")}
+                    </button>
+                    <p style={{ fontSize: 13, color: "var(--zp-ink-3)", marginTop: 12 }}>
+                      {videoMedia ? `${videoMedia.asset.name}` : t("studio.videoV2Hint")}
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
+                ) : (
+                  <div>
+                    {shortSegments.map((seg, idx) => (
+                      <div key={idx} className="zp-seg-editor">
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <span style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)" }}>
+                            {t("studio.segmentLabel", { n: idx + 1 })}
+                          </span>
+                          {shortSegments.length > 1 ? (
+                            <button
+                              type="button"
+                              className="zp-link-btn"
+                              onClick={() => setShortSegments((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              {t("studio.removeSegment")}
+                            </button>
+                          ) : null}
+                        </div>
+                        <textarea
+                          className="zp-seg-textarea"
+                          value={seg}
+                          placeholder={t("studio.shortPlaceholder")}
+                          onChange={(ev) =>
+                            setShortSegments((prev) =>
+                              prev.map((v, i) => (i === idx ? ev.target.value : v)),
+                            )
+                          }
+                        />
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="zp-ghost"
+                      style={{ marginTop: 12 }}
+                      onClick={() => setShortSegments((prev) => [...prev, ""])}
+                    >
+                      {t("studio.addSegment")}
+                    </button>
+                  </div>
+                )}
 
-        <ChannelPanel
-          longChannels={LONG_CHANNELS}
-          shortChannels={SHORT_CHANNELS}
-          selectedChannels={selectedChannels}
-          focusedChannel={focusedChannel}
-          relayCanonical={relayCanonical}
-          redditSub={redditSub}
-          substackPub={substackPub}
-          overrides={overrides}
-          sessions={sessions}
-          citySession={effectiveSession}
-          focusedDelivery={focusedDelivery}
-          focusedIssues={focusedIssues}
-          activeRun={activeRun}
+                {attachedMedia.length > 0 ? (
+                  <div className="zp-attached-box">
+                    <div style={{ fontSize: 12.5, fontWeight: 620, color: "var(--zp-ink-3)", marginBottom: 10 }}>
+                      {t("studio.attachedMedia", { count: attachedMedia.length })}
+                    </div>
+                    <div className="zp-attach-row" style={{ padding: 0, marginTop: 0 }}>
+                      {attachedMedia.map((m) => (
+                        <div key={m.asset.cid} style={{ position: "relative" }}>
+                          <button
+                            type="button"
+                            className="zp-attach-thumb"
+                            onClick={() => setCoverMedia(m)}
+                          >
+                            {m.previewUrl ? <img className="zp-tile-img" src={m.previewUrl} alt={m.asset.name} /> : null}
+                            <span className="zp-tile-scrim" aria-hidden="true" />
+                            <span className="zp-tile-text">{cleanMaterialTitle(m.asset.name, "Image")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="zp-attach-rm"
+                            aria-label="Remove"
+                            onClick={() =>
+                              setAttachedMedia((prev) => prev.filter((item) => item.asset.cid !== m.asset.cid))
+                            }
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </article>
+            </main>
+          </div>
+        </div>
+      )}
+
+      {lightbox ? (
+        <AssetLightbox
+          item={lightbox.item}
+          siblings={lightbox.siblings}
+          usage={lookupMaterialUsage(usageIndex, lightbox.item)}
+          picked={pickedIds.includes(lightbox.item.id)}
+          mode={screen}
           t={t}
-          onToggleChannel={(ch) => {
-            setSelectedChannels((prev) => (prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch]));
+          onNavigate={(nextItem) => setLightbox({ item: nextItem, siblings: lightbox.siblings })}
+          onClose={() => setLightbox(null)}
+          onTogglePick={togglePick}
+          onWriteWith={(item) => {
+            setLightbox(null);
+            void handleWriteWithItems([item]);
           }}
-          onFocusChannel={setFocusedChannel}
-          onToggleRelay={() => setRelayCanonical((v) => !v)}
-          onChangeRedditSub={setRedditSub}
-          onChangeSubstackPub={setSubstackPub}
-          onChangeChannelText={handleChangeChannelText}
-          onResetChannel={handleResetChannel}
-          onRecheckSessions={() => {
-            void probeChannelSessions([...LONG_CHANNELS, ...SHORT_CHANNELS]).then(setSessions);
+          onSetCover={(item) => {
+            setLightbox(null);
+            void attachMaterialAsset(item, true);
           }}
-          onTestSingleChannel={(ch) => void handlePrepareTargets([ch])}
-          onFocusDeliveryTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
-          onRetryDeliveryChannel={(ch) => void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch })}
+          onInsertBody={(item) => {
+            setLightbox(null);
+            void attachMaterialAsset(item, false);
+          }}
+          onMakeQuoteCard={(item) => {
+            setLightbox(null);
+            void handleMakeQuoteCard(item);
+          }}
         />
-      </main>
+      ) : null}
+
+      {toast ? <div className="zp-toast">{toast}</div> : null}
     </div>
   );
 }

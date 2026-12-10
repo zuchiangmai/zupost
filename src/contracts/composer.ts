@@ -5,6 +5,7 @@ export type ChannelId = string;
 export const V1_OVERSEAS_CHANNELS = [
   "x-article",
   "x",
+  "x-long",
   "substack",
   "substack-note",
   "medium",

@@ -38,10 +38,11 @@ async function execMainWorld<TArg>(
 }
 
 async function prepareArticleInjectPayload(
+  channel: ChannelId,
   ctx: ComposerContext,
   preferredAspect: ComposerAdapter["preferredAspect"],
 ): Promise<ArticleInjectPayload> {
-  const delivery = resolveDeliveryForChannel(ctx.override?.workKind === "short" ? "x" : "x-article", ctx.job.work, {
+  const delivery = resolveDeliveryForChannel(channel, ctx.job.work, {
     ...(ctx.override ? { override: ctx.override } : {}),
     ...(preferredAspect ? { preferredAspect } : {}),
   });
@@ -144,7 +145,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     loginCookie: { url: "https://x.com", name: "auth_token" },
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload(ctx, "16:9");
+      const payload = await prepareArticleInjectPayload("x-article", ctx, "16:9");
       return execMainWorld(ctx.tabId, injectXArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
@@ -161,7 +162,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     requiresSubtarget: "publication",
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload(ctx, "16:9");
+      const payload = await prepareArticleInjectPayload("substack", ctx, "16:9");
       return execMainWorld(ctx.tabId, injectSubstackArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
@@ -177,7 +178,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     loginCookie: { url: "https://medium.com", name: "sid" },
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload(ctx, "16:9");
+      const payload = await prepareArticleInjectPayload("medium", ctx, "16:9");
       return execMainWorld(ctx.tabId, injectMediumArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
@@ -194,7 +195,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     requiresSubtarget: "linkedin-actor",
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload(ctx, "16:9");
+      const payload = await prepareArticleInjectPayload("linkedin-article", ctx, "16:9");
       return execMainWorld(ctx.tabId, injectSubstackArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
@@ -213,6 +214,24 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       const payload = await prepareThreadInjectPayload("x", ctx, this);
+      return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
+    },
+    matchPublishedUrl(url) {
+      return /^https:\/\/(?:x|twitter)\.com\/[^/]+\/status\/\d+/.test(url) ? url : undefined;
+    },
+  },
+  {
+    channel: "x-long",
+    label: "X Long Post",
+    region: "overseas",
+    supportedKinds: ["article", "short"],
+    composeUrl: "https://x.com/compose/post",
+    loginCookie: { url: "https://x.com", name: "auth_token" },
+    maxSegmentChars: 25000,
+    maxMediaPerSegment: 4,
+    preferredAspect: "16:9",
+    async fillDraft(ctx) {
+      const payload = await prepareThreadInjectPayload("x-long", ctx, this);
       return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
     },
     matchPublishedUrl(url) {

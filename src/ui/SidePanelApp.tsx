@@ -55,7 +55,7 @@ export function SidePanelApp(): ReactNode {
     };
   }, []);
 
-  const copyFallback = async (key: string, text: string): Promise<void> => {
+  const copyText = async (key: string, text: string): Promise<void> => {
     await navigator.clipboard.writeText(text);
     setCopiedId(key);
     setTimeout(() => setCopiedId(""), 1800);
@@ -76,27 +76,49 @@ export function SidePanelApp(): ReactNode {
     setCitySession(res.bundle.session);
     setMaterialCount(res.bundle.materials.length);
     setCityConnected(res.connected);
-    if (res.connected) {
-      setSyncNotice(t("city.syncedNow", { count: res.bundle.materials.length }));
-    } else {
-      setSyncNotice(t("city.needTab"));
-    }
+    setSyncNotice(
+      res.connected
+        ? t("city.syncedNow", { count: res.bundle.materials.length })
+        : t("city.needTab"),
+    );
   };
 
+  const targets = run?.job.targets ?? [];
+  const publishedChannels = targets.filter((ch) => run?.states[ch]?.state === "published");
+  const stoppedChannels = targets.filter((ch) => run?.states[ch]?.state === "stopped");
+  const nextChannel =
+    targets.find((ch) => run?.states[ch]?.state === "draft-ready") ??
+    targets.find((ch) => run?.states[ch]?.state === "running") ??
+    targets.find((ch) => run?.states[ch]?.state === "awaiting-canonical");
+  const allDone = Boolean(run && targets.length > 0 && publishedChannels.length === targets.length);
+  const publishedUrls = publishedChannels
+    .map((ch) => {
+      const st = run?.states[ch];
+      return st?.state === "published" ? st.publishedUrl : "";
+    })
+    .filter(Boolean);
+
   return (
-    <div className="zp-sidepanel-wrap">
-      <div className="zp-kicker">
-        <span className="zp-brand">
-          <span className="zp-brand-mark" aria-hidden="true" />
-          {t("app.name")}
-        </span>
-        <div className="zp-bar-group">
-          <button type="button" className="zp-btn zp-btn-sm" aria-label={t("lang.aria")} onClick={toggleLocale}>
+    <div className="zp-sp-wrap">
+      <div className="zp-sp-head">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700 }}>
+          <span className="zp-av">
+            {(citySession.activeEntityName || "ZC").slice(0, 2).toUpperCase()}
+          </span>
+          <span>{t("app.name")}</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className="zp-link-btn"
+            aria-label={t("lang.aria")}
+            onClick={toggleLocale}
+          >
             {t("lang.toggle")}
           </button>
           <button
             type="button"
-            className="zp-btn zp-btn-sm zp-btn-primary"
+            className="zp-ghost on"
             onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO" })}
           >
             {t("sp.openStudio")}
@@ -104,157 +126,159 @@ export function SidePanelApp(): ReactNode {
         </div>
       </div>
 
-      {cityConnected ? (
-        <div className="zp-sp-row">
-          <div className="zp-kicker" style={{ marginBottom: syncNotice ? 6 : 0 }}>
-            <span className="zp-badge zp-badge-ok">
-              <span className="zp-dot zp-dot-ok" aria-hidden="true" />
-              {citySession.activeEntityName} · {materialCount}
-            </span>
-            <button type="button" className="zp-btn zp-btn-sm" onClick={() => void handleRefreshCity()}>
-              {t("city.sync")}
-            </button>
+      {!cityConnected ? (
+        <div className="zp-sp-focus-card" style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 14, fontWeight: 680, marginBottom: 6 }}>zuchiangmai.com</div>
+          <div style={{ fontSize: 13, color: "var(--zp-ink-2)", marginBottom: 14 }}>
+            {syncNotice || t("hub.emptyAssetsDisconnected")}
           </div>
-          {syncNotice ? <div className="zp-mat-quote">{syncNotice}</div> : null}
-        </div>
-      ) : (
-        <div className="zp-sp-row">
-          <div className="zp-kicker" style={{ marginBottom: 8 }}>
-            <strong>zuchiangmai.com</strong>
-            <span className="zp-badge zp-badge-clay">{t("city.disconnected")}</span>
-          </div>
-          {syncNotice ? <div className="zp-mat-quote">{syncNotice}</div> : null}
-          <div className="zp-bar-group">
-            <button type="button" className="zp-btn zp-btn-sm zp-btn-primary" onClick={() => void handleConnectCity()}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="zp-cta" style={{ flex: 1 }} onClick={() => void handleConnectCity()}>
               {t("city.connect")}
             </button>
-            <button type="button" className="zp-btn zp-btn-sm" onClick={() => void handleRefreshCity()}>
+            <button type="button" className="zp-ghost" onClick={() => void handleRefreshCity()}>
               {t("city.sync")}
             </button>
           </div>
+        </div>
+      ) : (
+        <div className="zp-sp-done-row">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+            <span className="zp-live-dot" aria-hidden="true" />
+            {citySession.activeEntityName} · {materialCount}
+          </span>
+          <button
+            type="button"
+            className="zp-link-btn"
+            style={{ minHeight: 32, padding: "0 4px" }}
+            onClick={() => void handleRefreshCity()}
+          >
+            {t("city.sync")}
+          </button>
         </div>
       )}
 
-      <div className="zp-sp-row">
-        <div className="zp-kicker">
-          <span>{t("sp.queue")}</span>
-          {run ? (
-            <span className="zp-badge zp-badge-ok">
-              {t("sp.publishedCount", { done: run.receiptCount, total: run.job.targets.length })}
-            </span>
-          ) : (
-            <span className="zp-badge zp-badge-soft">{t("sp.idle")}</span>
-          )}
+      {run ? (
+        <div>
+          {publishedChannels.map((ch) => {
+            const st = run.states[ch];
+            const label = getComposerAdapter(ch)?.label ?? ch;
+            return (
+              <div key={ch} className="zp-sp-done-row">
+                <span style={{ color: "var(--zp-ok)", fontWeight: 620 }}>
+                  {t("sp.doneLine", { name: label })}
+                </span>
+                {st?.state === "published" ? (
+                  <a
+                    href={st.publishedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: 12.5, color: "var(--zp-ink-3)" }}
+                  >
+                    {t("sp.syncedMeta")}
+                  </a>
+                ) : null}
+              </div>
+            );
+          })}
+
+          {allDone ? (
+            <div className="zp-sp-focus-card">
+              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ok)", marginBottom: 6 }}>
+                {t("dist.doneKicker")}
+              </div>
+              <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 14 }}>{t("sp.allDoneTitle")}</div>
+              <button
+                type="button"
+                className="zp-cta"
+                style={{ width: "100%" }}
+                onClick={() => void copyText("all", publishedUrls.join("\n"))}
+              >
+                {copiedId === "all" ? t("sp.copied") : t("dist.copyAllLinks")}
+              </button>
+            </div>
+          ) : nextChannel ? (
+            <div className="zp-sp-focus-card">
+              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 6 }}>
+                {t("sp.nextLabel", { cur: publishedChannels.length + 1, total: targets.length })}
+              </div>
+              <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 6 }}>
+                {t("sp.nextTitle", { name: getComposerAdapter(nextChannel)?.label ?? nextChannel })}
+              </div>
+              <div style={{ fontSize: 13.5, color: "var(--zp-ink-2)", marginBottom: 16 }}>
+                {t("sp.nextDesc")}
+              </div>
+              <button
+                type="button"
+                className="zp-cta"
+                style={{ width: "100%" }}
+                onClick={() => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: nextChannel })}
+              >
+                {t("sp.openTab", { name: getComposerAdapter(nextChannel)?.label ?? nextChannel })}
+              </button>
+            </div>
+          ) : null}
+
+          {stoppedChannels.map((ch) => {
+            const label = getComposerAdapter(ch)?.label ?? ch;
+            return (
+              <div key={ch} className="zp-sp-muted-row">
+                <span>{label}</span>
+                <button
+                  type="button"
+                  className="zp-link-btn"
+                  onClick={() => void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch })}
+                >
+                  {t("sp.retry")}
+                </button>
+              </div>
+            );
+          })}
+
+          {publishedUrls.length > 0 && !allDone ? (
+            <div className="zp-sp-muted-row">
+              <span>{publishedUrls.length} links</span>
+              <button
+                type="button"
+                className="zp-link-btn accent"
+                onClick={() => void copyText("part", publishedUrls.join("\n"))}
+              >
+                {copiedId === "part" ? t("sp.copied") : t("sp.copyAll")}
+              </button>
+            </div>
+          ) : null}
         </div>
+      ) : (
+        <div style={{ padding: "18px 0", fontSize: 13.5, color: "var(--zp-ink-2)" }}>
+          {t("sp.emptyQueue")}
+        </div>
+      )}
 
-        {run ? (
-          <div>
-            {run.job.targets.map((ch) => {
-              const st = run.states[ch];
-              const adapter = getComposerAdapter(ch);
-              const label = adapter?.label ?? ch;
-              return (
-                <div key={ch} className="zp-sp-row">
-                  <div className="zp-kicker">
-                    <strong>{label}</strong>
-                    <span
-                      className={`zp-badge ${
-                        st?.state === "published"
-                          ? "zp-badge-ok"
-                          : st?.state === "stopped"
-                            ? "zp-badge-clay"
-                            : "zp-badge-soft"
-                      }`}
-                    >
-                      {st?.state === "published"
-                        ? t("sp.statePublished")
-                        : st?.state === "draft-ready"
-                          ? t("sp.stateDraftReady")
-                          : st?.state === "awaiting-canonical"
-                            ? t("sp.stateWaiting", { channel: st.waitingOn })
-                            : st?.state === "running"
-                              ? t("sp.stateRunning", { done: st.uploaded, total: st.total })
-                              : st?.state === "stopped"
-                                ? t("sp.stateStopped")
-                                : t("sp.stateQueued")}
-                    </span>
-                  </div>
-
-                  {st?.state === "stopped" ? <div className="zp-mat-quote">{st.detail}</div> : null}
-
-                  <div className="zp-bar-group">
-                    {st?.state === "draft-ready" ? (
-                      <button
-                        type="button"
-                        className="zp-btn zp-btn-sm zp-btn-primary"
-                        onClick={() => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
-                      >
-                        {t("sp.focusTab")}
-                      </button>
-                    ) : null}
-                    {st?.state === "published" ? (
-                      <a className="zp-btn zp-btn-sm" href={st.publishedUrl} target="_blank" rel="noopener noreferrer">
-                        {t("sp.viewPost")}
-                      </a>
-                    ) : null}
-                    {st?.state === "stopped" ? (
-                      <>
-                        <button
-                          type="button"
-                          className="zp-btn zp-btn-sm"
-                          onClick={() => void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch })}
-                        >
-                          {t("sp.retry")}
-                        </button>
-                        <button
-                          type="button"
-                          className="zp-btn zp-btn-sm"
-                          onClick={() =>
-                            void copyFallback(
-                              ch,
-                              run.job.work.kind === "article"
-                                ? `${run.job.work.title}\n\n${run.job.work.plainText}`
-                                : "",
-                            )
-                          }
-                        >
-                          {copiedId === ch ? t("sp.copied") : t("sp.copy")}
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="zp-mat-quote">{t("sp.emptyQueue")}</div>
-        )}
-      </div>
-
-      <div className="zp-sp-row">
-        <div className="zp-kicker">
+      <div style={{ marginTop: 18 }}>
+        <div className="zp-sp-muted-row" style={{ fontWeight: 620, color: "var(--zp-ink)" }}>
           <span>{t("sp.webClips")}</span>
           <span>{clips.length}</span>
         </div>
         {clips.length === 0 ? (
-          <div className="zp-mat-quote">{t("sp.noClips")}</div>
+          <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", paddingTop: 6 }}>{t("sp.noClips")}</div>
         ) : (
           clips.slice(0, 5).map((clip) => (
-            <div key={clip.id} className="zp-sp-row">
-              <div className="zp-mat-quote">“{clip.text.slice(0, 140)}”</div>
-              <div className="zp-bar-group">
+            <div key={clip.id} className="zp-sp-muted-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+              <div style={{ fontSize: 13, color: "var(--zp-ink-2)" }}>“{clip.text.slice(0, 120)}”</div>
+              <div style={{ display: "flex", gap: 6 }}>
                 <button
                   type="button"
-                  className="zp-btn zp-btn-sm zp-btn-primary"
+                  className="zp-link-btn accent"
                   onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO", clipText: clip.text })}
                 >
                   {t("sp.sendToStudio")}
                 </button>
                 <button
                   type="button"
-                  className="zp-btn zp-btn-sm"
-                  onClick={() => void sendExtensionRequest({ type: "CLEAR_CLIP", id: clip.id }).then(() => void refresh())}
+                  className="zp-link-btn"
+                  onClick={() =>
+                    void sendExtensionRequest({ type: "CLEAR_CLIP", id: clip.id }).then(() => void refresh())
+                  }
                 >
                   {t("sp.remove")}
                 </button>

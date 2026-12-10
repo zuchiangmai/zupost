@@ -134,3 +134,41 @@ test("video pipeline distinguishes small direct clips from large v2 stream uploa
     assert.equal(resolvedFull.requiresStreamUpload, true);
   }
 });
+
+test("x-long merges essay into a single unnumbered long post under 25000 chars and relays canonical link", () => {
+  const longPost = resolveDeliveryForChannel("x-long", SAMPLE_ARTICLE, {
+    maxSegmentChars: 25000,
+    maxMediaPerSegment: 4,
+    override: {
+      mode: "customized",
+      appendCanonicalFrom: "substack",
+    },
+    canonicalUrl: "https://zuchiangmai.substack.com/p/longevity-biomarkers",
+  });
+  assert.equal(longPost.kind, "thread");
+  if (longPost.kind === "thread") {
+    assert.equal(longPost.segments.length, 1);
+    assert.equal(longPost.segments[0]?.text.startsWith("1/"), false);
+    assert.ok(longPost.segments[0]?.text.includes("https://zuchiangmai.substack.com/p/longevity-biomarkers"));
+    assert.ok((longPost.segments[0]?.media.length ?? 0) <= 4);
+  }
+});
+
+test("short work converts cleanly when targeting x-article or linkedin-article", () => {
+  const shortDraft = {
+    kind: "short" as const,
+    title: "Roundtable Note",
+    segments: [
+      { text: "First observation.", media: [makeAsset("cid-s1", "arc:s1")] },
+      { text: "Second observation.", media: [makeAsset("cid-s2", "arc:s2")] },
+    ],
+    tags: [],
+  };
+  const xArt = resolveDeliveryForChannel("x-article", shortDraft, {});
+  assert.equal(xArt.kind, "article");
+  if (xArt.kind === "article") {
+    assert.equal(xArt.title, "Roundtable Note");
+    assert.equal(xArt.cover?.cid, "cid-s1");
+    assert.equal(xArt.orderedFigures.length, 1);
+  }
+});

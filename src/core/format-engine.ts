@@ -111,10 +111,40 @@ export function computeReverseImageInsertions(
 }
 
 export function buildArticlePayload(
-  work: ArticleWork,
+  work: ArticleWork | ShortPostWork,
   override?: ChannelOverride,
 ): ResolvedArticleDelivery {
   const excluded = new Set(override?.excludedCids ?? []);
+  if (work.kind === "short") {
+    const mediaAssets: AssetRef[] = [];
+    for (const seg of work.segments) {
+      for (const m of seg.media) {
+        if (!excluded.has(m.cid)) mediaAssets.push(m);
+      }
+    }
+    const plainText = work.segments.map((s) => s.text.trim()).filter(Boolean).join("\n\n");
+    const paragraphs = plainText
+      .split(/\n{2,}/)
+      .map((p) => `<p>${p.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
+      .join("");
+    const orderedFigures: ArticleFigure[] = mediaAssets.slice(1).map((asset, idx) => ({
+      blockIndex: idx + 1,
+      asset,
+    }));
+    const cover = mediaAssets[0];
+    const lead = override?.lead;
+    return {
+      kind: "article",
+      title: override?.title ?? work.title ?? (work.segments[0]?.text.slice(0, 60) || "Untitled"),
+      ...(lead ? { lead } : {}),
+      ...(cover ? { cover } : {}),
+      cleanHtml: override?.bodyHtml ?? paragraphs,
+      plainText,
+      reverseFigures: computeReverseImageInsertions(orderedFigures),
+      orderedFigures,
+      sourceRefs: collectAssetRefs(mediaAssets),
+    };
+  }
   const orderedFigures = work.figures.filter((f) => !excluded.has(f.asset.cid));
   const reverseFigures = computeReverseImageInsertions(work.figures, override?.excludedCids);
   const allAssets: AssetRef[] = [];
@@ -402,11 +432,54 @@ export function resolveDeliveryForChannel(
     };
   }
   if (
-    work.kind === "article" &&
     (channel === "x-article" || channel === "substack" || channel === "medium" || channel === "linkedin-article") &&
     opts.override?.workKind !== "short"
   ) {
     return buildArticlePayload(work, opts.override);
+  }
+  if (channel === "x-long") {
+    const excluded = new Set(opts.override?.excludedCids ?? []);
+    const assets: AssetRef[] = [];
+    if (work.kind === "article") {
+      if (work.cover && !excluded.has(work.cover.cid)) assets.push(work.cover);
+      for (const fig of work.figures) {
+        if (!excluded.has(fig.asset.cid)) assets.push(fig.asset);
+      }
+    } else {
+      for (const seg of work.segments) {
+        for (const m of seg.media) {
+          if (!excluded.has(m.cid)) assets.push(m);
+        }
+      }
+    }
+    if (opts.override?.extraAssets) {
+      for (const extra of opts.override.extraAssets) {
+        if (!excluded.has(extra.cid)) assets.push(extra);
+      }
+    }
+    const maxMedia = opts.maxMediaPerSegment ?? 4;
+    const media = assets.slice(0, maxMedia);
+    const maxChars = opts.maxSegmentChars ?? 25000;
+    const rawText =
+      opts.override?.segments?.[0]?.text ??
+      (work.kind === "article"
+        ? `${work.title}${work.lead ? `\n\n${work.lead}` : ""}${work.plainText ? `\n\n${work.plainText}` : ""}`.trim()
+        : work.segments.map((s) => s.text).join("\n\n").trim());
+    const baseSegment: ShortSegment = {
+      text: rawText.slice(0, maxChars),
+      media,
+      ...(collectAssetRefs(media).length > 0 ? { fromRefs: collectAssetRefs(media) } : {}),
+    };
+    const finalSegments = opts.override?.appendCanonicalFrom
+      ? injectCanonicalLinkIntoTail([baseSegment], opts.canonicalUrl, maxChars)
+      : [baseSegment];
+    return {
+      kind: "thread",
+      ...(work.title ? { title: opts.override?.title ?? work.title } : {}),
+      segments: finalSegments,
+      tags: opts.override?.tags ?? [],
+      sourceRefs: collectAssetRefs(media),
+    };
   }
   if (channel === "instagram" || channel === "linkedin") {
     return buildCarouselPayload(work, {
