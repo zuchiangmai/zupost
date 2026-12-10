@@ -17,10 +17,12 @@ import {
   fetchCityBridgeState,
   fetchClippedSnippets,
   fetchDeliveryState,
+  openChannelBrowserTab,
   openCityLoginTab,
   refreshCityBridgeState,
   sendExtensionRequest,
   startDeliveryJob,
+  subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
@@ -82,11 +84,15 @@ export function SidePanelApp(): ReactNode {
       setCityConnected(Boolean(bundle.session.viewerDid));
       setSyncNotice("");
     });
+    const unsubSessions = subscribeChannelSessionChanges(() => {
+      void refresh();
+    });
     const timer = setInterval(() => {
       void refresh();
     }, 2500);
     return () => {
       unsub();
+      unsubSessions();
       clearInterval(timer);
     };
   }, []);
@@ -142,12 +148,18 @@ export function SidePanelApp(): ReactNode {
 
   const targets = run?.job.targets ?? [];
   const publishedChannels = targets.filter((ch) => run?.states[ch]?.state === "published");
+  const finishedOrSkippedCount = targets.filter((ch) => {
+    const st = run?.states[ch]?.state;
+    return st === "published" || st === "skipped";
+  }).length;
   const stoppedChannels = targets.filter((ch) => run?.states[ch]?.state === "stopped");
   const nextChannel =
     targets.find((ch) => run?.states[ch]?.state === "draft-ready") ??
     targets.find((ch) => run?.states[ch]?.state === "running") ??
     targets.find((ch) => run?.states[ch]?.state === "awaiting-canonical");
-  const allDone = Boolean(run && targets.length > 0 && publishedChannels.length === targets.length);
+  const allDone = Boolean(
+    run && targets.length > 0 && finishedOrSkippedCount === targets.length && publishedChannels.length > 0,
+  );
   const publishedUrls = publishedChannels
     .map((ch) => {
       const st = run?.states[ch];
@@ -438,32 +450,79 @@ export function SidePanelApp(): ReactNode {
                       )
                     }
                   >
-                    {publishedChannels.length + 1 >= targets.length
+                    {finishedOrSkippedCount + 1 >= targets.length
                       ? t("dist.confirmLast")
                       : t("dist.confirmPublished")}
                   </button>
                 ) : null}
+                <button
+                  type="button"
+                  className="zp-link-btn"
+                  style={{ width: "100%" }}
+                  onClick={() =>
+                    void sendExtensionRequest({ type: "SKIP_CHANNEL", channel: nextChannel }).then(
+                      () => void refresh(),
+                    )
+                  }
+                >
+                  {t("sp.skipChannel")}
+                </button>
               </div>
             </div>
           ) : null}
 
           {stoppedChannels.map((ch) => {
             const label = getComposerAdapter(ch)?.label ?? ch;
+            const st = run.states[ch];
+            const isMismatch = st?.state === "stopped" && st.code === "account-mismatch";
             return (
-              <div key={ch} className="zp-sp-muted-row">
-                <span>{label}</span>
-                <button
-                  type="button"
-                  className="zp-link-btn"
-                  onClick={() =>
-                    void requestChannelHostPermissions([ch]).then((granted) => {
-                      if (!granted) return;
-                      return sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch });
-                    })
-                  }
-                >
-                  {t("sp.retry")}
-                </button>
+              <div
+                key={ch}
+                className="zp-sp-muted-row"
+                style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={{ fontWeight: 620 }}>{label}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {isMismatch ? (
+                      <button
+                        type="button"
+                        className="zp-link-btn accent"
+                        onClick={() => void openChannelBrowserTab("https://x.com/home")}
+                      >
+                        {t("sp.switchInX")}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="zp-link-btn"
+                      onClick={() =>
+                        void requestChannelHostPermissions([ch]).then((granted) => {
+                          if (!granted) return;
+                          return sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then(
+                            () => void refresh(),
+                          );
+                        })
+                      }
+                    >
+                      {t("sp.retry")}
+                    </button>
+                    <button
+                      type="button"
+                      className="zp-link-btn"
+                      onClick={() =>
+                        void sendExtensionRequest({ type: "SKIP_CHANNEL", channel: ch }).then(
+                          () => void refresh(),
+                        )
+                      }
+                    >
+                      {t("sp.skipChannel")}
+                    </button>
+                  </div>
+                </div>
+                {st?.state === "stopped" && st.detail ? (
+                  <div style={{ fontSize: 12, color: "var(--zp-ink-3)", lineHeight: 1.4 }}>{st.detail}</div>
+                ) : null}
               </div>
             );
           })}

@@ -405,6 +405,25 @@ export default defineBackground(() => {
     }
   });
 
+  const WATCHED_AUTH_COOKIES = new Set([
+    "auth_token",
+    "twid",
+    "substack.sid",
+    "li_at",
+    "sid",
+    "sessionid",
+    "reddit_session",
+  ]);
+  let cookieDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  chrome.cookies?.onChanged?.addListener((changeInfo) => {
+    if (!WATCHED_AUTH_COOKIES.has(changeInfo.cookie.name)) return;
+    if (cookieDebounceTimer) clearTimeout(cookieDebounceTimer);
+    cookieDebounceTimer = setTimeout(() => {
+      cookieDebounceTimer = null;
+      chrome.runtime.sendMessage({ type: "CHANNEL_SESSIONS_CHANGED" }).catch(() => {});
+    }, 450);
+  });
+
   async function handleRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
     switch (req.type) {
       case "PING":
@@ -426,6 +445,8 @@ export default defineBackground(() => {
       }
       case "RETRY_CHANNEL":
         return { ok: true, run: await runner.retryChannel(req.channel) };
+      case "SKIP_CHANNEL":
+        return { ok: true, run: await runner.skipChannel(req.channel) };
       case "FOCUS_CHANNEL_TAB":
         await runner.focusChannelTab(req.channel);
         return { ok: true, run: runner.getState() };
@@ -434,6 +455,10 @@ export default defineBackground(() => {
           ok: true,
           run: await runner.confirmChannelPublished(req.channel, req.publishedUrl),
         };
+      case "OPEN_CHANNEL_URL": {
+        const created = await chrome.tabs.create({ url: req.url, active: true });
+        return { ok: true, openedTabId: created.id ?? -1 };
+      }
       case "GET_DELIVERY_STATE":
         return { ok: true, run: runner.getState() };
       case "OPEN_STUDIO": {

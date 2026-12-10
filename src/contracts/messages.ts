@@ -49,8 +49,10 @@ export type ExtensionRequest =
   | { readonly type: "PROBE_SESSIONS"; readonly channels: readonly ChannelId[] }
   | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
   | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId }
+  | { readonly type: "SKIP_CHANNEL"; readonly channel: ChannelId }
   | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
   | { readonly type: "CONFIRM_CHANNEL_PUBLISHED"; readonly channel: ChannelId; readonly publishedUrl?: string }
+  | { readonly type: "OPEN_CHANNEL_URL"; readonly url: string }
   | { readonly type: "GET_DELIVERY_STATE" }
   | {
       readonly type: "OPEN_STUDIO";

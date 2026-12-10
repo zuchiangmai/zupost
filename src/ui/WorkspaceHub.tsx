@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 import type {
+  ChannelId,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
@@ -7,13 +8,19 @@ import type {
   CityMaterialItem,
   CityPostedNote,
 } from "../contracts/composer.ts";
+import type { ChannelSessionInfo } from "../contracts/messages.ts";
+import {
+  type EntityChannelPreset,
+  summarizeEntityChannels,
+} from "../core/channel-settings.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
 import { AssetGrid } from "./AssetGrid.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
+import { ChannelsSettingsView, familyMiniGlyph } from "./ChannelsSettingsView.tsx";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip, PublishedDetailModal } from "./PublishedDetailModal.tsx";
 
-export type HubTab = "drafts" | "published" | "assets";
+export type HubTab = "drafts" | "published" | "assets" | "channels";
 
 export interface LocalDraftListItem {
   readonly id: string;
@@ -58,6 +65,12 @@ export interface WorkspaceHubProps {
   readonly onClearPick: () => void;
   readonly onWriteWithPicked: () => void;
   readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
+  readonly channelPreset: EntityChannelPreset;
+  readonly mergedExpectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+  readonly sessions: Readonly<Record<ChannelId, ChannelSessionInfo>>;
+  readonly onUpdateChannelPreset: (next: EntityChannelPreset) => void;
+  readonly onRefreshSessions: () => void;
+  readonly onOpenExternalUrl: (url: string) => void;
 }
 
 function formatDate(ts: number): string {
@@ -102,6 +115,12 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     onClearPick,
     onWriteWithPicked,
     onQuickConvertToArticle,
+    channelPreset,
+    mergedExpectedHandles,
+    sessions,
+    onUpdateChannelPreset,
+    onRefreshSessions,
+    onOpenExternalUrl,
   } = props;
 
   const [query, setQuery] = useState("");
@@ -148,6 +167,18 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   const activeEntity = entities.find((e) => e.id === activeEntityId);
   const displayName = activeEntity?.name ?? session.activeEntityName;
   const initials = displayName.slice(0, 2).toUpperCase() || "ZC";
+  const channelSummaries = useMemo(
+    () => summarizeEntityChannels(channelPreset, mergedExpectedHandles, sessions),
+    [channelPreset, mergedExpectedHandles, sessions],
+  );
+  const enabledChannelSummaries = useMemo(
+    () => channelSummaries.filter((c) => c.enabled),
+    [channelSummaries],
+  );
+  const readyChannelCount = useMemo(
+    () => enabledChannelSummaries.filter((c) => c.status === "ready").length,
+    [enabledChannelSummaries],
+  );
 
   return (
     <div className="zp-hub">
@@ -214,9 +245,41 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
             <span>{t("hub.navAssets")}</span>
             <span className="zp-nav-count">{materials.length}</span>
           </button>
+
+          <div className="zp-nav-label">{t("hub.settingsGroup")}</div>
+          <button
+            type="button"
+            className={`zp-nav-item ${activeTab === "channels" ? "on" : ""}`}
+            onClick={() => onChangeTab("channels")}
+          >
+            <span>{t("hub.navChannels")}</span>
+            <span className="zp-nav-count">
+              {t("hub.channelsReadyCount", {
+                ready: readyChannelCount,
+                total: enabledChannelSummaries.length,
+              })}
+            </span>
+          </button>
         </div>
 
         <div className="zp-rail-foot">
+          <div className="zp-rail-channels-box">
+            <div className="zp-rail-channels-head">{t("hub.railChannelsLabel")}</div>
+            <div className="zp-rail-dots">
+              {enabledChannelSummaries.map((item) => (
+                <button
+                  key={item.family.id}
+                  type="button"
+                  className="zp-rail-dot-pill"
+                  aria-label={`${item.family.name}: ${item.status}`}
+                  onClick={() => onChangeTab("channels")}
+                >
+                  <span>{familyMiniGlyph(item.family.id)}</span>
+                  <span className={`zp-rail-status-dot ${item.status}`} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          </div>
           {!cityConnected ? (
             <button type="button" className="zp-ghost on" style={{ width: "100%" }} onClick={onConnectCity}>
               {t("city.connect")}
@@ -412,7 +475,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                 })
             )}
           </div>
-        ) : (
+        ) : activeTab === "assets" ? (
           <div className="zp-hub-inner wide">
             <div className="zp-hub-head">
               <div>
@@ -504,6 +567,21 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
               </>
             )}
           </div>
+        ) : (
+          <ChannelsSettingsView
+            locale={locale}
+            entities={entities}
+            activeEntityId={activeEntityId}
+            activeEntityName={displayName}
+            preset={channelPreset}
+            mergedExpectedHandles={mergedExpectedHandles}
+            sessions={sessions}
+            t={t}
+            onSelectEntity={onSelectEntity}
+            onUpdatePreset={onUpdateChannelPreset}
+            onRefreshSessions={onRefreshSessions}
+            onOpenExternalUrl={onOpenExternalUrl}
+          />
         )}
       </main>
 

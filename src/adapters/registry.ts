@@ -1,4 +1,4 @@
-import type { ChannelId, ComposerAdapter, ComposerContext } from "../contracts/composer.ts";
+import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import {
@@ -20,11 +20,25 @@ import {
   type VideoInjectPayload,
 } from "./overseas-injectors.ts";
 
+export class AdapterStopError extends Error {
+  readonly code: ChannelStopCode;
+  readonly activeHandle?: string;
+
+  constructor(message: string, code: ChannelStopCode = "dom-changed", activeHandle?: string) {
+    super(message);
+    this.name = "AdapterStopError";
+    this.code = code;
+    if (activeHandle) {
+      this.activeHandle = activeHandle;
+    }
+  }
+}
+
 async function execMainWorld<TArg>(
   tabId: number,
   func: (arg: TArg) => Promise<InjectResult>,
   arg: TArg,
-): Promise<{ readonly draftUrl: string }> {
+): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: "MAIN",
@@ -33,9 +47,16 @@ async function execMainWorld<TArg>(
   });
   const first = results[0]?.result;
   if (!first || !first.ok) {
-    throw new Error(first?.detail || "Couldn’t fill draft on target page.");
+    throw new AdapterStopError(
+      first?.detail || "Couldn’t fill draft on target page.",
+      first?.code ?? "dom-changed",
+      first?.activeHandle,
+    );
   }
-  return { draftUrl: first.draftUrl };
+  return {
+    draftUrl: first.draftUrl,
+    ...(first.activeHandle ? { activeHandle: first.activeHandle } : {}),
+  };
 }
 
 async function prepareArticleInjectPayload(
@@ -65,11 +86,16 @@ async function prepareArticleInjectPayload(
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
+  const expectedHandle =
+    ctx.job.expectedHandles?.[channel] ??
+    (channel === "x-article" ? ctx.job.expectedHandles?.x : undefined);
   return {
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,
     plainText: delivery.plainText,
+    ...(expectedHandle ? { expectedHandle } : {}),
+    ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
     ...(cover ? { cover } : {}),
     reverseFigures,
   };
@@ -87,6 +113,10 @@ async function prepareThreadInjectPayload(
     ...(adapter.maxSegmentChars !== undefined ? { maxSegmentChars: adapter.maxSegmentChars } : {}),
     ...(adapter.maxMediaPerSegment !== undefined ? { maxMediaPerSegment: adapter.maxMediaPerSegment } : {}),
   });
+
+  const expectedHandle =
+    ctx.job.expectedHandles?.[channel] ??
+    (channel === "x-long" ? ctx.job.expectedHandles?.x : undefined);
 
   if (delivery.kind === "carousel") {
     const total = delivery.slides.length + (delivery.deckPdf ? 1 : 0);
@@ -107,6 +137,7 @@ async function prepareThreadInjectPayload(
       ...(delivery.title ? { title: delivery.title } : {}),
       segments: [{ text: delivery.caption, files }],
       tags: delivery.tags,
+      ...(expectedHandle ? { expectedHandle } : {}),
       ...(deckPdf ? { deckPdf } : {}),
       ...(delivery.destinationSubtarget ? { destinationSubtarget: delivery.destinationSubtarget } : {}),
     };
@@ -129,6 +160,7 @@ async function prepareThreadInjectPayload(
       ...(delivery.title ? { title: delivery.title } : {}),
       segments,
       tags: delivery.tags,
+      ...(expectedHandle ? { expectedHandle } : {}),
       ...(delivery.destinationSubtarget ? { destinationSubtarget: delivery.destinationSubtarget } : {}),
     };
   }
@@ -150,7 +182,9 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
       return execMainWorld(ctx.tabId, injectXArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
-      return /^https:\/\/(?:x|twitter)\.com\/[^/]+\/status\/\d+/.test(url) ? url : undefined;
+      return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)
+        ? url
+        : undefined;
     },
   },
   {
@@ -218,7 +252,9 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
       return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
     },
     matchPublishedUrl(url) {
-      return /^https:\/\/(?:x|twitter)\.com\/[^/]+\/status\/\d+/.test(url) ? url : undefined;
+      return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)
+        ? url
+        : undefined;
     },
   },
   {
@@ -236,7 +272,9 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
       return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
     },
     matchPublishedUrl(url) {
-      return /^https:\/\/(?:x|twitter)\.com\/[^/]+\/status\/\d+/.test(url) ? url : undefined;
+      return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)
+        ? url
+        : undefined;
     },
   },
   {

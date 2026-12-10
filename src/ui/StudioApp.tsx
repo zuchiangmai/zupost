@@ -19,6 +19,16 @@ import type {
   ShortSegment,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
+import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
+import {
+  type AllEntityChannelPresets,
+  applyPresetToChannelOverrides,
+  type EntityChannelPreset,
+  loadAllEntityChannelPresets,
+  mergeEntityExpectedHandles,
+  resolveEntityChannelPreset,
+  saveAllEntityChannelPresets,
+} from "../core/channel-settings.ts";
 import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
@@ -44,6 +54,7 @@ import {
   fetchCityThumbnail,
   fetchDeliveryState,
   localMediaCacheUrl,
+  openChannelBrowserTab,
   openCityLoginTab,
   probeChannelSessions,
   readLocalMediaObjectUrl,
@@ -52,6 +63,7 @@ import {
   sendExtensionRequest,
   startDeliveryJob,
   storeLocalMediaBytes,
+  subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
   subscribeStudioHandoffUpdates,
 } from "../core/pol-bridge.ts";
@@ -159,6 +171,7 @@ export function StudioApp(): ReactNode {
     return "hub";
   });
   const [hubTab, setHubTab] = useState<HubTab>(() => {
+    if (initialTabQuery === "channels") return "channels";
     if (initialTabQuery === "assets" || initialEventQuery || initialCatQuery || initialOpenId) return "assets";
     if (initialTabQuery === "published") return "published";
     return "drafts";
@@ -213,6 +226,9 @@ export function StudioApp(): ReactNode {
   const [attachedMedia, setAttachedMedia] = useState<AttachedMediaItem[]>([]);
   const [videoMedia, setVideoMedia] = useState<AttachedMediaItem | null>(null);
 
+  const [entityPresets, setEntityPresets] = useState<AllEntityChannelPresets>(() =>
+    loadAllEntityChannelPresets(),
+  );
   const [selectedFamilies, setSelectedFamilies] = useState<string[]>(["substack", "x", "linkedin"]);
   const [familyFormats, setFamilyFormats] = useState<Record<string, ChannelId>>({
     substack: "substack",
@@ -221,6 +237,7 @@ export function StudioApp(): ReactNode {
     bsky: "bsky",
     instagram: "instagram",
     reddit: "reddit",
+    medium: "medium",
   });
   const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
@@ -417,6 +434,9 @@ export function StudioApp(): ReactNode {
         }
       });
     });
+    const unsubSessions = subscribeChannelSessionChanges(() => {
+      void refreshSessions();
+    });
     const timer = window.setInterval(() => {
       void fetchDeliveryState().then((run) => {
         if (run) setActiveRun(run);
@@ -425,6 +445,7 @@ export function StudioApp(): ReactNode {
     return () => {
       unsubCity();
       unsubHandoff();
+      unsubSessions();
       window.clearInterval(timer);
     };
   }, [applyCityBundle, refreshSessions]);
@@ -473,7 +494,42 @@ export function StudioApp(): ReactNode {
     [activeEntityId, entities],
   );
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
-  const activeExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
+  const rawExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
+  const activeChannelPreset = useMemo(
+    () => resolveEntityChannelPreset(entityPresets, activeEntityId, rawExpectedHandles),
+    [activeEntityId, entityPresets, rawExpectedHandles],
+  );
+  const activeExpectedHandles = useMemo(
+    () => mergeEntityExpectedHandles(rawExpectedHandles, activeChannelPreset),
+    [activeChannelPreset, rawExpectedHandles],
+  );
+
+  const handleUpdateChannelPreset = useCallback(
+    (nextPreset: EntityChannelPreset): void => {
+      setEntityPresets((prev) => {
+        const next: AllEntityChannelPresets = {
+          ...prev,
+          [activeEntityId]: nextPreset,
+        };
+        saveAllEntityChannelPresets(next);
+        return next;
+      });
+      setFamilyFormats((prev) => ({ ...prev, ...nextPreset.defaultFormats }));
+      setSelectedFamilies((prev) => {
+        const valid = prev.filter((id) => nextPreset.enabledFamilies.includes(id));
+        return valid.length > 0 ? valid : [...nextPreset.enabledFamilies.slice(0, 3)];
+      });
+    },
+    [activeEntityId],
+  );
+
+  useEffect(() => {
+    setFamilyFormats((prev) => ({ ...prev, ...activeChannelPreset.defaultFormats }));
+    setSelectedFamilies((prev) => {
+      const valid = prev.filter((id) => activeChannelPreset.enabledFamilies.includes(id));
+      return valid.length > 0 ? valid : [...activeChannelPreset.enabledFamilies.slice(0, 3)];
+    });
+  }, [activeEntityId]);
 
   const venuePairs = useMemo(() => groupVenueDraftPairs(cityDrafts), [cityDrafts]);
 
@@ -854,7 +910,11 @@ export function StudioApp(): ReactNode {
       const target = materials.find((m) => m.id === initialConvertId || m.ref === initialConvertId);
       if (target) {
         deepLinkOpenedRef.current = true;
-        void handleConvertToArticle(target);
+        void handleConvertToArticle(target).then(() => {
+          if (initialQuery.get("screen") === "distribute") {
+            setScreen("distribute");
+          }
+        });
         return;
       }
     }
@@ -1035,12 +1095,14 @@ export function StudioApp(): ReactNode {
       };
     }
     const allAssets = attachedMedia.map((m) => m.asset);
-    const inlineAssets =
-      coverMedia && allAssets.length > 1 && allAssets[0]?.cid === coverMedia.asset.cid
-        ? allAssets.slice(1)
-        : allAssets;
-    const { cleanHtml: fallbackHtml, blockCount } = manuscriptToCleanHtml(plainText, title);
-    const maxBlock = Math.max(0, blockCount - 1);
+    const { cleanHtml: fallbackHtml } = manuscriptToCleanHtml(plainText, title);
+    const extracted = extractInlineFiguresFromHtml({
+      rawHtml: bodyHtml,
+      fallbackHtml,
+      attachedMedia: allAssets,
+      ...(coverMedia ? { coverAsset: coverMedia.asset } : {}),
+      cityHost: citySession.cityHost,
+    });
     const builtSegments: readonly ShortSegment[] = (composerFormat === "carousel" ? [plainText || title] : shortSegments)
       .map((txt, idx) => ({
         text: txt.trim() || (idx === 0 ? title : ""),
@@ -1056,16 +1118,10 @@ export function StudioApp(): ReactNode {
       title: title || t("studio.untitled"),
       ...(lead ? { lead } : {}),
       ...(coverMedia ? { cover: coverMedia.asset } : {}),
-      cleanHtml: bodyHtml || fallbackHtml,
+      cleanHtml: extracted.cleanHtml || fallbackHtml,
       plainText,
       links: [],
-      figures: inlineAssets.map((asset, index) => ({
-        blockIndex:
-          maxBlock === 0
-            ? index + 1
-            : Math.min(maxBlock, Math.max(0, Math.floor(((index + 1) * blockCount) / (inlineAssets.length + 1)))),
-        asset,
-      })),
+      figures: extracted.figures,
       ...(activeDeckSections.length > 0 ? { deckSections: activeDeckSections } : {}),
       ...(nonEmptySegments.some((s) => s.text.length > 0) ? { shortSegments: nonEmptySegments } : {}),
     };
@@ -1085,6 +1141,7 @@ export function StudioApp(): ReactNode {
     activeDeckSections,
     attachedMedia,
     bodyHtml,
+    citySession.cityHost,
     composerFormat,
     coverMedia,
     lead,
@@ -1107,9 +1164,10 @@ export function StudioApp(): ReactNode {
       }
       void refreshSessions();
       const canonical = channels.includes("substack") ? "substack" : undefined;
+      const withPresets = applyPresetToChannelOverrides(channels, activeChannelPreset, overrides);
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       for (const ch of channels) {
-        const base = overrides[ch];
+        const base = withPresets[ch];
         const shouldRelay = Boolean(canonical && ch !== canonical);
         if (base || shouldRelay) {
           mergedOverrides[ch] = {
@@ -1145,6 +1203,7 @@ export function StudioApp(): ReactNode {
       }
     },
     [
+      activeChannelPreset,
       activeCityDraftId,
       activeDraftId,
       activeEntityId,
@@ -1321,6 +1380,14 @@ export function StudioApp(): ReactNode {
           onQuickConvertToArticle={(item) => {
             void handleConvertToArticle(item);
           }}
+          channelPreset={activeChannelPreset}
+          mergedExpectedHandles={activeExpectedHandles}
+          sessions={sessions}
+          onUpdateChannelPreset={handleUpdateChannelPreset}
+          onRefreshSessions={() => {
+            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
+          }}
+          onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : screen === "distribute" ? (
         <DistributeStudio
@@ -1335,6 +1402,8 @@ export function StudioApp(): ReactNode {
           expectedHandles={activeExpectedHandles}
           sessions={sessions}
           selectedFamilies={selectedFamilies}
+          enabledFamilies={activeChannelPreset.enabledFamilies}
+          presetSubtargets={activeChannelPreset.subtargets}
           familyFormats={familyFormats}
           overrides={overrides}
           activeRun={activeRun}
@@ -1386,6 +1455,12 @@ export function StudioApp(): ReactNode {
               });
             })
           }
+          onSkipChannel={(ch) =>
+            void sendExtensionRequest({ type: "SKIP_CHANNEL", channel: ch }).then((res) => {
+              if (res.ok && "run" in res) setActiveRun(res.run);
+            })
+          }
+          onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
           onResetRunView={() => setActiveRun(null)}
           onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
           onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}

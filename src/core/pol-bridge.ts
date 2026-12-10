@@ -500,6 +500,28 @@ export function subscribeStudioHandoffUpdates(onHandoff: (handoff: StudioHandoff
   return () => chrome.runtime.onMessage.removeListener(listener);
 }
 
+export function subscribeChannelSessionChanges(onChange: () => void): () => void {
+  if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) {
+    return () => {};
+  }
+  const listener = (raw: unknown): void => {
+    if (!isRecord(raw) || raw.type !== "CHANNEL_SESSIONS_CHANGED") return;
+    onChange();
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => chrome.runtime.onMessage.removeListener(listener);
+}
+
+export async function openChannelBrowserTab(url: string): Promise<void> {
+  if (!hasChromeRuntime()) {
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+    return;
+  }
+  await sendExtensionRequest({ type: "OPEN_CHANNEL_URL", url });
+}
+
 export async function probeChannelSessions(channels: readonly string[]): Promise<readonly ChannelSessionInfo[]> {
   const res = await sendExtensionRequest({ type: "PROBE_SESSIONS", channels });
   if (res.ok && "sessions" in res) return res.sessions;

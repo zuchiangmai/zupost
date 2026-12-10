@@ -5,6 +5,8 @@ export interface ArticleInjectPayload {
   readonly lead?: string;
   readonly htmlContent: string;
   readonly plainText: string;
+  readonly expectedHandle?: string;
+  readonly destinationSubtarget?: string;
   readonly cover?: SerializedFileTransfer;
   readonly reverseFigures: ReadonlyArray<{
     readonly blockIndex: number;
@@ -19,6 +21,7 @@ export interface ThreadInjectPayload {
     readonly files: readonly SerializedFileTransfer[];
   }>;
   readonly tags: readonly string[];
+  readonly expectedHandle?: string;
   readonly deckPdf?: SerializedFileTransfer;
   readonly destinationSubtarget?: string;
 }
@@ -35,6 +38,75 @@ export interface InjectResult {
   readonly ok: boolean;
   readonly draftUrl: string;
   readonly detail?: string;
+  readonly code?: "not-signed-in" | "account-mismatch" | "dom-changed";
+  readonly activeHandle?: string;
+}
+
+export function probePageActiveHandleMainWorld(): string {
+  const host = location.hostname.toLowerCase();
+  if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com") {
+    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (switcher) {
+      const m = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      if (m?.[1]) return m[1];
+    }
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    if (profileLink instanceof HTMLAnchorElement) {
+      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    }
+    return "";
+  }
+  if (host.endsWith("substack.com")) {
+    if (host !== "substack.com" && host !== "www.substack.com") {
+      const sub = host.replace(/\.substack\.com$/, "");
+      if (sub) return sub;
+    }
+    const dash = document.querySelector('a[href*=".substack.com/publish"]');
+    if (dash instanceof HTMLAnchorElement) {
+      const subMatch = /^([a-z0-9-]+)\.substack\.com$/i.exec(dash.hostname);
+      if (subMatch?.[1]) return subMatch[1];
+    }
+    const prof = document.querySelector('a[href^="https://substack.com/@"], a[href^="/@"]');
+    if (prof instanceof HTMLAnchorElement) {
+      const hm = /\/@([A-Za-z0-9_-]+)/.exec(prof.href);
+      if (hm?.[1]) return hm[1];
+    }
+    return "";
+  }
+  if (host.endsWith("bsky.app")) {
+    const prof = document.querySelector('a[aria-label="Profile"][href^="/profile/"], a[href^="/profile/"]');
+    if (prof instanceof HTMLAnchorElement) {
+      const m = /^\/profile\/([^\/?#]+)/.exec(prof.pathname);
+      if (m?.[1] && !m[1].startsWith("did:")) return m[1];
+    }
+    return "";
+  }
+  if (host.endsWith("linkedin.com")) {
+    const meLink = document.querySelector('a[href*="/in/"]');
+    if (meLink instanceof HTMLAnchorElement) {
+      const m = /\/in\/([^\/?#]+)/.exec(meLink.pathname);
+      if (m?.[1]) return m[1];
+    }
+    return "";
+  }
+  if (host.endsWith("reddit.com")) {
+    const uLink = document.querySelector('a[href^="/user/"]');
+    if (uLink instanceof HTMLAnchorElement) {
+      const m = /^\/user\/([^\/?#]+)/.exec(uLink.pathname);
+      if (m?.[1] && m[1] !== "me") return m[1];
+    }
+    return "";
+  }
+  if (host.endsWith("medium.com")) {
+    const mLink = document.querySelector('a[href^="https://medium.com/@"], a[href^="/@"]');
+    if (mLink instanceof HTMLAnchorElement) {
+      const m = /\/@([A-Za-z0-9_.-]+)/.exec(mLink.href);
+      if (m?.[1]) return m[1];
+    }
+    return "";
+  }
+  return "";
 }
 
 export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
@@ -73,6 +145,20 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     });
   }
 
+  function detectActiveXHandle(): string {
+    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (switcher) {
+      const m = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      if (m?.[1]) return m[1];
+    }
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    if (profileLink instanceof HTMLAnchorElement) {
+      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    }
+    return "";
+  }
+
   function setControlValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
@@ -85,23 +171,132 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  try {
-    const titleSelector = [
-      'textarea[placeholder="Add a title"]',
-      'textarea[placeholder="添加标题"]',
-      'textarea[placeholder="タイトルを追加"]',
-      'textarea[placeholder="제목 추가"]',
-      'textarea[name="Article Title"]',
-      'input[placeholder*="Title"]',
-      'textarea[placeholder*="Title"]',
-      '[contenteditable="true"][aria-label*="Title"]',
-    ].join(", ");
+  const titleSelector = [
+    '[data-testid="articleTitleInput"]',
+    'textarea[placeholder="Add a title"]',
+    'textarea[placeholder="添加标题"]',
+    'textarea[placeholder="タイトルを追加"]',
+    'textarea[placeholder="제목 추가"]',
+    'textarea[name="Article Title"]',
+    'input[placeholder*="Title"]',
+    'textarea[placeholder*="Title"]',
+    'textarea[placeholder*="标题"]',
+    '[contenteditable="true"][aria-label*="Title"]',
+    '[contenteditable="true"][aria-label*="标题"]',
+  ].join(", ");
 
-    await waitForSelector(`${titleSelector}, div[data-contents="true"], [contenteditable="true"]`);
+  const bodySelector = [
+    '[data-testid="articleBodyEditor"] [contenteditable="true"]',
+    '[data-lexical-editor="true"][contenteditable="true"]',
+    'div[data-contents="true"]',
+    '[contenteditable="true"][aria-label*="Body"]',
+    '[contenteditable="true"][aria-label*="article"]',
+    '[contenteditable="true"][aria-label*="正文"]',
+  ].join(", ");
+
+  function findBodyEditor(excludeEl: Element | null): HTMLElement | null {
+    const candidates = Array.from(document.querySelectorAll(bodySelector));
+    for (const c of candidates) {
+      if (c instanceof HTMLElement && c !== excludeEl) {
+        return c;
+      }
+    }
+    const editables = Array.from(document.querySelectorAll('main [contenteditable="true"], [role="main"] [contenteditable="true"]'));
+    for (const c of editables) {
+      if (c instanceof HTMLElement && c !== excludeEl) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function findCreateArticleTrigger(): HTMLElement | null {
+    const direct = document.querySelector(
+      [
+        '[data-testid="articleCreateButton"]',
+        '[data-testid="createArticleButton"]',
+        '[data-testid="NewArticleButton"]',
+        '[data-testid="empty_state_button_text"]',
+        'a[href*="/compose/articles/edit"]',
+        'a[href*="/compose/articles/new"]',
+      ].join(", "),
+    );
+    if (direct instanceof HTMLElement) return direct;
+
+    const createPattern = /^(?:create|write|write an article|new article|撰写|写文章|新建|创建|创建文章|作成)$/i;
+    const forbiddenPattern = /(?:publish|post|delete|发布|删除|公開)/i;
+    const buttons = Array.from(
+      document.querySelectorAll('main button, main a[role="link"], [role="main"] button, [role="main"] a'),
+    );
+    for (const btn of buttons) {
+      if (!(btn instanceof HTMLElement)) continue;
+      const label = (btn.getAttribute("aria-label") ?? "").trim();
+      const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (forbiddenPattern.test(label) || forbiddenPattern.test(text)) continue;
+      if (createPattern.test(label) || createPattern.test(text)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  try {
+    if (location.pathname.startsWith("/i/flow/login") || location.pathname === "/login") {
+      return {
+        ok: false,
+        code: "not-signed-in",
+        draftUrl: location.href,
+        detail: "Sign in to X first, then retry.",
+      };
+    }
+
+    await waitForSelector(
+      `${titleSelector}, ${bodySelector}, [data-testid="SideNav_AccountSwitcher_Button"], main button, [role="main"] button`,
+      15000,
+    );
     await sleep(900);
 
+    const activeHandle = detectActiveXHandle();
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
+    if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+      return {
+        ok: false,
+        code: "account-mismatch",
+        activeHandle,
+        draftUrl: location.href,
+        detail: `Active X session is @${activeHandle}, expected @${expected}. Switch to @${expected} in X’s bottom-left account switcher (Delegate) and retry.`,
+      };
+    }
+
+    let titleEl = document.querySelector(titleSelector);
+    let bodyEl = findBodyEditor(titleEl);
+
+    if (!titleEl && !bodyEl) {
+      const createBtn = findCreateArticleTrigger();
+      if (createBtn) {
+        createBtn.click();
+        await waitForSelector(`${titleSelector}, ${bodySelector}`, 12000);
+        await sleep(900);
+        titleEl = document.querySelector(titleSelector);
+        bodyEl = findBodyEditor(titleEl);
+      }
+    }
+
+    if (!titleEl && !bodyEl) {
+      return {
+        ok: false,
+        code: "dom-changed",
+        ...(activeHandle ? { activeHandle } : {}),
+        draftUrl: location.href,
+        detail:
+          "X Articles editor isn’t available on this session. Ensure this X account (or delegated city account) has X Articles access and retry.",
+      };
+    }
+
     if (payload.cover) {
-      const coverInput = document.querySelector('input[type="file"][accept*="image"]');
+      const coverInput =
+        document.querySelector('[data-testid*="cover" i] input[type="file"], input[type="file"][accept*="image"]') ??
+        document.querySelector('input[type="file"]');
       if (coverInput instanceof HTMLInputElement) {
         const dt = new DataTransfer();
         dt.items.add(decodeFile(payload.cover));
@@ -112,7 +307,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       }
     }
 
-    const titleEl = document.querySelector(titleSelector);
+    titleEl = document.querySelector(titleSelector);
     if (titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement) {
       setControlValue(titleEl, payload.title);
     } else if (titleEl instanceof HTMLElement) {
@@ -121,12 +316,15 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       titleEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: payload.title }));
     }
 
-    const bodyCandidate = document.querySelector(
-      'div[data-contents="true"], [contenteditable="true"][aria-label*="Body"], [contenteditable="true"][aria-label*="article"]',
-    );
-    const bodyEl = bodyCandidate instanceof HTMLElement && bodyCandidate !== titleEl ? bodyCandidate : null;
+    bodyEl = findBodyEditor(titleEl);
     if (!bodyEl) {
-      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the X Articles editor." };
+      return {
+        ok: false,
+        code: "dom-changed",
+        ...(activeHandle ? { activeHandle } : {}),
+        draftUrl: location.href,
+        detail: "Couldn’t find the X Articles body editor.",
+      };
     }
 
     bodyEl.focus();
@@ -139,11 +337,25 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     pasteHtml.clipboardData?.setData("text/plain", payload.plainText);
     bodyEl.dispatchEvent(pasteHtml);
     bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
-    await sleep(800);
+    await sleep(750);
 
-    for (const fig of payload.reverseFigures) {
-      const blocks = bodyEl.querySelectorAll('div[data-block="true"]');
-      const targetBlock = blocks[Math.min(fig.blockIndex, Math.max(0, blocks.length - 1))];
+    if ((bodyEl.textContent ?? "").trim().length === 0 && payload.htmlContent.trim().length > 0) {
+      bodyEl.focus();
+      document.execCommand("insertHTML", false, payload.htmlContent);
+      bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(500);
+    }
+
+    const cappedFigures = payload.reverseFigures.slice(0, 25);
+    for (const fig of cappedFigures) {
+      const draftBlocks = bodyEl.querySelectorAll('div[data-block="true"]');
+      const lexicalBlocks =
+        draftBlocks.length > 0
+          ? draftBlocks
+          : bodyEl.querySelectorAll(
+              ':scope > h1, :scope > h2, :scope > h3, :scope > p, :scope > blockquote, :scope > ul, :scope > ol, :scope > div:not([data-contents="true"])',
+            );
+      const targetBlock = lexicalBlocks[Math.min(fig.blockIndex, Math.max(0, lexicalBlocks.length - 1))];
       if (targetBlock) {
         const selection = window.getSelection();
         if (selection) {
@@ -154,21 +366,28 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
           selection.addRange(range);
         }
       }
+      bodyEl.focus();
+      const decoded = decodeFile(fig.file);
       const imgDt = new DataTransfer();
-      imgDt.items.add(decodeFile(fig.file));
+      imgDt.items.add(decoded);
       const imgPaste = new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
         clipboardData: imgDt,
       });
       bodyEl.dispatchEvent(imgPaste);
-      await sleep(700);
+      await sleep(750);
     }
 
-    return { ok: true, draftUrl: location.href };
+    return {
+      ok: true,
+      draftUrl: location.href,
+      ...(activeHandle ? { activeHandle } : {}),
+    };
   } catch (err) {
     return {
       ok: false,
+      code: "dom-changed",
       draftUrl: location.href,
       detail: err instanceof Error ? err.message : "Couldn’t fill X Articles.",
     };
@@ -187,6 +406,20 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       bytes[i] = bin.charCodeAt(i);
     }
     return new File([bytes], entry.name, { type: entry.mime });
+  }
+
+  function detectActiveXHandle(): string {
+    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (switcher) {
+      const m = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      if (m?.[1]) return m[1];
+    }
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    if (profileLink instanceof HTMLAnchorElement) {
+      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    }
+    return "";
   }
 
   function waitForSelector(selector: string, timeoutMs = 12000): Promise<Element> {
@@ -214,6 +447,18 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
   try {
     await waitForSelector('div[data-contents="true"]');
     await sleep(800);
+
+    const activeHandle = detectActiveXHandle();
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
+    if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+      return {
+        ok: false,
+        code: "account-mismatch",
+        activeHandle,
+        draftUrl: location.href,
+        detail: `Active X session is @${activeHandle}, expected @${expected}. Switch to @${expected} in X’s bottom-left account switcher and retry.`,
+      };
+    }
 
     for (let idx = 0; idx < payload.segments.length; idx += 1) {
       const seg = payload.segments[idx];
@@ -262,10 +507,15 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       }
     }
 
-    return { ok: true, draftUrl: location.href };
+    return {
+      ok: true,
+      draftUrl: location.href,
+      ...(activeHandle ? { activeHandle } : {}),
+    };
   } catch (err) {
     return {
       ok: false,
+      code: "dom-changed",
       draftUrl: location.href,
       detail: err instanceof Error ? err.message : "Couldn’t fill X post.",
     };

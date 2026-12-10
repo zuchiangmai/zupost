@@ -304,13 +304,16 @@ export interface PreflightHook {
   inspect(job: PublishJob, channel: ChannelId): readonly PreflightIssue[];
 }
 
+export type ChannelStopCode = "not-signed-in" | "account-mismatch" | "rate-limited" | "dom-changed";
+
 export type ChannelRunState =
   | { readonly state: "idle"; readonly signedIn: boolean; readonly activeHandle?: string; readonly handleMismatch?: boolean }
   | { readonly state: "awaiting-canonical"; readonly waitingOn: ChannelId }
   | { readonly state: "running"; readonly uploaded: number; readonly total: number }
-  | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number }
-  | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string }
-  | { readonly state: "stopped"; readonly code: "not-signed-in" | "rate-limited" | "dom-changed"; readonly detail: string };
+  | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number; readonly activeHandle?: string }
+  | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string; readonly activeHandle?: string }
+  | { readonly state: "skipped" }
+  | { readonly state: "stopped"; readonly code: ChannelStopCode; readonly detail: string; readonly activeHandle?: string };
 
 export interface UpsertReceiptRequest {
   readonly cityHost: string;
@@ -366,7 +369,7 @@ export interface ComposerAdapter {
   readonly maxSegmentChars?: number;
   readonly maxMediaPerSegment?: number;
   readonly preferredAspect?: AspectSlot;
-  fillDraft(ctx: ComposerContext): Promise<{ readonly draftUrl: string }>;
+  fillDraft(ctx: ComposerContext): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }>;
   matchPublishedUrl?(url: string): string | undefined;
 }
 

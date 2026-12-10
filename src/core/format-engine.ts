@@ -16,6 +16,7 @@ import type {
   ShortSegment,
   VideoWork,
 } from "../contracts/composer.ts";
+import { stripExtensionLocalImagesFromHtml } from "./article-figures.ts";
 
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
 
@@ -450,12 +451,17 @@ export function buildArticlePayload(
   }
   const cover = work.cover && !excluded.has(work.cover.cid) ? work.cover : undefined;
   const lead = override?.lead ?? work.lead;
+  const rawCleanHtml = override?.bodyHtml ?? work.cleanHtml;
+  const sanitizedHtml =
+    /<figure\b|<img\b[^>]*\bsrc\s*=\s*["'](?:blob:|https:\/\/zupost\.local\/)/i.test(rawCleanHtml)
+      ? stripExtensionLocalImagesFromHtml(rawCleanHtml)
+      : rawCleanHtml;
   return {
     kind: "article",
     title: override?.title ?? work.title,
     ...(lead ? { lead } : {}),
     ...(cover ? { cover } : {}),
-    cleanHtml: override?.bodyHtml ?? work.cleanHtml,
+    cleanHtml: sanitizedHtml,
     plainText: work.plainText,
     reverseFigures,
     orderedFigures,

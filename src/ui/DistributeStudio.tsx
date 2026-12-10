@@ -10,6 +10,11 @@ import type {
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import {
+  FAMILY_LOGIN_URLS,
+  FAMILY_SWITCH_URLS,
+  formatSubstackDomainDisplay,
+} from "../core/channel-settings.ts";
+import {
   cleanMaterialTitle,
   PLATFORM_FAMILIES,
   type PlatformFamily,
@@ -35,13 +40,15 @@ export interface DistributeStudioProps {
   readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
   readonly sessions: Readonly<Record<ChannelId, ChannelSessionInfo>>;
   readonly selectedFamilies: readonly string[];
+  readonly enabledFamilies: readonly string[];
+  readonly presetSubtargets: Readonly<Partial<Record<ChannelId, string>>>;
   readonly familyFormats: Readonly<Record<string, ChannelId>>;
   readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly activeRun: ActiveDeliveryRun | null;
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onBackToEditor: () => void;
-  readonly onBackToHub: (tab?: "drafts" | "published" | "assets") => void;
+  readonly onBackToHub: (tab?: "drafts" | "published" | "assets" | "channels") => void;
   readonly onToggleFamily: (familyId: string) => void;
   readonly onChangeFormat: (familyId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
@@ -50,6 +57,8 @@ export interface DistributeStudioProps {
   readonly onFocusTab: (channel: ChannelId) => void;
   readonly onConfirmPublished: (channel: ChannelId) => void;
   readonly onRetryChannel: (channel: ChannelId) => void;
+  readonly onSkipChannel: (channel: ChannelId) => void;
+  readonly onOpenExternalUrl: (url: string) => void;
   readonly onResetRunView: () => void;
   readonly onCopyText: (text: string, toastMsg: string) => void;
   readonly onInspectMaterial: (item: CityMaterialItem) => void;
@@ -86,6 +95,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     expectedHandles,
     sessions,
     selectedFamilies,
+    enabledFamilies,
+    presetSubtargets,
     familyFormats,
     overrides,
     activeRun,
@@ -101,6 +112,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onFocusTab,
     onConfirmPublished,
     onRetryChannel,
+    onSkipChannel,
+    onOpenExternalUrl,
     onResetRunView,
     onCopyText,
     onInspectMaterial,
@@ -109,15 +122,22 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
   const [focusFamilyId, setFocusFamilyId] = useState<string>("x");
 
+  const visibleFamilies = useMemo(() => {
+    const filtered = PLATFORM_FAMILIES.filter(
+      (f) => enabledFamilies.includes(f.id) || selectedFamilies.includes(f.id),
+    );
+    return filtered.length > 0 ? filtered : PLATFORM_FAMILIES.slice(0, 4);
+  }, [enabledFamilies, selectedFamilies]);
+
   const selectedChannels = useMemo(() => {
-    return PLATFORM_FAMILIES.filter((f) => selectedFamilies.includes(f.id)).map(
+    return visibleFamilies.filter((f) => selectedFamilies.includes(f.id)).map(
       (f) => getFormatOption(f, familyFormats[f.id]).channel,
     );
-  }, [familyFormats, selectedFamilies]);
+  }, [familyFormats, selectedFamilies, visibleFamilies]);
 
   const primarySelected = selectedFamilies.includes("substack") && familyFormats.substack !== "substack-note";
 
-  const focusFamily = PLATFORM_FAMILIES.find((f) => f.id === focusFamilyId) ?? PLATFORM_FAMILIES[0]!;
+  const focusFamily = visibleFamilies.find((f) => f.id === focusFamilyId) ?? visibleFamilies[0]!;
   const focusFormat = getFormatOption(focusFamily, familyFormats[focusFamily.id]);
   const focusChannel = focusFormat.channel;
   const focusAdapter = getComposerAdapter(focusChannel);
@@ -130,7 +150,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const allPublished =
     isRunningView &&
     allTargets.length > 0 &&
-    allTargets.every((ch) => activeRun?.states[ch]?.state === "published");
+    allTargets.every((ch) => {
+      const st = activeRun?.states[ch]?.state;
+      return st === "published" || st === "skipped";
+    }) &&
+    allTargets.some((ch) => activeRun?.states[ch]?.state === "published");
 
   const currentRunChannel = useMemo(() => {
     if (!activeRun) return undefined;
@@ -140,7 +164,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     if (running) return running;
     const stopped = activeRun.job.targets.find((ch) => activeRun.states[ch]?.state === "stopped");
     if (stopped) return stopped;
-    return activeRun.job.targets.find((ch) => activeRun.states[ch]?.state !== "published");
+    return activeRun.job.targets.find((ch) => {
+      const st = activeRun.states[ch]?.state;
+      return st !== "published" && st !== "skipped";
+    });
   }, [activeRun]);
 
   const resolvedPreview = useMemo(() => {
@@ -174,13 +201,35 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
     const runState = activeRun?.states[ch];
     const isDone = runState?.state === "published";
+    const isSkipped = runState?.state === "skipped";
     const isCurrent = isRunningView && currentRunChannel === ch;
     const isActive = isRunningView ? isCurrent : focusFamilyId === family.id;
 
+    const presetTargetLabel =
+      family.id === "substack" && presetSubtargets.substack
+        ? formatSubstackDomainDisplay(presetSubtargets.substack)
+        : family.id === "linkedin"
+          ? presetSubtargets.linkedin === "personal"
+            ? t("ch.linkedinPersonal")
+            : `${t("ch.linkedinOrg")} · ${activeEntityName}`
+          : family.id === "reddit" && presetSubtargets.reddit
+            ? presetSubtargets.reddit
+            : "";
+
     let subText = needsAuth
-      ? t("dist.authOnSend")
+      ? [presetTargetLabel, t("dist.authOnSend")].filter(Boolean).join(" · ")
       : signedIn
-        ? `${sess?.activeHandle ? `@${sess.activeHandle.replace(/^@/, "")} · ` : ""}${t("dist.signedIn")}`
+        ? [
+            presetTargetLabel ||
+              (sess?.activeHandle
+                ? `@${sess.activeHandle.replace(/^@/, "")}`
+                : expected
+                  ? `@${expected.replace(/^@/, "")}`
+                  : ""),
+            t("dist.signedIn"),
+          ]
+            .filter(Boolean)
+            .join(" · ")
         : t("dist.notSignedIn");
     let statusCls = signedIn ? "" : "off";
     if (mismatch && expected) {
@@ -191,6 +240,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       if (isDone) {
         subText = t("dist.statusDone");
         statusCls = "";
+      } else if (isSkipped) {
+        subText = t("dist.statusSkippedRun");
+        statusCls = "off";
       } else if (runState?.state === "draft-ready") {
         subText = t("dist.statusReady");
         statusCls = "";
@@ -358,27 +410,56 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
               {curState?.state === "stopped" ? (
                 <>
-                  <button
-                    type="button"
-                    className="zp-link-btn"
-                    onClick={() =>
-                      onCopyText(
-                        work.kind === "article" ? `${work.title}\n\n${work.plainText}` : "",
-                        t("sp.copied"),
-                      )
-                    }
-                  >
-                    {t("dist.copyFallback")}
-                  </button>
-                  <button type="button" className="zp-cta" onClick={() => onRetryChannel(curCh)}>
-                    {t("dist.retryChannel", { name: curName })}
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="zp-link-btn"
+                      onClick={() =>
+                        onCopyText(
+                          work.kind === "article" ? `${work.title}\n\n${work.plainText}` : "",
+                          t("sp.copied"),
+                        )
+                      }
+                    >
+                      {t("dist.copyFallback")}
+                    </button>
+                    <button type="button" className="zp-link-btn" onClick={() => onSkipChannel(curCh)}>
+                      {t("dist.skipChannel")}
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {curState.code === "account-mismatch" ? (
+                      <button
+                        type="button"
+                        className="zp-ghost on"
+                        onClick={() => onOpenExternalUrl(FAMILY_SWITCH_URLS.x ?? "https://x.com/home")}
+                      >
+                        {t("ch.switchAccount")}
+                      </button>
+                    ) : curState.code === "not-signed-in" ? (
+                      <button
+                        type="button"
+                        className="zp-ghost on"
+                        onClick={() => onOpenExternalUrl(FAMILY_LOGIN_URLS.x ?? "https://x.com/i/flow/login")}
+                      >
+                        {t("ch.openLogin")}
+                      </button>
+                    ) : null}
+                    <button type="button" className="zp-cta" onClick={() => onRetryChannel(curCh)}>
+                      {t("dist.retryChannel", { name: curName })}
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
-                  <button type="button" className="zp-link-btn" onClick={onResetRunView}>
-                    {t("dist.pauseBack")}
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button type="button" className="zp-link-btn" onClick={onResetRunView}>
+                      {t("dist.pauseBack")}
+                    </button>
+                    <button type="button" className="zp-link-btn" onClick={() => onSkipChannel(curCh)}>
+                      {t("dist.skipChannel")}
+                    </button>
+                  </div>
                   {curState?.state === "draft-ready" ? (
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <button type="button" className="zp-ghost on" onClick={() => onFocusTab(curCh)}>
@@ -488,7 +569,19 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   />
                 ) : null}
                 <span className="zp-tile-scrim minimal" aria-hidden="true" />
-                <span style={{ position: "relative", zIndex: 2, fontSize: 12.5, fontWeight: 600 }}>
+                <span
+                  style={{
+                    position: "relative",
+                    zIndex: 2,
+                    alignSelf: "flex-start",
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    backgroundColor: "#16212e",
+                    color: "#ffffff",
+                    fontSize: 12,
+                    fontWeight: 620,
+                  }}
+                >
                   {cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
                 </span>
               </div>
@@ -723,6 +816,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </span>
         </div>
         <div className="zp-bar-side">
+          <button type="button" className="zp-ghost" onClick={() => onBackToHub("channels")}>
+            {t("dist.openChannels")}
+          </button>
           <button type="button" className="zp-ghost" onClick={() => onBackToHub("drafts")}>
             {t("studio.backHub")}
           </button>
@@ -732,16 +828,20 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       <div className="zp-dist-shell">
         <aside className="zp-dist-left">
           <div>
-            <div className="zp-dist-sec-head">
-              <span>{primarySelected ? t("dist.step1Head") : t("dist.step1None")}</span>
-            </div>
-            {PLATFORM_FAMILIES.filter((f) => f.group === "primary").map(renderChannelRow)}
+            {visibleFamilies.some((f) => f.group === "primary") ? (
+              <>
+                <div className="zp-dist-sec-head">
+                  <span>{primarySelected ? t("dist.step1Head") : t("dist.step1None")}</span>
+                </div>
+                {visibleFamilies.filter((f) => f.group === "primary").map(renderChannelRow)}
+              </>
+            ) : null}
 
             <div className="zp-dist-sec-head">
               <span>{primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
               {!isRunningView ? <span>{t("dist.clickHint")}</span> : null}
             </div>
-            {PLATFORM_FAMILIES.filter((f) => f.group === "social").map(renderChannelRow)}
+            {visibleFamilies.filter((f) => f.group === "social").map(renderChannelRow)}
           </div>
 
           <div className="zp-dist-cta-box">

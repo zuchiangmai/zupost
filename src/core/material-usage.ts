@@ -138,6 +138,22 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       },
     ],
   },
+  {
+    id: "medium",
+    name: "Medium",
+    group: "social",
+    defaultChannel: "medium",
+    formats: [
+      {
+        channel: "medium",
+        isLongForm: true,
+        labelZh: "完整长文",
+        labelEn: "Medium Story",
+        compatZh: "注入 Medium 编辑器，完整保留标题、副标题、小标题、引用块与章节插图。",
+        compatEn: "Fills Medium story editor with title, headings, blockquotes, and inline images.",
+      },
+    ],
+  },
 ];
 
 export const ALL_PROBE_CHANNELS: readonly ChannelId[] = PLATFORM_FAMILIES.flatMap((f) =>
