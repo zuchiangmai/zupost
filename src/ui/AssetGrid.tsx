@@ -141,7 +141,8 @@ function DocMaterialCard(props: {
 
   const rawSnippet =
     matchedDraft?.lead ||
-    matchedDraft?.deckSections?.[0]?.paragraphs[0] ||
+    matchedDraft?.deckSections?.[0]?.paragraphs?.[0] ||
+    matchedDraft?.deckSections?.[0]?.text ||
     item.inlineQuotes?.[0]?.text ||
     item.excerpt ||
     matchedDraft?.plainText ||

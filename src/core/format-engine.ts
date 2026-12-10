@@ -6,6 +6,11 @@ import type {
   AssetSource,
   ChannelId,
   ChannelOverride,
+  CityDeckSection,
+  CityDraftSummary,
+  CityIdentitySession,
+  ExtensionSurface,
+  PublishJob,
   PublishWork,
   ShortPostWork,
   ShortSegment,
@@ -13,6 +18,42 @@ import type {
 } from "../contracts/composer.ts";
 
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
+
+const LONG_FORM_CHANNEL_SET: ReadonlySet<ChannelId> = new Set([
+  "x-article",
+  "substack",
+  "medium",
+  "linkedin-article",
+]);
+
+export type VenueDraftVariant = "article" | "deck";
+
+export interface VenueDraftPair {
+  readonly pairKey: string;
+  readonly primary: CityDraftSummary;
+  readonly articleDraft?: CityDraftSummary;
+  readonly deckDraft?: CityDraftSummary;
+  readonly eventId?: string;
+  readonly activeVariant: VenueDraftVariant;
+}
+
+export interface HydratedVenueComposer {
+  readonly pair: VenueDraftPair;
+  readonly draftId: string;
+  readonly eventId?: string;
+  readonly title: string;
+  readonly lead: string;
+  readonly cleanHtml: string;
+  readonly plainText: string;
+  readonly cover?: AssetRef;
+  readonly curatedAssets: readonly AssetRef[];
+  readonly figures: readonly ArticleFigure[];
+  readonly deckSections: readonly CityDeckSection[];
+  readonly shortSegments: readonly ShortSegment[];
+  readonly sourceRefs: readonly string[];
+  readonly articleWork: ArticleWork;
+  readonly deckShortWork: ShortPostWork;
+}
 
 export interface ReverseImagePlacement {
   readonly blockIndex: number;
@@ -69,6 +110,256 @@ export type ResolvedChannelDelivery =
   | ResolvedThreadDelivery
   | ResolvedCarouselDelivery
   | ResolvedVideoDelivery;
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatInlineMarkdown(escaped: string): string {
+  return escaped.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+}
+
+export function manuscriptToCleanHtml(
+  plainText: string,
+  title?: string,
+): { readonly cleanHtml: string; readonly blockCount: number } {
+  const blocks = plainText
+    .replace(/\r\n/g, "\n")
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  if (blocks.length === 0) {
+    return { cleanHtml: "", blockCount: 0 };
+  }
+
+  const normalizedTitle = (title ?? "").trim().toLowerCase();
+  const rendered: string[] = [];
+
+  for (const block of blocks) {
+    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(block);
+    if (headingMatch) {
+      const hashes = headingMatch[1] ?? "##";
+      const headingText = (headingMatch[2] ?? "").trim();
+      if (hashes === "#" && normalizedTitle && headingText.toLowerCase() === normalizedTitle) {
+        continue;
+      }
+      rendered.push(`<h2>${formatInlineMarkdown(escapeHtmlText(headingText))}</h2>`);
+      continue;
+    }
+
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 0 && lines.every((l) => l.startsWith(">"))) {
+      const quoteInner = lines
+        .map((l) => formatInlineMarkdown(escapeHtmlText(l.replace(/^>\s?/, ""))))
+        .join("<br>");
+      rendered.push(`<blockquote><p>${quoteInner}</p></blockquote>`);
+      continue;
+    }
+
+    if (lines.length > 0 && lines.every((l) => /^[-*]\s+/.test(l))) {
+      const items = lines
+        .map((l) => `<li>${formatInlineMarkdown(escapeHtmlText(l.replace(/^[-*]\s+/, "")))}</li>`)
+        .join("");
+      rendered.push(`<ul>${items}</ul>`);
+      continue;
+    }
+
+    const para = formatInlineMarkdown(escapeHtmlText(block)).replaceAll("\n", "<br>");
+    rendered.push(`<p>${para}</p>`);
+  }
+
+  return {
+    cleanHtml: rendered.join(""),
+    blockCount: rendered.length,
+  };
+}
+
+function synthesizeSlideAsset(section: CityDeckSection, defaultFromRef?: string): AssetRef | undefined {
+  if (!section.imageCid) return undefined;
+  const mime = section.imageMime ?? "image/jpeg";
+  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  return {
+    cid: section.imageCid,
+    name: `slide-${section.slide}.${ext}`,
+    mime,
+    size: 0,
+    origin: "archive",
+    ...(defaultFromRef ? { fromRef: defaultFromRef } : {}),
+    source: { kind: "url", url: `/.well-known/pol-social/media/${section.imageCid}.jpg` },
+  };
+}
+
+function deduplicateAssets(assets: readonly AssetRef[], excluded?: ReadonlySet<string>): readonly AssetRef[] {
+  const out: AssetRef[] = [];
+  const seen = new Set<string>();
+  for (const asset of assets) {
+    if (excluded?.has(asset.cid) || seen.has(asset.cid)) continue;
+    seen.add(asset.cid);
+    out.push(asset);
+  }
+  return out;
+}
+
+export function isIllustratedDeckDraft(draft: CityDraftSummary): boolean {
+  return Boolean((draft.deckSections && draft.deckSections.length > 0) || draft.format === "short");
+}
+
+export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): readonly VenueDraftPair[] {
+  if (drafts.length === 0) return [];
+  const byId = new Map<string, CityDraftSummary>();
+  for (const d of drafts) {
+    byId.set(d.id, d);
+  }
+
+  const visited = new Set<string>();
+  const pairs: VenueDraftPair[] = [];
+
+  for (const draft of drafts) {
+    if (visited.has(draft.id)) continue;
+
+    let partner: CityDraftSummary | undefined;
+    if (draft.pairedDraftId) {
+      const candidate = byId.get(draft.pairedDraftId);
+      if (candidate && candidate.id !== draft.id && !visited.has(candidate.id)) {
+        partner = candidate;
+      }
+    }
+    if (!partner) {
+      partner = drafts.find(
+        (other) => other.id !== draft.id && !visited.has(other.id) && other.pairedDraftId === draft.id,
+      );
+    }
+    if (!partner && draft.eventId) {
+      const draftIsDeck = isIllustratedDeckDraft(draft);
+      partner = drafts.find(
+        (other) =>
+          other.id !== draft.id &&
+          !visited.has(other.id) &&
+          other.eventId === draft.eventId &&
+          isIllustratedDeckDraft(other) !== draftIsDeck,
+      );
+    }
+
+    visited.add(draft.id);
+    if (partner) visited.add(partner.id);
+
+    let articleDraft: CityDraftSummary | undefined;
+    let deckDraft: CityDraftSummary | undefined;
+
+    if (partner) {
+      const firstIsDeck = isIllustratedDeckDraft(draft);
+      const secondIsDeck = isIllustratedDeckDraft(partner);
+      if (firstIsDeck && !secondIsDeck) {
+        deckDraft = draft;
+        articleDraft = partner;
+      } else if (!firstIsDeck && secondIsDeck) {
+        articleDraft = draft;
+        deckDraft = partner;
+      } else {
+        articleDraft = draft;
+        deckDraft = partner;
+      }
+    } else if (isIllustratedDeckDraft(draft)) {
+      deckDraft = draft;
+      if (draft.format === "article" && draft.plainText.trim().length > 0) {
+        articleDraft = draft;
+      }
+    } else {
+      articleDraft = draft;
+    }
+
+    const primary = articleDraft ?? deckDraft ?? draft;
+    const eventId = articleDraft?.eventId ?? deckDraft?.eventId ?? draft.eventId;
+    const pairKey =
+      articleDraft && deckDraft && articleDraft.id !== deckDraft.id
+        ? `${articleDraft.id}::${deckDraft.id}`
+        : draft.id;
+
+    pairs.push({
+      pairKey,
+      primary,
+      ...(articleDraft ? { articleDraft } : {}),
+      ...(deckDraft ? { deckDraft } : {}),
+      ...(eventId ? { eventId } : {}),
+      activeVariant: articleDraft && (!isIllustratedDeckDraft(draft) || partner) ? "article" : "deck",
+    });
+  }
+
+  return pairs;
+}
+
+export function resolveVenueDraftPair(
+  drafts: readonly CityDraftSummary[],
+  targetDraftId?: string,
+  targetEventId?: string,
+): VenueDraftPair | null {
+  const pairs = groupVenueDraftPairs(drafts);
+  if (pairs.length === 0) return null;
+
+  if (targetDraftId) {
+    const cleanTarget = targetDraftId.startsWith("city:") ? targetDraftId.slice(5) : targetDraftId;
+    const hit = pairs.find(
+      (p) =>
+        p.articleDraft?.id === cleanTarget ||
+        p.deckDraft?.id === cleanTarget ||
+        p.primary.id === cleanTarget,
+    );
+    if (hit) {
+      const pickedDeck = hit.deckDraft?.id === cleanTarget && hit.articleDraft?.id !== cleanTarget;
+      const primary = pickedDeck ? (hit.deckDraft ?? hit.primary) : (hit.articleDraft ?? hit.primary);
+      return {
+        ...hit,
+        primary,
+        activeVariant: pickedDeck ? "deck" : "article",
+      };
+    }
+  }
+
+  if (targetEventId) {
+    const byEvent = pairs.find((p) => p.eventId === targetEventId);
+    if (byEvent) return byEvent;
+  }
+
+  return pairs[0] ?? null;
+}
+
+export function collectVenueCuratedAssets(
+  articleDraft?: CityDraftSummary,
+  deckDraft?: CityDraftSummary,
+): readonly AssetRef[] {
+  const raw: AssetRef[] = [];
+  if (deckDraft?.assets) {
+    raw.push(...deckDraft.assets);
+  }
+  if (deckDraft?.deckSections) {
+    const fallbackRef = deckDraft.fromRefs?.[0] ?? articleDraft?.fromRefs?.[0];
+    const knownCids = new Set(raw.map((a) => a.cid));
+    for (const sec of deckDraft.deckSections) {
+      if (sec.imageCid && !knownCids.has(sec.imageCid)) {
+        const matchedFromArticle = articleDraft?.assets?.find((a) => a.cid === sec.imageCid);
+        if (matchedFromArticle) {
+          raw.push(matchedFromArticle);
+          knownCids.add(matchedFromArticle.cid);
+        } else {
+          const synth = synthesizeSlideAsset(sec, fallbackRef);
+          if (synth) {
+            raw.push(synth);
+            knownCids.add(synth.cid);
+          }
+        }
+      }
+    }
+  }
+  if (articleDraft?.assets) {
+    raw.push(...articleDraft.assets);
+  }
+  return deduplicateAssets(raw);
+}
 
 export function selectBestAspectSource(ref: AssetRef, preferred?: AspectSlot): AssetSource {
   if (preferred && ref.aspectCrops?.[preferred]) {
@@ -248,6 +539,160 @@ export function injectCanonicalLinkIntoTail(
   ];
 }
 
+export function deriveThreadFromDeckSections(input: {
+  readonly deckSections: readonly CityDeckSection[];
+  readonly assets?: readonly AssetRef[];
+  readonly title?: string;
+  readonly lead?: string;
+  readonly maxChars: number;
+  readonly maxMediaPerSegment?: number;
+  readonly excludedCids?: readonly string[];
+  readonly defaultFromRefs?: readonly string[];
+}): readonly ShortSegment[] {
+  const maxMedia = Math.max(1, input.maxMediaPerSegment ?? 4);
+  const excluded = new Set(input.excludedCids ?? []);
+  const curated = deduplicateAssets(input.assets ?? [], excluded);
+  const assetByCid = new Map<string, AssetRef>();
+  for (const asset of curated) {
+    assetByCid.set(asset.cid, asset);
+  }
+
+  const orderedSections = [...input.deckSections]
+    .sort((a, b) => a.slide - b.slide)
+    .filter((s) => s.text.trim().length > 0 || Boolean(s.imageCid));
+
+  if (orderedSections.length === 0) {
+    return [];
+  }
+
+  const budget = Math.max(60, input.maxChars - 8);
+  const usedCids = new Set<string>();
+  const fallbackRef = input.defaultFromRefs?.[0];
+  const draftSegments: Array<{ text: string; media: AssetRef[] }> = [];
+
+  for (let idx = 0; idx < orderedSections.length; idx += 1) {
+    const sec = orderedSections[idx];
+    if (!sec) continue;
+
+    const slideMedia: AssetRef[] = [];
+    if (sec.imageCid && !excluded.has(sec.imageCid)) {
+      const matched = assetByCid.get(sec.imageCid) ?? synthesizeSlideAsset(sec, fallbackRef);
+      if (matched) {
+        slideMedia.push(matched);
+        usedCids.add(matched.cid);
+      }
+    }
+
+    let sectionBody = sec.text.trim();
+    const cleanTitle = (input.title ?? "").trim();
+
+    if (idx === 0 && cleanTitle && !sectionBody.toLowerCase().startsWith(cleanTitle.toLowerCase())) {
+      const combined = sectionBody ? `${cleanTitle}\n\n${sectionBody}` : cleanTitle;
+      if (combined.length <= budget) {
+        sectionBody = combined;
+      } else {
+        const cleanLead = (input.lead ?? "").trim();
+        const hookRaw = cleanLead && `${cleanTitle}\n\n${cleanLead}`.length <= budget
+          ? `${cleanTitle}\n\n${cleanLead}`
+          : cleanTitle;
+        for (const hookChunk of splitTextIntoSegments(hookRaw, budget, false)) {
+          draftSegments.push({ text: hookChunk, media: [] });
+        }
+      }
+    }
+
+    const textParts = sectionBody
+      ? splitTextIntoSegments(sectionBody, budget, false)
+      : [cleanTitle || `Slide ${sec.slide}`];
+
+    textParts.forEach((part, partIdx) => {
+      draftSegments.push({
+        text: part,
+        media: partIdx === 0 ? slideMedia.slice(0, maxMedia) : [],
+      });
+    });
+  }
+
+  const unassigned = curated.filter((a) => !usedCids.has(a.cid));
+  let unassignedCursor = 0;
+
+  for (const seg of draftSegments) {
+    if (unassignedCursor >= unassigned.length) break;
+    if (seg.media.length === 0) {
+      const nextAsset = unassigned[unassignedCursor];
+      if (nextAsset) {
+        seg.media.push(nextAsset);
+        unassignedCursor += 1;
+      }
+    }
+  }
+
+  for (const seg of draftSegments) {
+    while (unassignedCursor < unassigned.length && seg.media.length < maxMedia) {
+      const nextAsset = unassigned[unassignedCursor];
+      if (!nextAsset) break;
+      seg.media.push(nextAsset);
+      unassignedCursor += 1;
+    }
+  }
+
+  const capped = draftSegments.slice(0, 12);
+  const total = capped.length;
+  const baseRefs = input.defaultFromRefs ?? [];
+
+  return capped.map((seg, idx) => {
+    const numberedText = total > 1 ? `${idx + 1}/${total} ${seg.text}` : seg.text;
+    const mediaRefs = collectAssetRefs(seg.media);
+    const mergedRefs = idx === 0 ? [...new Set([...baseRefs, ...mediaRefs])] : mediaRefs;
+    return {
+      text: numberedText,
+      media: seg.media,
+      ...(mergedRefs.length > 0 ? { fromRefs: mergedRefs } : {}),
+    };
+  });
+}
+
+function fitExistingShortSegments(
+  segments: readonly ShortSegment[],
+  maxChars: number,
+  maxMedia: number,
+): readonly ShortSegment[] {
+  const budget = Math.max(60, maxChars - 8);
+  const expanded: Array<{ text: string; media: readonly AssetRef[]; fromRefs?: readonly string[] }> = [];
+
+  for (const seg of segments) {
+    const clean = seg.text.replace(/^\d+\/\d+\s+/, "").trim();
+    if (!clean && seg.media.length === 0) continue;
+    if (clean.length <= budget) {
+      expanded.push({
+        text: clean,
+        media: seg.media.slice(0, maxMedia),
+        ...(seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
+      });
+      continue;
+    }
+    const parts = splitTextIntoSegments(clean, budget, false);
+    parts.forEach((part, idx) => {
+      expanded.push({
+        text: part,
+        media: idx === 0 ? seg.media.slice(0, maxMedia) : [],
+        ...(idx === 0 && seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
+      });
+    });
+  }
+
+  const capped = expanded.slice(0, 12);
+  if (capped.length <= 1) {
+    return capped;
+  }
+  const total = capped.length;
+  return capped.map((seg, idx) => ({
+    text: `${idx + 1}/${total} ${seg.text}`,
+    media: seg.media,
+    ...(seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
+  }));
+}
+
 export function deriveThreadFromArticle(
   work: ArticleWork,
   opts: {
@@ -259,20 +704,32 @@ export function deriveThreadFromArticle(
 ): ResolvedThreadDelivery {
   const maxMedia = opts.maxMediaPerSegment ?? 4;
   const excluded = new Set(opts.override?.excludedCids ?? []);
-  const availableAssets: AssetRef[] = [];
-  if (work.cover && !excluded.has(work.cover.cid)) availableAssets.push(work.cover);
+  const candidateAssets: AssetRef[] = [];
+  if (work.cover) candidateAssets.push(work.cover);
   for (const fig of work.figures) {
-    if (!excluded.has(fig.asset.cid)) availableAssets.push(fig.asset);
+    candidateAssets.push(fig.asset);
   }
   if (opts.override?.extraAssets) {
-    for (const extra of opts.override.extraAssets) {
-      if (!excluded.has(extra.cid)) availableAssets.push(extra);
-    }
+    candidateAssets.push(...opts.override.extraAssets);
   }
+  const availableAssets = deduplicateAssets(candidateAssets, excluded);
 
   let segments: readonly ShortSegment[];
   if (opts.override?.segments && opts.override.segments.length > 0) {
     segments = opts.override.segments;
+  } else if (work.deckSections && work.deckSections.length > 0) {
+    segments = deriveThreadFromDeckSections({
+      deckSections: work.deckSections,
+      assets: availableAssets,
+      title: opts.override?.title ?? work.title,
+      ...(opts.override?.lead ?? work.lead ? { lead: opts.override?.lead ?? work.lead } : {}),
+      maxChars: opts.maxChars,
+      maxMediaPerSegment: maxMedia,
+      ...(opts.override?.excludedCids ? { excludedCids: opts.override.excludedCids } : {}),
+      defaultFromRefs: collectAssetRefs(availableAssets),
+    });
+  } else if (work.shortSegments && work.shortSegments.length > 0) {
+    segments = fitExistingShortSegments(work.shortSegments, opts.maxChars, maxMedia);
   } else {
     const opening = work.lead ? `${work.title}\n\n${work.lead}` : work.title;
     const bodyText = `${opening}\n\n${work.plainText}`.trim();
@@ -298,6 +755,9 @@ export function deriveThreadFromArticle(
     if (seg.fromRefs) {
       for (const r of seg.fromRefs) refSet.add(r);
     }
+    for (const r of collectAssetRefs(seg.media)) {
+      refSet.add(r);
+    }
   }
 
   return {
@@ -308,6 +768,26 @@ export function deriveThreadFromArticle(
     ...(opts.override?.destinationSubtarget ? { destinationSubtarget: opts.override.destinationSubtarget } : {}),
     sourceRefs: [...refSet],
   };
+}
+
+function buildDeckCarouselCaption(
+  title: string,
+  lead: string | undefined,
+  sections: readonly CityDeckSection[],
+): string {
+  const parts: string[] = [];
+  if (title.trim()) parts.push(title.trim());
+  if (lead && lead.trim()) parts.push(lead.trim());
+  const bullets = sections
+    .slice(0, 6)
+    .map((s) => s.text.trim())
+    .filter(Boolean)
+    .map((line) => (line.length > 180 ? `${line.slice(0, 177).trimEnd()}…` : line))
+    .map((line) => `• ${line}`);
+  if (bullets.length > 0) {
+    parts.push(bullets.join("\n"));
+  }
+  return parts.join("\n\n").slice(0, 1800).trim();
 }
 
 export function buildCarouselPayload(
@@ -321,42 +801,59 @@ export function buildCarouselPayload(
 ): ResolvedCarouselDelivery {
   const excluded = new Set(opts.override?.excludedCids ?? []);
   const rawAssets: AssetRef[] = [];
+
   if (work.kind === "article") {
-    if (work.cover && !excluded.has(work.cover.cid)) rawAssets.push(work.cover);
+    const knownAssets: AssetRef[] = [];
+    if (work.cover && !excluded.has(work.cover.cid)) knownAssets.push(work.cover);
     for (const fig of work.figures) {
-      if (!excluded.has(fig.asset.cid)) rawAssets.push(fig.asset);
+      if (!excluded.has(fig.asset.cid)) knownAssets.push(fig.asset);
       if (fig.gallery) {
         for (const extra of fig.gallery) {
-          if (!excluded.has(extra.cid)) rawAssets.push(extra);
+          if (!excluded.has(extra.cid)) knownAssets.push(extra);
         }
       }
     }
+    const byCid = new Map<string, AssetRef>(knownAssets.map((a) => [a.cid, a]));
+
+    if (work.deckSections && work.deckSections.length > 0) {
+      const defaultFromRef = collectAssetRefs(knownAssets)[0];
+      for (const sec of [...work.deckSections].sort((a, b) => a.slide - b.slide)) {
+        if (!sec.imageCid || excluded.has(sec.imageCid)) continue;
+        const hit = byCid.get(sec.imageCid) ?? synthesizeSlideAsset(sec, defaultFromRef);
+        if (hit) rawAssets.push(hit);
+      }
+    }
+    rawAssets.push(...knownAssets);
   } else {
     for (const seg of work.segments) {
       for (const m of seg.media) {
         if (!excluded.has(m.cid)) rawAssets.push(m);
       }
     }
+    if (work.pairedArticle) {
+      if (work.pairedArticle.cover && !excluded.has(work.pairedArticle.cover.cid)) {
+        rawAssets.push(work.pairedArticle.cover);
+      }
+      for (const fig of work.pairedArticle.figures) {
+        if (!excluded.has(fig.asset.cid)) rawAssets.push(fig.asset);
+      }
+    }
   }
+
   if (opts.override?.extraAssets) {
     for (const extra of opts.override.extraAssets) {
       if (!excluded.has(extra.cid)) rawAssets.push(extra);
     }
   }
 
-  const deduped: AssetRef[] = [];
-  const seenCids = new Set<string>();
-  for (const asset of rawAssets) {
-    if (seenCids.has(asset.cid)) continue;
-    seenCids.add(asset.cid);
-    deduped.push(asset);
-    if (deduped.length >= opts.maxSlides) break;
-  }
+  const deduped = deduplicateAssets(rawAssets, excluded).slice(0, opts.maxSlides);
 
   const baseCaption =
     opts.override?.segments?.[0]?.text ??
     (work.kind === "article"
-      ? `${work.title}\n\n${work.lead ?? work.plainText.slice(0, 420)}`.trim()
+      ? work.deckSections && work.deckSections.length > 0
+        ? buildDeckCarouselCaption(opts.override?.title ?? work.title, opts.override?.lead ?? work.lead, work.deckSections)
+        : `${work.title}\n\n${work.lead ?? work.plainText.slice(0, 420)}`.trim()
       : work.segments.map((s) => s.text).join("\n\n").trim());
 
   const caption =
@@ -370,7 +867,7 @@ export function buildCarouselPayload(
     opts.override?.destinationSubtarget ??
     (work.kind === "short" ? work.destinationSubtarget : undefined);
   const allRefs = collectAssetRefs(deckPdf ? [...deduped, deckPdf] : deduped);
-  const title = opts.override?.title ?? (work.kind === "article" ? work.title : work.title);
+  const title = opts.override?.title ?? work.title;
 
   return {
     kind: "carousel",
@@ -431,10 +928,13 @@ export function resolveDeliveryForChannel(
       sourceRefs: collectAssetRefs(work.cover ? [work.audio, work.cover] : [work.audio]),
     };
   }
-  if (
-    (channel === "x-article" || channel === "substack" || channel === "medium" || channel === "linkedin-article") &&
-    opts.override?.workKind !== "short"
-  ) {
+  if (LONG_FORM_CHANNEL_SET.has(channel) && opts.override?.workKind !== "short") {
+    if (work.kind === "article") {
+      return buildArticlePayload(work, opts.override);
+    }
+    if (work.kind === "short" && work.pairedArticle) {
+      return buildArticlePayload(work.pairedArticle, opts.override);
+    }
     return buildArticlePayload(work, opts.override);
   }
   if (channel === "x-long") {
@@ -497,12 +997,20 @@ export function resolveDeliveryForChannel(
       ...(opts.canonicalUrl ? { canonicalUrl: opts.canonicalUrl } : {}),
     });
   }
-  const baseSegments = opts.override?.segments ?? work.segments;
   const maxChars = opts.maxSegmentChars ?? (channel === "bsky" ? 300 : channel === "threads" ? 500 : 280);
+  const maxMedia = opts.maxMediaPerSegment ?? 4;
+  const baseSegments =
+    opts.override?.segments ?? fitExistingShortSegments(work.segments, maxChars, maxMedia);
   const finalSegments = opts.override?.appendCanonicalFrom
     ? injectCanonicalLinkIntoTail(baseSegments, opts.canonicalUrl, maxChars)
     : baseSegments;
   const mediaAll = finalSegments.flatMap((s) => s.media);
+  const refSet = new Set<string>(collectAssetRefs(mediaAll));
+  for (const seg of finalSegments) {
+    if (seg.fromRefs) {
+      for (const r of seg.fromRefs) refSet.add(r);
+    }
+  }
   const subtarget = opts.override?.destinationSubtarget ?? work.destinationSubtarget;
   const title = opts.override?.title ?? work.title;
   return {
@@ -511,6 +1019,180 @@ export function resolveDeliveryForChannel(
     segments: finalSegments,
     tags: opts.override?.tags ?? work.tags,
     ...(subtarget ? { destinationSubtarget: subtarget } : {}),
-    sourceRefs: collectAssetRefs(mediaAll),
+    sourceRefs: [...refSet],
+  };
+}
+
+export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueComposer {
+  const articleSource = pair.articleDraft ?? pair.primary;
+  const deckSource = pair.deckDraft ?? (pair.primary.deckSections ? pair.primary : undefined);
+  const deckSections = deckSource?.deckSections ?? [];
+
+  const title = (articleSource.title || deckSource?.title || "").trim();
+  const lead = (articleSource.lead || deckSource?.lead || "").trim();
+
+  const plainText =
+    pair.articleDraft && pair.articleDraft.plainText.trim().length > 0
+      ? pair.articleDraft.plainText.trim()
+      : deckSections.length > 0
+        ? deckSections
+            .map((s) => s.text.trim())
+            .filter(Boolean)
+            .join("\n\n")
+        : articleSource.plainText.trim();
+
+  const { cleanHtml, blockCount } = manuscriptToCleanHtml(plainText, title);
+  const curatedAssets = collectVenueCuratedAssets(pair.articleDraft, deckSource);
+  const cover = curatedAssets[0];
+
+  const inlinePool = curatedAssets.length > 1 ? curatedAssets.slice(1) : curatedAssets;
+  const maxBlock = Math.max(0, blockCount - 1);
+  const figures: ArticleFigure[] = inlinePool.map((asset, idx) => {
+    const spacedIndex =
+      maxBlock === 0
+        ? 0
+        : Math.min(maxBlock, Math.max(0, Math.floor(((idx + 1) * blockCount) / (inlinePool.length + 1))));
+    return {
+      blockIndex: spacedIndex,
+      asset,
+    };
+  });
+
+  const sourceRefSet = new Set<string>();
+  for (const r of pair.articleDraft?.fromRefs ?? []) sourceRefSet.add(r);
+  for (const r of deckSource?.fromRefs ?? []) sourceRefSet.add(r);
+  for (const r of collectAssetRefs(curatedAssets)) sourceRefSet.add(r);
+  const sourceRefs = [...sourceRefSet];
+
+  const shortSegments =
+    deckSections.length > 0
+      ? deriveThreadFromDeckSections({
+          deckSections,
+          assets: curatedAssets,
+          title,
+          ...(lead ? { lead } : {}),
+          maxChars: 280,
+          defaultFromRefs: sourceRefs,
+        })
+      : splitTextIntoSegments(`${title}${lead ? `\n\n${lead}` : ""}\n\n${plainText}`.trim(), 280, true)
+          .slice(0, 12)
+          .map((segText, idx) => ({
+            text: segText,
+            media: idx === 0 && cover ? [cover] : [],
+            ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
+          }));
+
+  const articleWork: ArticleWork = {
+    kind: "article",
+    title,
+    ...(lead ? { lead } : {}),
+    ...(cover ? { cover } : {}),
+    cleanHtml,
+    plainText,
+    links: [],
+    figures,
+    ...(deckSections.length > 0 ? { deckSections } : {}),
+    ...(shortSegments.length > 0 ? { shortSegments } : {}),
+  };
+
+  const deckShortWork: ShortPostWork = {
+    kind: "short",
+    ...(title ? { title } : {}),
+    segments: shortSegments.length > 0 ? shortSegments : [{ text: plainText, media: curatedAssets.slice(0, 4) }],
+    tags: [],
+    pairedArticle: articleWork,
+  };
+
+  const draftId = pair.activeVariant === "deck"
+    ? (pair.deckDraft?.id ?? pair.primary.id)
+    : (pair.articleDraft?.id ?? pair.primary.id);
+
+  return {
+    pair,
+    draftId,
+    ...(pair.eventId ? { eventId: pair.eventId } : {}),
+    title,
+    lead,
+    cleanHtml,
+    plainText,
+    ...(cover ? { cover } : {}),
+    curatedAssets,
+    figures,
+    deckSections,
+    shortSegments,
+    sourceRefs,
+    articleWork,
+    deckShortWork,
+  };
+}
+
+export function buildVenuePublishJob(input: {
+  readonly hydrated: HydratedVenueComposer;
+  readonly targets: readonly ChannelId[];
+  readonly session: CityIdentitySession;
+  readonly surface?: ExtensionSurface;
+  readonly relayCanonical?: boolean;
+  readonly redditSub?: string;
+  readonly substackPub?: string;
+  readonly overrides?: Readonly<Record<ChannelId, ChannelOverride>>;
+}): PublishJob {
+  const {
+    hydrated,
+    targets,
+    session,
+    surface = "studio",
+    relayCanonical = true,
+    redditSub,
+    substackPub,
+  } = input;
+  const mergedOverrides: Record<ChannelId, ChannelOverride> = { ...(input.overrides ?? {}) };
+  const canonicalSource = targets.find((ch) => LONG_FORM_CHANNEL_SET.has(ch));
+
+  if (relayCanonical && canonicalSource) {
+    for (const ch of targets) {
+      if (LONG_FORM_CHANNEL_SET.has(ch)) continue;
+      const prev = mergedOverrides[ch];
+      mergedOverrides[ch] = {
+        mode: prev?.mode ?? "synced",
+        ...prev,
+        appendCanonicalFrom: canonicalSource,
+      };
+    }
+  }
+
+  if (targets.includes("reddit") && redditSub?.trim()) {
+    const prev = mergedOverrides.reddit;
+    mergedOverrides.reddit = {
+      mode: prev?.mode ?? "customized",
+      ...prev,
+      destinationSubtarget: redditSub.trim(),
+    };
+  }
+
+  if (targets.includes("substack") && substackPub?.trim()) {
+    const prev = mergedOverrides.substack;
+    mergedOverrides.substack = {
+      mode: prev?.mode ?? "customized",
+      ...prev,
+      destinationSubtarget: substackPub.trim(),
+    };
+  }
+
+  return {
+    jobId: `job-${Date.now()}`,
+    origin: "extension",
+    surface,
+    cityHost: session.cityHost || "zuchiangmai.com",
+    authorDid: session.viewerDid || "did:zu:local",
+    entityId: session.activeEntityId,
+    expectedHandles: session.expectedHandles,
+    draftId: hydrated.draftId,
+    ...(hydrated.eventId ? { eventId: hydrated.eventId } : {}),
+    sourceRefs: hydrated.sourceRefs,
+    contentCid: `cid-${hydrated.draftId}-${hydrated.title.length}-${hydrated.plainText.length}-${hydrated.curatedAssets.length}`,
+    ...(relayCanonical && canonicalSource ? { canonicalSourceChannel: canonicalSource } : {}),
+    targets,
+    work: hydrated.articleWork,
+    overrides: mergedOverrides,
   };
 }

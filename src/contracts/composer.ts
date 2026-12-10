@@ -51,15 +51,17 @@ export interface CityEventOption {
   readonly place?: string;
 }
 
-export interface CityDeckSectionSummary {
+export interface CityDeckSection {
   readonly slide: number;
-  readonly t: number;
+  readonly t?: number;
   readonly timeMs: number;
   readonly text: string;
-  readonly paragraphs: readonly string[];
+  readonly paragraphs?: readonly string[];
   readonly imageCid?: string;
   readonly imageMime?: string;
 }
+
+export type CityDeckSectionSummary = CityDeckSection;
 
 export interface CityDraftSummary {
   readonly id: string;
@@ -69,12 +71,12 @@ export interface CityDraftSummary {
   readonly plainText: string;
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
-  readonly mediaCount: number;
-  readonly updatedAt: number;
-  readonly deckSections?: readonly CityDeckSectionSummary[];
+  readonly deckSections?: readonly CityDeckSection[];
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
   readonly pairedDraftId?: string;
+  readonly mediaCount: number;
+  readonly updatedAt: number;
 }
 
 export interface CityPostedReceipt {
@@ -201,6 +203,8 @@ export interface ArticleWork {
   readonly plainText: string;
   readonly links: ReadonlyArray<{ readonly index: number; readonly label: string; readonly url: string }>;
   readonly figures: readonly ArticleFigure[];
+  readonly deckSections?: readonly CityDeckSection[];
+  readonly shortSegments?: readonly ShortSegment[];
 }
 
 export interface ShortSegment {
@@ -216,6 +220,7 @@ export interface ShortPostWork {
   readonly tags: readonly string[];
   readonly deckPdf?: AssetRef;
   readonly destinationSubtarget?: string;
+  readonly pairedArticle?: ArticleWork;
 }
 
 export interface VideoWork {

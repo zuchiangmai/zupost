@@ -1,11 +1,9 @@
 import type {
   CityBridgeBundle,
-  CityDraftSummary,
   CityEntityOption,
   CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
-  CityPostedNote,
   PublishJob,
 } from "../contracts/composer.ts";
 import type {
@@ -14,7 +12,13 @@ import type {
   ClippedSnippet,
   ExtensionRequest,
   ExtensionResponse,
+  StudioHandoffState,
 } from "../contracts/messages.ts";
+import {
+  isRecord,
+  parseCityStatePayload,
+  parseStudioHandoff,
+} from "./city-bridge-parser.ts";
 import { buildDemoCityBundle } from "./demo-seed.ts";
 
 function isDemoPreviewMode(): boolean {
@@ -168,24 +172,27 @@ function deriveEventsFromMaterials(materials: readonly CityMaterialItem[]): read
 export async function fetchCityBridgeState(): Promise<{
   readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
+  readonly handoff: StudioHandoffState | null;
 }> {
   if (isDemoPreviewMode()) {
-    return { bundle: buildDemoCityBundle(), connected: true };
+    return { bundle: buildDemoCityBundle(), connected: true, handoff: null };
   }
   const res = await sendExtensionRequest({ type: "GET_CACHED_CITY" });
-  if (res.ok && "session" in res && res.session) {
-    const entities = res.entities.length > 0 ? res.entities : buildFallbackEntities(res.session);
+  if (res.ok && "session" in res && (res.session || res.drafts.length > 0)) {
+    const session = res.session ?? EMPTY_CITY_SESSION;
+    const entities = res.entities.length > 0 ? res.entities : res.session ? buildFallbackEntities(res.session) : [];
     const events = res.events.length > 0 ? res.events : deriveEventsFromMaterials(res.materials);
     return {
       bundle: {
-        session: res.session,
+        session,
         entities,
         events,
         drafts: res.drafts,
         posted: res.posted,
         materials: res.materials,
       },
-      connected: true,
+      connected: Boolean(res.connected ?? (res.session && res.session.viewerDid.length > 0)),
+      handoff: res.handoff ?? null,
     };
   }
   return {
@@ -198,6 +205,7 @@ export async function fetchCityBridgeState(): Promise<{
       materials: [],
     },
     connected: false,
+    handoff: res.ok && "handoff" in res ? (res.handoff ?? null) : null,
   };
 }
 
@@ -205,9 +213,10 @@ export async function refreshCityBridgeState(): Promise<{
   readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
   readonly runtimeAvailable: boolean;
+  readonly handoff: StudioHandoffState | null;
 }> {
   if (isDemoPreviewMode()) {
-    return { bundle: buildDemoCityBundle(), connected: true, runtimeAvailable: true };
+    return { bundle: buildDemoCityBundle(), connected: true, runtimeAvailable: true, handoff: null };
   }
   if (!hasChromeRuntime()) {
     return {
@@ -221,23 +230,26 @@ export async function refreshCityBridgeState(): Promise<{
       },
       connected: false,
       runtimeAvailable: false,
+      handoff: null,
     };
   }
   const res = await sendExtensionRequest({ type: "REFRESH_CITY_BRIDGE" });
-  if (res.ok && "session" in res && res.session) {
-    const entities = res.entities.length > 0 ? res.entities : buildFallbackEntities(res.session);
+  if (res.ok && "session" in res && (res.session || res.drafts.length > 0)) {
+    const session = res.session ?? EMPTY_CITY_SESSION;
+    const entities = res.entities.length > 0 ? res.entities : res.session ? buildFallbackEntities(res.session) : [];
     const events = res.events.length > 0 ? res.events : deriveEventsFromMaterials(res.materials);
     return {
       bundle: {
-        session: res.session,
+        session,
         entities,
         events,
         drafts: res.drafts,
         posted: res.posted,
         materials: res.materials,
       },
-      connected: true,
+      connected: Boolean(res.connected ?? (res.session && res.session.viewerDid.length > 0)),
       runtimeAvailable: true,
+      handoff: res.handoff ?? null,
     };
   }
   return {
@@ -251,7 +263,15 @@ export async function refreshCityBridgeState(): Promise<{
     },
     connected: false,
     runtimeAvailable: true,
+    handoff: res.ok && "handoff" in res ? (res.handoff ?? null) : null,
   };
+}
+
+export async function consumeStudioHandoff(handoffId?: string): Promise<void> {
+  await sendExtensionRequest({
+    type: "CONSUME_STUDIO_HANDOFF",
+    ...(handoffId ? { handoffId } : {}),
+  });
 }
 
 export async function openCityLoginTab(cityUrl?: string): Promise<boolean> {
@@ -451,24 +471,30 @@ export function subscribeCityBridgeUpdates(onUpdate: (bundle: CityBridgeBundle) 
     return () => {};
   }
   const listener = (raw: unknown): void => {
-    if (typeof raw !== "object" || raw === null) return;
-    const msg: Record<string, unknown> = Object.fromEntries(Object.entries(raw));
-    if (msg.type === "CITY_STATE_UPDATED" && msg.session && Array.isArray(msg.materials)) {
-      const session = msg.session as CityIdentitySession;
-      const materials = msg.materials as readonly CityMaterialItem[];
-      const rawEntities = Array.isArray(msg.entities) ? (msg.entities as readonly CityEntityOption[]) : [];
-      const rawEvents = Array.isArray(msg.events) ? (msg.events as readonly CityEventOption[]) : [];
-      const rawDrafts = Array.isArray(msg.drafts) ? (msg.drafts as readonly CityDraftSummary[]) : [];
-      const rawPosted = Array.isArray(msg.posted) ? (msg.posted as readonly CityPostedNote[]) : [];
-      onUpdate({
-        session,
-        entities: rawEntities.length > 0 ? rawEntities : buildFallbackEntities(session),
-        events: rawEvents.length > 0 ? rawEvents : deriveEventsFromMaterials(materials),
-        drafts: rawDrafts,
-        posted: rawPosted,
-        materials,
-      });
-    }
+    if (!isRecord(raw) || raw.type !== "CITY_STATE_UPDATED") return;
+    const parsed = parseCityStatePayload(raw);
+    if (!parsed) return;
+    onUpdate({
+      session: parsed.session,
+      entities: parsed.entities.length > 0 ? parsed.entities : buildFallbackEntities(parsed.session),
+      events: parsed.events.length > 0 ? parsed.events : deriveEventsFromMaterials(parsed.materials),
+      drafts: parsed.drafts,
+      posted: parsed.posted,
+      materials: parsed.materials,
+    });
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => chrome.runtime.onMessage.removeListener(listener);
+}
+
+export function subscribeStudioHandoffUpdates(onHandoff: (handoff: StudioHandoffState) => void): () => void {
+  if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) {
+    return () => {};
+  }
+  const listener = (raw: unknown): void => {
+    if (!isRecord(raw) || raw.type !== "STUDIO_HANDOFF_UPDATED") return;
+    const handoff = parseStudioHandoff(raw.handoff);
+    if (handoff) onHandoff(handoff);
   };
   chrome.runtime.onMessage.addListener(listener);
   return () => chrome.runtime.onMessage.removeListener(listener);

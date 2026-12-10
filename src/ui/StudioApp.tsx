@@ -3,9 +3,11 @@ import { LoroDoc } from "loro-crdt";
 import type { LoroDocType } from "loro-prosemirror";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ArticleWork,
   AssetRef,
   ChannelId,
   ChannelOverride,
+  CityDeckSection,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
@@ -14,18 +16,28 @@ import type {
   CityPostedNote,
   PublishJob,
   PublishWork,
+  ShortSegment,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
 } from "../core/deck-article.ts";
+import {
+  groupVenueDraftPairs,
+  hydrateVenueDraftPair,
+  manuscriptToCleanHtml,
+  resolveVenueDraftPair,
+  type VenueDraftPair,
+  type VenueDraftVariant,
+} from "../core/format-engine.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
   ALL_PROBE_CHANNELS,
   cleanMaterialTitle,
 } from "../core/material-usage.ts";
 import {
+  consumeStudioHandoff,
   EMPTY_CITY_SESSION,
   fetchCityBridgeState,
   fetchCityThumbnail,
@@ -40,6 +52,7 @@ import {
   startDeliveryJob,
   storeLocalMediaBytes,
   subscribeCityBridgeUpdates,
+  subscribeStudioHandoffUpdates,
 } from "../core/pol-bridge.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { AssetGrid } from "./AssetGrid.tsx";
@@ -163,6 +176,15 @@ export function StudioApp(): ReactNode {
   const [materials, setMaterials] = useState<readonly CityMaterialItem[]>([]);
   const [pickedIds, setPickedIds] = useState<string[]>([]);
 
+  const pendingHandoffRef = useRef<{ readonly eventId?: string; readonly draftId?: string } | null>(
+    initialDraftQuery
+      ? {
+          ...(initialEventQuery ? { eventId: initialEventQuery } : {}),
+          draftId: initialDraftQuery,
+        }
+      : null,
+  );
+
   const [localDrafts, setLocalDrafts] = useState<LocalDraftRecord[]>(() => {
     const saved = loadLocalDrafts();
     const clip = initialQuery.get("clip") ?? undefined;
@@ -172,6 +194,12 @@ export function StudioApp(): ReactNode {
 
   const initialDraft = localDrafts[0] ?? makeBlankDraft();
   const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft.id);
+  const [activeCityDraftId, setActiveCityDraftId] = useState<string | null>(null);
+  const [activeEventId, setActiveEventId] = useState<string>(initialEventQuery ?? "");
+  const [activeVenuePairKey, setActiveVenuePairKey] = useState<string>("");
+  const [venueVariant, setVenueVariant] = useState<VenueDraftVariant>("article");
+  const [activeDeckSections, setActiveDeckSections] = useState<readonly CityDeckSection[]>([]);
+  const [segmentMedia, setSegmentMedia] = useState<readonly (readonly AssetRef[])[]>([]);
   const [editorMountKey, setEditorMountKey] = useState<number>(1);
   const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
   const [title, setTitle] = useState<string>(initialDraft.title);
@@ -247,8 +275,117 @@ export function StudioApp(): ReactNode {
     setSessions(map);
   }, []);
 
+  const hydrateVenuePair = useCallback(
+    (pair: VenueDraftPair, preferredVariant?: VenueDraftVariant) => {
+      const variant = preferredVariant ?? pair.activeVariant;
+      const hydrated = hydrateVenueDraftPair({ ...pair, activeVariant: variant });
+      const mediaViews: AttachedMediaItem[] = hydrated.curatedAssets.map((asset) => {
+        const directUrl =
+          asset.source.kind === "url" &&
+          (asset.source.url.startsWith("https://") ||
+            asset.source.url.startsWith("http://") ||
+            asset.source.url.startsWith("data:") ||
+            asset.source.url.startsWith("blob:"))
+            ? asset.source.url
+            : undefined;
+        return {
+          asset,
+          ...(directUrl ? { previewUrl: directUrl } : {}),
+        };
+      });
+
+      const nextFormat: ComposerFormat = variant === "deck" ? "short" : "article";
+      const segTexts =
+        hydrated.shortSegments.length > 0
+          ? hydrated.shortSegments.map((s) => s.text)
+          : [hydrated.plainText];
+      const importedId = `local-city-${hydrated.draftId}`;
+      const imported: LocalDraftRecord = {
+        id: importedId,
+        format: nextFormat,
+        title: hydrated.title,
+        lead: hydrated.lead,
+        bodyHtml: hydrated.cleanHtml,
+        plainText: hydrated.plainText,
+        shortSegments: segTexts,
+        sourceRefs: [...hydrated.sourceRefs],
+        ...(mediaViews[0]?.asset.fromRef ? { coverRef: mediaViews[0].asset.fromRef } : {}),
+        updatedAt: Date.now(),
+      };
+
+      setLocalDrafts((prev) => {
+        const idx = prev.findIndex((x) => x.id === importedId);
+        const next =
+          idx >= 0
+            ? prev.map((item, i) => (i === idx ? imported : item))
+            : [imported, ...prev];
+        saveLocalDrafts(next);
+        return next;
+      });
+
+      setActiveVenuePairKey(pair.pairKey);
+      setVenueVariant(variant);
+      setActiveDraftId(importedId);
+      setActiveCityDraftId(hydrated.draftId);
+      if (hydrated.eventId) {
+        setActiveEventId(hydrated.eventId);
+      }
+      setActiveDeckSections(hydrated.deckSections);
+      setComposerFormat(nextFormat);
+      setTitle(hydrated.title);
+      setLead(hydrated.lead);
+      setBodyHtml(hydrated.cleanHtml);
+      setPlainText(hydrated.plainText);
+      setShortSegments(segTexts);
+      setSegmentMedia(hydrated.shortSegments.map((s) => s.media));
+      setCoverMedia(mediaViews[0] ?? null);
+      setAttachedMedia(mediaViews);
+      setSourceRefs([...hydrated.sourceRefs]);
+      setOverrides({});
+      setEditorMountKey((k) => k + 1);
+      setDrawerOpen(false);
+      setScreen("editor");
+
+      setSelectedFamilies((prev) => {
+        const merged = new Set<string>([...prev, "substack", "x", "linkedin"]);
+        if (mediaViews.length > 0) merged.add("instagram");
+        else merged.delete("instagram");
+        return [...merged];
+      });
+
+      showToast(t("venue.hydratedNotice"));
+
+      for (const asset of hydrated.curatedAssets) {
+        if (asset.origin === "archive" || asset.origin === "pod") {
+          void fetchCityThumbnail(asset.cid, asset.mime, 320).then((dataUrl) => {
+            if (!dataUrl) return;
+            setAttachedMedia((prev) =>
+              prev.map((m) => (m.asset.cid === asset.cid && !m.previewUrl ? { ...m, previewUrl: dataUrl } : m)),
+            );
+            setCoverMedia((prev) =>
+              prev && prev.asset.cid === asset.cid && !prev.previewUrl ? { ...prev, previewUrl: dataUrl } : prev,
+            );
+          });
+        }
+      }
+    },
+    [showToast, t],
+  );
+
   useEffect(() => {
-    void fetchCityBridgeState().then(({ bundle, connected }) => {
+    void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
+      if (handoff) {
+        if (handoff.eventId || handoff.draftId) {
+          pendingHandoffRef.current = {
+            ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
+            ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
+          };
+          if (handoff.eventId) {
+            setActiveEventId(handoff.eventId);
+          }
+        }
+        void consumeStudioHandoff(handoff.handoffId);
+      }
       applyCityBundle(bundle);
       setCityConnected(connected);
     });
@@ -257,9 +394,27 @@ export function StudioApp(): ReactNode {
       if (run) setActiveRun(run);
     });
 
-    const unsub = subscribeCityBridgeUpdates((bundle) => {
+    const unsubCity = subscribeCityBridgeUpdates((bundle) => {
       applyCityBundle(bundle);
-      setCityConnected(true);
+      setCityConnected(Boolean(bundle.session.viewerDid));
+    });
+    const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      if (handoff.eventId || handoff.draftId) {
+        pendingHandoffRef.current = {
+          ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
+          ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
+        };
+        if (handoff.eventId) {
+          setActiveEventId(handoff.eventId);
+        }
+      }
+      void consumeStudioHandoff(handoff.handoffId);
+      void fetchCityBridgeState().then(({ bundle, connected }) => {
+        if (connected || bundle.drafts.length > 0) {
+          applyCityBundle(bundle);
+          setCityConnected(connected);
+        }
+      });
     });
     const timer = window.setInterval(() => {
       void fetchDeliveryState().then((run) => {
@@ -267,10 +422,27 @@ export function StudioApp(): ReactNode {
       });
     }, 2500);
     return () => {
-      unsub();
+      unsubCity();
+      unsubHandoff();
       window.clearInterval(timer);
     };
   }, [applyCityBundle, refreshSessions]);
+
+  useEffect(() => {
+    const target = pendingHandoffRef.current;
+    if (!target || cityDrafts.length === 0) return;
+    if (target.draftId && !cityDrafts.some((d) => d.id === target.draftId)) {
+      return;
+    }
+    const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
+    if (!pair) return;
+    if (!target.draftId && target.eventId && pair.eventId !== target.eventId) {
+      return;
+    }
+    pendingHandoffRef.current = null;
+    deepLinkOpenedRef.current = true;
+    hydrateVenuePair(pair, pair.activeVariant);
+  }, [cityDrafts, hydrateVenuePair]);
 
   useEffect(() => {
     if (screen !== "editor" && screen !== "distribute") return;
@@ -301,6 +473,13 @@ export function StudioApp(): ReactNode {
   );
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
   const activeExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
+
+  const venuePairs = useMemo(() => groupVenueDraftPairs(cityDrafts), [cityDrafts]);
+
+  const selectedVenuePair = useMemo(() => {
+    if (venuePairs.length === 0) return null;
+    return venuePairs.find((p) => p.pairKey === activeVenuePairKey) ?? venuePairs[0] ?? null;
+  }, [activeVenuePairKey, venuePairs]);
 
   const rehydrateInlineHtmlImages = useCallback(
     async (
@@ -426,6 +605,10 @@ export function StudioApp(): ReactNode {
       saveLocalDrafts(next);
       return next;
     });
+    setActiveCityDraftId(null);
+    setActiveVenuePairKey("");
+    setActiveDeckSections([]);
+    setSegmentMedia([]);
     setCoverMedia(null);
     setAttachedMedia([]);
     setVideoMedia(null);
@@ -850,33 +1033,68 @@ export function StudioApp(): ReactNode {
         tags: [],
       };
     }
-    if (composerFormat === "short" || composerFormat === "carousel") {
-      const mediaAssets = attachedMedia.map((m) => m.asset);
-      const segs = shortSegments
-        .map((txt, idx) => ({
-          text: txt.trim() || (idx === 0 ? title : ""),
-          media: idx === 0 ? mediaAssets : [],
-          ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
-        }))
-        .filter((s) => s.text.length > 0 || s.media.length > 0);
-      return {
-        kind: "short",
-        ...(title ? { title } : {}),
-        segments: segs.length > 0 ? segs : [{ text: title || lead, media: mediaAssets }],
-        tags: [],
-      };
-    }
-    return {
+    const allAssets = attachedMedia.map((m) => m.asset);
+    const inlineAssets =
+      coverMedia && allAssets.length > 1 && allAssets[0]?.cid === coverMedia.asset.cid
+        ? allAssets.slice(1)
+        : allAssets;
+    const { cleanHtml: fallbackHtml, blockCount } = manuscriptToCleanHtml(plainText, title);
+    const maxBlock = Math.max(0, blockCount - 1);
+    const builtSegments: readonly ShortSegment[] = (composerFormat === "carousel" ? [plainText || title] : shortSegments)
+      .map((txt, idx) => ({
+        text: txt.trim() || (idx === 0 ? title : ""),
+        media: segmentMedia[idx] ?? (idx === 0 ? allAssets : []),
+        ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
+      }))
+      .filter((s) => s.text.length > 0 || s.media.length > 0);
+    const nonEmptySegments: readonly ShortSegment[] =
+      builtSegments.length > 0 ? builtSegments : [{ text: title || lead, media: allAssets }];
+
+    const articleWork: ArticleWork = {
       kind: "article",
       title: title || t("studio.untitled"),
       ...(lead ? { lead } : {}),
       ...(coverMedia ? { cover: coverMedia.asset } : {}),
-      cleanHtml: bodyHtml,
+      cleanHtml: bodyHtml || fallbackHtml,
       plainText,
       links: [],
-      figures: attachedMedia.map((m, idx) => ({ blockIndex: idx + 1, asset: m.asset })),
+      figures: inlineAssets.map((asset, index) => ({
+        blockIndex:
+          maxBlock === 0
+            ? index + 1
+            : Math.min(maxBlock, Math.max(0, Math.floor(((index + 1) * blockCount) / (inlineAssets.length + 1)))),
+        asset,
+      })),
+      ...(activeDeckSections.length > 0 ? { deckSections: activeDeckSections } : {}),
+      ...(nonEmptySegments.some((s) => s.text.length > 0) ? { shortSegments: nonEmptySegments } : {}),
     };
-  }, [attachedMedia, bodyHtml, composerFormat, coverMedia, lead, plainText, shortSegments, sourceRefs, t, title, videoMedia]);
+
+    if (composerFormat === "short" || composerFormat === "carousel") {
+      return {
+        kind: "short",
+        ...(title ? { title } : {}),
+        segments: nonEmptySegments,
+        tags: [],
+        ...(title.trim() || plainText.trim() ? { pairedArticle: articleWork } : {}),
+      };
+    }
+
+    return articleWork;
+  }, [
+    activeDeckSections,
+    attachedMedia,
+    bodyHtml,
+    composerFormat,
+    coverMedia,
+    lead,
+    plainText,
+    segmentMedia,
+    shortSegments,
+    sourceRefs,
+    t,
+    title,
+    videoMedia,
+  ]);
 
   const handleStartDelivery = useCallback(
     async (channels: readonly ChannelId[]): Promise<void> => {
@@ -902,9 +1120,10 @@ export function StudioApp(): ReactNode {
         authorDid: citySession.viewerDid || "did:zu:local",
         entityId: activeEntityId,
         expectedHandles: activeExpectedHandles,
-        draftId: activeDraftId,
+        draftId: activeCityDraftId ?? activeDraftId,
+        ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
-        contentCid: `draft-${activeDraftId}-${Date.now()}`,
+        contentCid: `draft-${activeCityDraftId ?? activeDraftId}-${Date.now()}`,
         ...(canonical ? { canonicalSourceChannel: canonical } : {}),
         targets: channels,
         work: currentWork,
@@ -919,8 +1138,10 @@ export function StudioApp(): ReactNode {
       }
     },
     [
+      activeCityDraftId,
       activeDraftId,
       activeEntityId,
+      activeEventId,
       activeExpectedHandles,
       citySession.cityHost,
       citySession.viewerDid,
@@ -1238,6 +1459,83 @@ export function StudioApp(): ReactNode {
 
             <main className="zp-stage">
               <article className="zp-doc">
+                {selectedVenuePair ? (
+                  <div className="zp-venue-bar">
+                    <div className="zp-venue-group">
+                      <span className="zp-venue-label">{t("venue.eventDrafts")}</span>
+                      {venuePairs.length > 1 ? (
+                        <select
+                          aria-label={t("venue.eventDrafts")}
+                          className="zp-select zp-select-sm"
+                          value={selectedVenuePair.pairKey}
+                          onChange={(e) => {
+                            const nextPair = venuePairs.find((p) => p.pairKey === e.target.value);
+                            if (nextPair) {
+                              hydrateVenuePair(nextPair, venueVariant);
+                            }
+                          }}
+                        >
+                          {venuePairs.map((pair) => (
+                            <option key={pair.pairKey} value={pair.pairKey}>
+                              {pair.primary.title || t("studio.untitled")}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          className="zp-ghost"
+                          style={{ minHeight: 32, padding: "0 10px", fontSize: 12.5 }}
+                          onClick={() => hydrateVenuePair(selectedVenuePair, venueVariant)}
+                        >
+                          {selectedVenuePair.primary.title || t("studio.untitled")}
+                        </button>
+                      )}
+                      {selectedVenuePair.deckDraft?.deckSections &&
+                      selectedVenuePair.deckDraft.deckSections.length > 0 ? (
+                        <span className="zp-badge zp-badge-soft">
+                          {t("venue.slidesCount", {
+                            count: selectedVenuePair.deckDraft.deckSections.length,
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="zp-seg" role="tablist" aria-label={t("venue.eventDrafts")}>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={
+                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "article"
+                        }
+                        className={`zp-seg-btn${
+                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "article"
+                            ? " on"
+                            : ""
+                        }`}
+                        onClick={() => hydrateVenuePair(selectedVenuePair, "article")}
+                      >
+                        {t("venue.articlePill")}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={
+                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "deck"
+                        }
+                        className={`zp-seg-btn${
+                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "deck"
+                            ? " on"
+                            : ""
+                        }`}
+                        onClick={() => hydrateVenuePair(selectedVenuePair, "deck")}
+                      >
+                        {t("venue.deckPill")}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="zp-doc-meta">
                   <div className="zp-uline-tabs" style={{ border: 0 }}>
                     {(

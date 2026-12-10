@@ -233,13 +233,14 @@ export function buildResolvedDeckChapters(input: {
   );
 
   const deckSections = (matchedDraft?.deckSections ?? []).filter(
-    (s) => s.paragraphs.some((p) => p.trim().length > 0) || s.text.trim().length > 0,
+    (s) => (s.paragraphs ?? []).some((p) => p.trim().length > 0) || s.text.trim().length > 0,
   );
   if (deckSections.length > 0) {
     return deckSections.map((sec, idx): ResolvedDeckChapter => {
+      const secParagraphs = sec.paragraphs ?? [];
       const rawParas =
-        sec.paragraphs.length > 0
-          ? sec.paragraphs.map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)
+        secParagraphs.length > 0
+          ? secParagraphs.map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)
           : sec.text
               .split(/\n{2,}/)
               .map((p) => p.replace(/\s+/g, " ").trim())

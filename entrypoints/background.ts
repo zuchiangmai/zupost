@@ -14,6 +14,15 @@ import type {
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
 import {
+  isRecord,
+  mergeCityDraftLists,
+  parseCityStatePayload,
+  parseDraft,
+  parseStudioHandoff,
+  runOpenStudioHandoff,
+} from "../src/core/city-bridge-parser.ts";
+import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
+import {
   mergeLocalReceiptsIntoPosted,
   type StoredLocalReceipt,
 } from "../src/core/receipt-ledger.ts";
@@ -23,6 +32,7 @@ const STORAGE_CLIPS_KEY = "zupost_clips_v1";
 const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
 const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
+const STORAGE_HANDOFF_KEY = "zupost_studio_handoff_v1";
 const CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"];
 const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
@@ -34,6 +44,21 @@ interface CachedCityPayload {
   readonly posted: readonly CityPostedNote[];
   readonly materials: readonly CityMaterialItem[];
   readonly syncedAt?: number;
+}
+
+function readCachedCityPayload(rawEntry: unknown): CachedCityPayload | undefined {
+  const parsed = parseCityStatePayload(rawEntry);
+  if (!parsed) return undefined;
+  const syncedAt =
+    isRecord(rawEntry) && typeof rawEntry.syncedAt === "number" ? rawEntry.syncedAt : undefined;
+  return {
+    ...parsed,
+    ...(syncedAt !== undefined ? { syncedAt } : {}),
+  };
+}
+
+function isAuthenticatedSession(session: CityIdentitySession | null | undefined): boolean {
+  return Boolean(session && session.viewerDid.trim().length > 0);
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -129,11 +154,6 @@ async function downscaleImageBytes(
     bitmap.close();
   }
 }
-
-function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
-  return typeof val === "object" && val !== null;
-}
-
 async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
   return chrome.tabs.query({ url: CITY_TAB_PATTERNS });
 }
@@ -307,6 +327,8 @@ async function readLocalReceipts(): Promise<readonly StoredLocalReceipt[]> {
 }
 
 export default defineBackground(() => {
+  let handoffSeq = 0;
+
   const runner = new SequentialRunner({
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
@@ -408,27 +430,61 @@ export default defineBackground(() => {
       case "GET_DELIVERY_STATE":
         return { ok: true, run: runner.getState() };
       case "OPEN_STUDIO": {
-        const baseUrl = chrome.runtime.getURL("studio.html");
-        const params = new URLSearchParams();
-        if (req.eventId) params.set("event", req.eventId);
-        if (req.draftId) params.set("draft", req.draftId);
-        if (req.clipText) params.set("clip", req.clipText.slice(0, 600));
-        const query = params.toString();
-        const fullUrl = `${baseUrl}${query ? `?${query}` : ""}`;
-
-        if (!query) {
-          const existingTabs = await chrome.tabs.query({ url: `${baseUrl}*` });
-          const hit = existingTabs.find((t) => t.id !== undefined);
-          if (hit && hit.id !== undefined) {
-            await chrome.tabs.update(hit.id, { active: true });
-            if (hit.windowId !== undefined) {
-              await chrome.windows.update(hit.windowId, { focused: true }).catch(() => {});
-            }
-            return { ok: true, run: runner.getState() };
-          }
-        }
-        await chrome.tabs.create({ url: fullUrl });
+        await runOpenStudioHandoff(req, {
+          defaultSession: EMPTY_CITY_SESSION,
+          studioBaseUrl: chrome.runtime.getURL("studio.html"),
+          nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,
+          nowMs: () => Date.now(),
+          readCityCache: async () => {
+            const rawCity = await chrome.storage.local.get(STORAGE_CITY_KEY);
+            return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
+          },
+          writeCityCache: async (nextCity) => {
+            await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
+          },
+          writeHandoff: async (handoff) => {
+            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: handoff });
+          },
+          broadcastCityState: (nextCity) => {
+            chrome.runtime
+              .sendMessage({
+                type: "CITY_STATE_UPDATED",
+                ...nextCity,
+              })
+              .catch(() => {});
+          },
+          broadcastHandoff: (handoff) => {
+            chrome.runtime
+              .sendMessage({
+                type: "STUDIO_HANDOFF_UPDATED",
+                handoff,
+              })
+              .catch(() => {});
+          },
+          queryStudioTabs: async (pattern) => chrome.tabs.query({ url: pattern }),
+          updateTab: async (tabId, props) => {
+            await chrome.tabs.update(tabId, props);
+          },
+          focusWindow: async (windowId) => {
+            await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+          },
+          createTab: async (url) => {
+            await chrome.tabs.create({ url, active: true });
+          },
+        });
         return { ok: true, run: runner.getState() };
+      }
+      case "CONSUME_STUDIO_HANDOFF": {
+        const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
+        const current = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        if (!current) {
+          return { ok: true, handoff: null };
+        }
+        if (!req.handoffId || current.handoffId === req.handoffId) {
+          await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
+          return { ok: true, handoff: null };
+        }
+        return { ok: true, handoff: current };
       }
       case "GET_CLIPS": {
         const raw = await chrome.storage.local.get(STORAGE_CLIPS_KEY);
@@ -443,14 +499,21 @@ export default defineBackground(() => {
         return { ok: true, clips: next };
       }
       case "BRIDGE_SYNC_CITY": {
-        const localReceipts = await readLocalReceipts();
+        const [rawPrev, localReceipts] = await Promise.all([
+          chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
+          readLocalReceipts(),
+        ]);
+        const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
+        const handoff = parseStudioHandoff(rawPrev[STORAGE_HANDOFF_KEY]);
+        const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
+        const mergedDrafts = mergeCityDraftLists(prevCity?.drafts ?? [], normalizedDrafts);
         const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(req.materials, req.session.cityHost);
         const payload: CachedCityPayload = {
           session: req.session,
           entities: req.entities ?? [],
           events: req.events ?? [],
-          drafts: req.drafts ?? [],
+          drafts: mergedDrafts,
           posted: mergedPosted,
           materials: normalizedMaterials,
           syncedAt: Date.now(),
@@ -470,15 +533,17 @@ export default defineBackground(() => {
           drafts: payload.drafts,
           posted: payload.posted,
           materials: payload.materials,
-          connected: true,
+          connected: isAuthenticatedSession(payload.session),
+          handoff,
         };
       }
       case "GET_CACHED_CITY": {
         const [raw, localReceipts] = await Promise.all([
-          chrome.storage.local.get(STORAGE_CITY_KEY),
+          chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
           readLocalReceipts(),
         ]);
-        const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+        const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
+        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -489,7 +554,8 @@ export default defineBackground(() => {
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
           materials: normalizedMaterials,
-          connected: Boolean(cached?.session),
+          connected: isAuthenticatedSession(cached?.session),
+          handoff,
         };
       }
       case "OPEN_CITY_LOGIN": {
@@ -511,10 +577,11 @@ export default defineBackground(() => {
         await pingCityTabsForState();
         await new Promise((r) => setTimeout(r, 350));
         const [raw, localReceipts] = await Promise.all([
-          chrome.storage.local.get(STORAGE_CITY_KEY),
+          chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
           readLocalReceipts(),
         ]);
-        const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+        const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
+        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -525,7 +592,8 @@ export default defineBackground(() => {
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
           materials: normalizedMaterials,
-          connected: Boolean(cached?.session),
+          connected: isAuthenticatedSession(cached?.session),
+          handoff,
         };
       }
       case "READ_CITY_THUMB": {

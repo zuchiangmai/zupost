@@ -1,6 +1,7 @@
 import type {
   ChannelId,
   ChannelRunState,
+  CityBridgeBundle,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
@@ -34,6 +35,14 @@ export interface ClippedSnippet {
   readonly capturedAt: number;
 }
 
+export interface StudioHandoffState {
+  readonly handoffId: string;
+  readonly eventId?: string;
+  readonly draftId?: string;
+  readonly clipText?: string;
+  readonly createdAt: number;
+}
+
 export type ExtensionRequest =
   | { readonly type: "PING" }
   | { readonly type: "PROBE_SESSIONS"; readonly channels: readonly ChannelId[] }
@@ -42,7 +51,16 @@ export type ExtensionRequest =
   | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
   | { readonly type: "CONFIRM_CHANNEL_PUBLISHED"; readonly channel: ChannelId; readonly publishedUrl?: string }
   | { readonly type: "GET_DELIVERY_STATE" }
-  | { readonly type: "OPEN_STUDIO"; readonly eventId?: string; readonly draftId?: string; readonly clipText?: string }
+  | {
+      readonly type: "OPEN_STUDIO";
+      readonly eventId?: string;
+      readonly draftId?: string;
+      readonly draft?: CityDraftSummary;
+      readonly drafts?: readonly CityDraftSummary[];
+      readonly bundle?: CityBridgeBundle;
+      readonly clipText?: string;
+    }
+  | { readonly type: "CONSUME_STUDIO_HANDOFF"; readonly handoffId?: string }
   | { readonly type: "GET_CLIPS" }
   | { readonly type: "CLEAR_CLIP"; readonly id: string }
   | {
@@ -74,7 +92,9 @@ export type ExtensionResponse =
       readonly posted: readonly CityPostedNote[];
       readonly materials: readonly CityMaterialItem[];
       readonly connected?: boolean;
+      readonly handoff?: StudioHandoffState | null;
     }
+  | { readonly ok: true; readonly handoff: StudioHandoffState | null }
   | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: true; readonly dataUrl: string }
   | { readonly ok: true; readonly bytesBase64: string; readonly mime: string }
