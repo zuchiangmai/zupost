@@ -33,7 +33,14 @@ const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
 const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
 const STORAGE_HANDOFF_KEY = "zupost_studio_handoff_v1";
-const CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"];
+const BASE_CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*"];
+
+function getCityTabPatterns(): string[] {
+  const hosts = chrome.runtime.getManifest().host_permissions ?? [];
+  return hosts.includes("http://127.0.0.1/*")
+    ? [...BASE_CITY_TAB_PATTERNS, "http://127.0.0.1/*"]
+    : [...BASE_CITY_TAB_PATTERNS];
+}
 const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
 interface CachedCityPayload {
@@ -155,7 +162,7 @@ async function downscaleImageBytes(
   }
 }
 async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
-  return chrome.tabs.query({ url: CITY_TAB_PATTERNS });
+  return chrome.tabs.query({ url: getCityTabPatterns() });
 }
 
 async function sendBlobRequestToTab(

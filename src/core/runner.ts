@@ -8,6 +8,7 @@ import type {
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { getComposerAdapter } from "../adapters/registry.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
+import { hasChannelHostPermissions } from "./channel-permissions.ts";
 
 function waitForTabComplete(tabId: number, timeoutMs = 20000): Promise<void> {
   return new Promise((resolve) => {
@@ -75,14 +76,32 @@ export class SequentialRunner {
     for (const ch of channels) {
       const adapter = getComposerAdapter(ch);
       if (!adapter) continue;
-      const cookie = await chrome.cookies.get({
-        url: adapter.loginCookie.url,
-        name: adapter.loginCookie.name,
-      });
-      results.push({
-        channel: ch,
-        signedIn: Boolean(cookie && cookie.value.length > 0),
-      });
+      const granted = await hasChannelHostPermissions([ch]);
+      if (!granted) {
+        results.push({
+          channel: ch,
+          signedIn: false,
+          permissionGranted: false,
+        });
+        continue;
+      }
+      try {
+        const cookie = await chrome.cookies.get({
+          url: adapter.loginCookie.url,
+          name: adapter.loginCookie.name,
+        });
+        results.push({
+          channel: ch,
+          signedIn: Boolean(cookie && cookie.value.length > 0),
+          permissionGranted: true,
+        });
+      } catch {
+        results.push({
+          channel: ch,
+          signedIn: false,
+          permissionGranted: false,
+        });
+      }
     }
     return results;
   }
@@ -229,6 +248,16 @@ export class SequentialRunner {
         state: "stopped",
         code: "dom-changed",
         detail: `No adapter registered for ${channel}.`,
+      });
+      return;
+    }
+
+    const granted = await hasChannelHostPermissions([channel]);
+    if (!granted) {
+      this.patchState(channel, {
+        state: "stopped",
+        code: "not-signed-in",
+        detail: `Allow site access for ${adapter.label} and retry.`,
       });
       return;
     }

@@ -14,6 +14,7 @@ import type {
 export interface ChannelSessionInfo {
   readonly channel: ChannelId;
   readonly signedIn: boolean;
+  readonly permissionGranted?: boolean;
   readonly activeHandle?: string;
 }
 

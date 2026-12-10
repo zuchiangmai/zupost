@@ -45,7 +45,7 @@ export interface DistributeStudioProps {
   readonly onToggleFamily: (familyId: string) => void;
   readonly onChangeFormat: (familyId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
-  readonly onRecheckSessions: () => void;
+  readonly onRecheckSessions: (channel?: ChannelId) => void;
   readonly onStartDelivery: (channels: readonly ChannelId[]) => void;
   readonly onFocusTab: (channel: ChannelId) => void;
   readonly onConfirmPublished: (channel: ChannelId) => void;
@@ -162,6 +162,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const ch = fmt.channel;
     const checked = selectedFamilies.includes(family.id);
     const sess = sessions[ch];
+    const needsAuth = sess?.permissionGranted === false;
     const signedIn = sess ? sess.signedIn : false;
     const expected = expectedHandles[ch];
     const mismatch = Boolean(
@@ -176,9 +177,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const isCurrent = isRunningView && currentRunChannel === ch;
     const isActive = isRunningView ? isCurrent : focusFamilyId === family.id;
 
-    let subText = signedIn
-      ? `${sess?.activeHandle ? `@${sess.activeHandle.replace(/^@/, "")} · ` : ""}${t("dist.signedIn")}`
-      : t("dist.notSignedIn");
+    let subText = needsAuth
+      ? t("dist.authOnSend")
+      : signedIn
+        ? `${sess?.activeHandle ? `@${sess.activeHandle.replace(/^@/, "")} · ` : ""}${t("dist.signedIn")}`
+        : t("dist.notSignedIn");
     let statusCls = signedIn ? "" : "off";
     if (mismatch && expected) {
       subText = t("dist.accountMismatch", { expected });
@@ -223,7 +226,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               setFocusFamilyId(family.id);
             }}
           >
-            <span className={`zp-ch-box ${checked ? "on" : ""} ${!signedIn ? "disabled" : ""}`}>
+            <span className={`zp-ch-box ${checked ? "on" : ""} ${!signedIn && !needsAuth ? "disabled" : ""}`}>
               {checked ? "✓" : ""}
             </span>
           </button>
@@ -415,7 +418,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <span style={{ fontSize: 12.5, color: "var(--zp-ink-3)" }}>{formatLabel(focusFormat, locale)}</span>
         )}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <button type="button" className="zp-link-btn" onClick={onRecheckSessions}>
+          <button type="button" className="zp-link-btn" onClick={() => onRecheckSessions(focusChannel)}>
             {t("dist.recheck")}
           </button>
           {focusOverride ? (
@@ -429,7 +432,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
     const openLoginUrl = focusAdapter?.composeUrl ?? "https://x.com";
     const loginBanner =
-      focusSession && !focusSession.signedIn ? (
+      focusSession && focusSession.permissionGranted !== false && !focusSession.signedIn ? (
         <div className="zp-pc-warn">
           <span>
             {focusFamily.name} · {t("dist.notSignedIn")}

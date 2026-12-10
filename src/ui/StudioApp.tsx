@@ -23,6 +23,7 @@ import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
 } from "../core/deck-article.ts";
+import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
   groupVenueDraftPairs,
   hydrateVenueDraftPair,
@@ -1099,6 +1100,12 @@ export function StudioApp(): ReactNode {
   const handleStartDelivery = useCallback(
     async (channels: readonly ChannelId[]): Promise<void> => {
       if (channels.length === 0) return;
+      const granted = await requestChannelHostPermissions(channels);
+      if (!granted) {
+        showToast(t("dist.permDeclined"));
+        return;
+      }
+      void refreshSessions();
       const canonical = channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       for (const ch of channels) {
@@ -1147,6 +1154,7 @@ export function StudioApp(): ReactNode {
       citySession.viewerDid,
       currentWork,
       overrides,
+      refreshSessions,
       showToast,
       sourceRefs,
       t,
@@ -1351,7 +1359,13 @@ export function StudioApp(): ReactNode {
               return copy;
             })
           }
-          onRecheckSessions={() => void refreshSessions()}
+          onRecheckSessions={(ch) => {
+            if (ch) {
+              void requestChannelHostPermissions([ch]).then(() => void refreshSessions());
+            } else {
+              void refreshSessions();
+            }
+          }}
           onStartDelivery={(channels) => void handleStartDelivery(channels)}
           onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
           onConfirmPublished={(ch) =>
@@ -1361,8 +1375,15 @@ export function StudioApp(): ReactNode {
             })
           }
           onRetryChannel={(ch) =>
-            void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then((res) => {
-              if (res.ok && "run" in res) setActiveRun(res.run);
+            void requestChannelHostPermissions([ch]).then((granted) => {
+              if (!granted) {
+                showToast(t("dist.permDeclined"));
+                return;
+              }
+              void refreshSessions();
+              void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then((res) => {
+                if (res.ok && "run" in res) setActiveRun(res.run);
+              });
             })
           }
           onResetRunView={() => setActiveRun(null)}

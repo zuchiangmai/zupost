@@ -23,7 +23,7 @@ export function runChannelPreflight(input: {
   const override = job.overrides?.[channel];
   const issues: PreflightIssue[] = [];
 
-  if (session && !session.signedIn) {
+  if (session && session.permissionGranted !== false && !session.signedIn) {
     issues.push({
       channel,
       code: "not-signed-in",

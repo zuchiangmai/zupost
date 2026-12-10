@@ -23,6 +23,7 @@ import {
   startDeliveryJob,
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
+import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import { useLocale } from "./i18n.ts";
 
 const QUICK_VENUE_CHANNELS: readonly ChannelId[] = [
@@ -156,6 +157,11 @@ export function SidePanelApp(): ReactNode {
 
   const handlePrepareVenueDrafts = async (): Promise<void> => {
     if (!hydratedVenue || effectiveTargets.length === 0) return;
+    const granted = await requestChannelHostPermissions(effectiveTargets);
+    if (!granted) {
+      setSyncNotice(t("dist.permDeclined"));
+      return;
+    }
     setSyncNotice(t("city.syncing"));
     const job = buildVenuePublishJob({
       hydrated: hydratedVenue,
@@ -449,7 +455,12 @@ export function SidePanelApp(): ReactNode {
                 <button
                   type="button"
                   className="zp-link-btn"
-                  onClick={() => void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch })}
+                  onClick={() =>
+                    void requestChannelHostPermissions([ch]).then((granted) => {
+                      if (!granted) return;
+                      return sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch });
+                    })
+                  }
                 >
                   {t("sp.retry")}
                 </button>
