@@ -51,6 +51,16 @@ export interface CityEventOption {
   readonly place?: string;
 }
 
+export interface CityDeckSectionSummary {
+  readonly slide: number;
+  readonly t: number;
+  readonly timeMs: number;
+  readonly text: string;
+  readonly paragraphs: readonly string[];
+  readonly imageCid?: string;
+  readonly imageMime?: string;
+}
+
 export interface CityDraftSummary {
   readonly id: string;
   readonly format: "article" | "short";
@@ -61,6 +71,10 @@ export interface CityDraftSummary {
   readonly fromRefs?: readonly string[];
   readonly mediaCount: number;
   readonly updatedAt: number;
+  readonly deckSections?: readonly CityDeckSectionSummary[];
+  readonly assetCids?: readonly string[];
+  readonly assets?: readonly AssetRef[];
+  readonly pairedDraftId?: string;
 }
 
 export interface CityPostedReceipt {

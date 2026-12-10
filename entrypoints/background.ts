@@ -22,6 +22,7 @@ import { SequentialRunner } from "../src/core/runner.ts";
 const STORAGE_CLIPS_KEY = "zupost_clips_v1";
 const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
+const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
 const CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"];
 const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
@@ -44,12 +45,130 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function cityOriginFromHost(cityHost: string | undefined): string {
+  const clean = (cityHost ?? "").trim().replace(/\/+$/, "");
+  if (!clean) return "https://zuchiangmai.com";
+  if (clean.startsWith("https://") || clean.startsWith("http://")) return clean;
+  if (clean.startsWith("127.0.0.1") || clean.startsWith("localhost")) return `http://${clean}`;
+  return `https://${clean}`;
+}
+
+function normalizeMaterialUrls(
+  materials: readonly CityMaterialItem[],
+  cityHost: string | undefined,
+): readonly CityMaterialItem[] {
+  const origin = cityOriginFromHost(cityHost);
+  return materials.map((item) => {
+    let nextAsset = item.asset;
+    if (nextAsset && nextAsset.source.kind === "url" && nextAsset.source.url.startsWith("/")) {
+      nextAsset = {
+        ...nextAsset,
+        source: { kind: "url", url: `${origin}${nextAsset.source.url}` },
+      };
+    }
+    const inferredThumbCid =
+      item.thumbCid ??
+      (nextAsset && (nextAsset.mime.startsWith("image/") || item.kind === "image") ? nextAsset.cid : undefined);
+    const inferredThumbMime =
+      item.thumbMime ??
+      (nextAsset && (nextAsset.mime.startsWith("image/") || item.kind === "image") ? nextAsset.mime : undefined);
+    return {
+      ...item,
+      ...(nextAsset ? { asset: nextAsset } : {}),
+      ...(inferredThumbCid ? { thumbCid: inferredThumbCid } : {}),
+      ...(inferredThumbMime ? { thumbMime: inferredThumbMime } : {}),
+    };
+  });
+}
+
+async function downscaleImageBytes(
+  bytes: Uint8Array,
+  mime: string,
+  maxDim: number,
+): Promise<{ readonly bytes: Uint8Array; readonly mime: string }> {
+  if (
+    maxDim <= 0 ||
+    !mime.startsWith("image/") ||
+    typeof createImageBitmap !== "function" ||
+    typeof OffscreenCanvas === "undefined"
+  ) {
+    return { bytes, mime };
+  }
+  const safeCopy = new Uint8Array(bytes.byteLength);
+  safeCopy.set(bytes);
+  const blob = new Blob([safeCopy], { type: mime });
+  const bitmap = await createImageBitmap(blob).catch(() => null);
+  if (!bitmap) return { bytes, mime };
+  try {
+    const longest = Math.max(1, bitmap.width, bitmap.height);
+    if (longest <= maxDim && bytes.byteLength <= 180_000) {
+      return { bytes, mime };
+    }
+    const scale = Math.min(1, maxDim / longest);
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { bytes, mime };
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 });
+    const outBuf = await outBlob.arrayBuffer();
+    return { bytes: new Uint8Array(outBuf), mime: "image/jpeg" };
+  } catch {
+    return { bytes, mime };
+  } finally {
+    bitmap.close();
+  }
+}
+
 function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
   return typeof val === "object" && val !== null;
 }
 
 async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
   return chrome.tabs.query({ url: CITY_TAB_PATTERNS });
+}
+
+async function sendBlobRequestToTab(
+  tabId: number,
+  cid: string,
+  opts?: { readonly mime?: string; readonly maxDim?: number },
+): Promise<{ readonly bytesBase64: string; readonly mime: string } | undefined> {
+  const message = {
+    type: "CITY_RPC_READ_BLOB",
+    cid,
+    ...(opts?.mime ? { mime: opts.mime } : {}),
+    ...(opts?.maxDim ? { maxDim: opts.maxDim } : {}),
+  };
+  let resp: unknown;
+  try {
+    resp = await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    await ensureCityBridgeInjected(tabId);
+    resp = await chrome.tabs.sendMessage(tabId, message).catch(() => undefined);
+  }
+  if (
+    isRecord(resp) &&
+    resp.ok &&
+    isRecord(resp.data) &&
+    typeof resp.data.bytesBase64 === "string" &&
+    resp.data.bytesBase64.length > 0
+  ) {
+    return {
+      bytesBase64: resp.data.bytesBase64,
+      mime: typeof resp.data.mime === "string" ? resp.data.mime : opts?.mime ?? "image/jpeg",
+    };
+  }
+  return undefined;
 }
 
 async function readBlobFromCityTab(
@@ -64,24 +183,43 @@ async function readBlobFromCityTab(
   });
   for (const tab of ordered) {
     if (tab.id === undefined) continue;
+    const hit = await sendBlobRequestToTab(tab.id, cid, opts);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+async function readCachedLocalMediaBytes(cid: string): Promise<Uint8Array | undefined> {
+  if (typeof caches === "undefined") return undefined;
+  try {
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    const hit = await store.match(`https://zupost.local/media/${encodeURIComponent(cid)}`);
+    if (!hit) return undefined;
+    const buf = await hit.arrayBuffer();
+    return buf.byteLength > 0 ? new Uint8Array(buf) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchBlobFromCityHttp(
+  cid: string,
+  mime?: string,
+): Promise<{ readonly bytes: Uint8Array; readonly mime: string } | undefined> {
+  const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+  const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+  const origin = cityOriginFromHost(cached?.session.cityHost);
+  const exts = mime?.includes("png") ? ["png", "jpg"] : ["jpg", "png"];
+  for (const ext of exts) {
     try {
-      const resp: unknown = await chrome.tabs.sendMessage(tab.id, {
-        type: "CITY_RPC_READ_BLOB",
-        cid,
-        ...(opts?.mime ? { mime: opts.mime } : {}),
-        ...(opts?.maxDim ? { maxDim: opts.maxDim } : {}),
-      });
-      if (
-        isRecord(resp) &&
-        resp.ok &&
-        isRecord(resp.data) &&
-        typeof resp.data.bytesBase64 === "string" &&
-        resp.data.bytesBase64.length > 0
-      ) {
-        return {
-          bytesBase64: resp.data.bytesBase64,
-          mime: typeof resp.data.mime === "string" ? resp.data.mime : opts?.mime ?? "image/jpeg",
-        };
+      const url = `${origin}/.well-known/pol-social/media/${encodeURIComponent(cid)}.${ext}`;
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const contentType = res.headers.get("content-type") ?? mime ?? "image/jpeg";
+      if (!contentType.startsWith("image/") && !contentType.startsWith("video/")) continue;
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > 0) {
+        return { bytes: new Uint8Array(buf), mime: contentType };
       }
     } catch {
       continue;
@@ -171,8 +309,12 @@ async function readLocalReceipts(): Promise<readonly StoredLocalReceipt[]> {
 export default defineBackground(() => {
   const runner = new SequentialRunner({
     readBlobBytes: async (cid) => {
+      const localBytes = await readCachedLocalMediaBytes(cid);
+      if (localBytes) return localBytes;
       const res = await readBlobFromCityTab(cid);
-      return res ? base64ToBytes(res.bytesBase64) : undefined;
+      if (res) return base64ToBytes(res.bytesBase64);
+      const httpFallback = await fetchBlobFromCityHttp(cid);
+      return httpFallback?.bytes;
     },
     onReceipt: async (req: UpsertReceiptRequest) => {
       const prevList = await readLocalReceipts();
@@ -303,13 +445,14 @@ export default defineBackground(() => {
       case "BRIDGE_SYNC_CITY": {
         const localReceipts = await readLocalReceipts();
         const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
+        const normalizedMaterials = normalizeMaterialUrls(req.materials, req.session.cityHost);
         const payload: CachedCityPayload = {
           session: req.session,
           entities: req.entities ?? [],
           events: req.events ?? [],
           drafts: req.drafts ?? [],
           posted: mergedPosted,
-          materials: req.materials,
+          materials: normalizedMaterials,
           syncedAt: Date.now(),
         };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
@@ -337,6 +480,7 @@ export default defineBackground(() => {
         ]);
         const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
+        const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
           ok: true,
           session: cached?.session ?? null,
@@ -344,7 +488,7 @@ export default defineBackground(() => {
           events: cached?.events ?? [],
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
-          materials: cached?.materials ?? [],
+          materials: normalizedMaterials,
           connected: Boolean(cached?.session),
         };
       }
@@ -372,6 +516,7 @@ export default defineBackground(() => {
         ]);
         const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
+        const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
           ok: true,
           session: cached?.session ?? null,
@@ -379,17 +524,60 @@ export default defineBackground(() => {
           events: cached?.events ?? [],
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
-          materials: cached?.materials ?? [],
+          materials: normalizedMaterials,
           connected: Boolean(cached?.session),
         };
       }
       case "READ_CITY_THUMB": {
-        const blob = await readBlobFromCityTab(req.cid, {
+        const targetDim = req.maxDim ?? 360;
+        const tabBlob = await readBlobFromCityTab(req.cid, {
           ...(req.mime ? { mime: req.mime } : {}),
-          maxDim: req.maxDim ?? 320,
+          maxDim: targetDim,
         });
-        if (!blob) return { ok: false, error: "Thumbnail unavailable." };
-        return { ok: true, dataUrl: `data:${blob.mime};base64,${blob.bytesBase64}` };
+        if (tabBlob) {
+          if (tabBlob.bytesBase64.length > 240_000 && tabBlob.mime.startsWith("image/")) {
+            const rawBytes = base64ToBytes(tabBlob.bytesBase64);
+            const scaled = await downscaleImageBytes(rawBytes, tabBlob.mime, targetDim);
+            return { ok: true, dataUrl: `data:${scaled.mime};base64,${bytesToBase64(scaled.bytes)}` };
+          }
+          return { ok: true, dataUrl: `data:${tabBlob.mime};base64,${tabBlob.bytesBase64}` };
+        }
+        const httpBlob = await fetchBlobFromCityHttp(req.cid, req.mime);
+        if (httpBlob) {
+          const scaled = await downscaleImageBytes(httpBlob.bytes, httpBlob.mime, targetDim);
+          return { ok: true, dataUrl: `data:${scaled.mime};base64,${bytesToBase64(scaled.bytes)}` };
+        }
+        return { ok: false, error: "Thumbnail unavailable." };
+      }
+      case "READ_CITY_BLOB": {
+        const localBytes = await readCachedLocalMediaBytes(req.cid);
+        if (localBytes) {
+          return {
+            ok: true,
+            bytesBase64: bytesToBase64(localBytes),
+            mime: req.mime ?? "application/octet-stream",
+          };
+        }
+        const tabBlob = await readBlobFromCityTab(
+          req.cid,
+          req.mime ? { mime: req.mime } : undefined,
+        );
+        if (tabBlob) {
+          return {
+            ok: true,
+            bytesBase64: tabBlob.bytesBase64,
+            mime: tabBlob.mime,
+          };
+        }
+        const httpBlob = await fetchBlobFromCityHttp(req.cid, req.mime);
+        if (httpBlob) {
+          return {
+            ok: true,
+            bytesBase64: bytesToBase64(httpBlob.bytes),
+            mime: httpBlob.mime,
+          };
+        }
+        return { ok: false, error: "Blob unavailable." };
       }
     }
   }

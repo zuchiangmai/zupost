@@ -1,38 +1,41 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
-import { fetchCityThumbnail } from "../core/pol-bridge.ts";
+import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
 
 export function MaterialThumbChip(props: {
   readonly item: CityMaterialItem;
   readonly fallbackTitle: string;
+  readonly cityHost?: string;
   readonly onClick: () => void;
 }): ReactNode {
-  const { item, fallbackTitle, onClick } = props;
+  const { item, fallbackTitle, cityHost = "zuchiangmai.com", onClick } = props;
   const [thumb, setThumb] = useState<string | null>(null);
-  const label = cleanMaterialTitle(item.title, fallbackTitle).slice(0, 16);
+  const cleaned = cleanMaterialTitle(item.title, "");
+  const label = (cleaned || item.eventTitle || fallbackTitle).slice(0, 18);
 
   useEffect(() => {
     let active = true;
-    if (item.asset?.source.kind === "url") {
-      setThumb(item.asset.source.url);
-      return;
-    }
-    const cid = item.thumbCid ?? item.asset?.cid;
-    if (!cid) return;
-    void fetchCityThumbnail(cid, item.thumbMime ?? item.asset?.mime, 160).then((url) => {
+    setThumb(null);
+    void resolveMaterialPreviewUrl(item, 180, cityHost).then((url) => {
       if (active && url) setThumb(url);
     });
     return () => {
       active = false;
     };
-  }, [item]);
+  }, [cityHost, item]);
 
   return (
     <button type="button" className="zp-mini-asset" onClick={onClick}>
       {thumb ? (
-        <img className="zp-mini-swatch" src={thumb} alt={label} loading="lazy" />
+        <img
+          className="zp-mini-swatch"
+          src={thumb}
+          alt={label}
+          loading="lazy"
+          onError={() => setThumb(null)}
+        />
       ) : (
         <span className="zp-mini-swatch" aria-hidden="true" />
       )}

@@ -29,6 +29,7 @@ export interface WorkspaceHubProps {
   readonly locale: Locale;
   readonly activeTab: HubTab;
   readonly initialEventId?: string;
+  readonly initialAssetCategory?: "photos" | "decks" | "audio";
   readonly cityConnected: boolean;
   readonly session: CityIdentitySession;
   readonly entities: readonly CityEntityOption[];
@@ -56,6 +57,7 @@ export interface WorkspaceHubProps {
   readonly onTogglePick: (item: CityMaterialItem) => void;
   readonly onClearPick: () => void;
   readonly onWriteWithPicked: () => void;
+  readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
 }
 
 function formatDate(ts: number): string {
@@ -71,6 +73,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     locale,
     activeTab,
     initialEventId,
+    initialAssetCategory,
     cityConnected,
     session,
     entities,
@@ -98,10 +101,11 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     onTogglePick,
     onClearPick,
     onWriteWithPicked,
+    onQuickConvertToArticle,
   } = props;
 
   const [query, setQuery] = useState("");
-  const [assetTab, setAssetTab] = useState<"photos" | "decks" | "audio">("photos");
+  const [assetTab, setAssetTab] = useState<"photos" | "decks" | "audio">(initialAssetCategory ?? "photos");
   const [eventFilter, setEventFilter] = useState(initialEventId || "all");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
@@ -396,6 +400,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                                 key={item.id}
                                 item={item}
                                 fallbackTitle={t("studio.untitled")}
+                                cityHost={session.cityHost}
                                 onClick={() => onOpenLightbox(item, usedItems)}
                               />
                             ))}
@@ -473,6 +478,8 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
                 <AssetGrid
                   items={filteredMaterials}
+                  cityDrafts={cityDrafts}
+                  cityHost={session.cityHost}
                   compact={false}
                   assetTab={assetTab}
                   groupBy={selectedDateKey !== "all" ? "calendar" : "event"}
@@ -480,6 +487,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                   t={t}
                   onOpenLightbox={onOpenLightbox}
                   onTogglePick={onTogglePick}
+                  {...(onQuickConvertToArticle ? { onQuickConvertToArticle } : {})}
                 />
 
                 {pickedIds.length > 0 ? (

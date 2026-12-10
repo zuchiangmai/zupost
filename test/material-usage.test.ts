@@ -78,8 +78,13 @@ test("buildMaterialUsageIndex tracks unused, draft, and published asset provenan
   assert.equal(u3.status, "unused");
 });
 
-test("cleanMaterialTitle strips raw camera filenames cleanly", () => {
+test("cleanMaterialTitle strips raw camera and date-prefixed filenames down to fallback", () => {
+  assert.equal(cleanMaterialTitle("DSC04819.JPG", ""), "");
+  assert.equal(cleanMaterialTitle("20261208-DSC04819.jpg", ""), "");
+  assert.equal(cleanMaterialTitle("PXL_20261208_142233.jpg", ""), "");
+  assert.equal(cleanMaterialTitle("_DSC1234.JPG", ""), "");
+  assert.equal(cleanMaterialTitle("media.jpg", ""), "");
   assert.equal(cleanMaterialTitle("DSC04819.JPG", "Photo"), "Photo");
-  assert.equal(cleanMaterialTitle("20261208-DSC04819.jpg", "Photo"), "12/08 DSC04819");
-  assert.equal(cleanMaterialTitle("Roundtable Overview.png", "Photo"), "Roundtable Overview");
+  assert.equal(cleanMaterialTitle("Roundtable Overview.png", ""), "Roundtable Overview");
+  assert.equal(cleanMaterialTitle("90 天血糖与 ApoB 核心结论", ""), "90 天血糖与 ApoB 核心结论");
 });

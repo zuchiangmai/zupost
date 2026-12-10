@@ -15,6 +15,12 @@ import type {
   ExtensionRequest,
   ExtensionResponse,
 } from "../contracts/messages.ts";
+import { buildDemoCityBundle } from "./demo-seed.ts";
+
+function isDemoPreviewMode(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("demo") === "1";
+}
 
 export const EMPTY_CITY_SESSION: CityIdentitySession = {
   cityHost: "zuchiangmai.com",
@@ -27,8 +33,97 @@ export const EMPTY_CITY_SESSION: CityIdentitySession = {
   expectedHandles: {},
 };
 
+const THUMB_CACHE_STORAGE_NAME = "zupost-thumbs-v1";
+const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
+const MAX_CONCURRENT_THUMB_READS = 6;
+
 const thumbCache = new Map<string, string>();
 const thumbInflight = new Map<string, Promise<string | null>>();
+const inlineBlobUrls = new Map<string, string>();
+let activeThumbReads = 0;
+const thumbQueue: Array<() => void> = [];
+
+function acquireThumbSlot(): Promise<void> {
+  if (activeThumbReads < MAX_CONCURRENT_THUMB_READS) {
+    activeThumbReads += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    thumbQueue.push(() => {
+      activeThumbReads += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseThumbSlot(): void {
+  activeThumbReads = Math.max(0, activeThumbReads - 1);
+  const next = thumbQueue.shift();
+  if (next) next();
+}
+
+function thumbBucketDim(maxDim: number): number {
+  if (maxDim <= 200) return 200;
+  if (maxDim <= 480) return 420;
+  return 1280;
+}
+
+function thumbCacheUrl(key: string): string {
+  return `https://zupost.local/thumb/${encodeURIComponent(key)}`;
+}
+
+async function readPersistentThumb(key: string): Promise<string | null> {
+  if (typeof caches === "undefined") return null;
+  try {
+    const store = await caches.open(THUMB_CACHE_STORAGE_NAME);
+    const hit = await store.match(thumbCacheUrl(key));
+    if (!hit) return null;
+    const blob = await hit.blob();
+    if (blob.size === 0) return null;
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistentThumb(key: string, dataUrl: string): Promise<string> {
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    if (blob.size === 0) return dataUrl;
+    if (typeof caches !== "undefined") {
+      const store = await caches.open(THUMB_CACHE_STORAGE_NAME);
+      await store.put(
+        thumbCacheUrl(key),
+        new Response(blob, { headers: { "content-type": blob.type || "image/jpeg" } }),
+      );
+    }
+    return URL.createObjectURL(blob);
+  } catch {
+    return dataUrl;
+  }
+}
+
+export function normalizeCityAssetUrl(rawUrl: string, cityHost = "zuchiangmai.com"): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("data:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://")
+  ) {
+    return trimmed;
+  }
+  const cleanHost = cityHost.trim().replace(/\/+$/, "") || "zuchiangmai.com";
+  const origin =
+    cleanHost.startsWith("https://") || cleanHost.startsWith("http://")
+      ? cleanHost
+      : cleanHost.startsWith("127.0.0.1") || cleanHost.startsWith("localhost")
+        ? `http://${cleanHost}`
+        : `https://${cleanHost}`;
+  return trimmed.startsWith("/") ? `${origin}${trimmed}` : `${origin}/${trimmed}`;
+}
 
 function hasChromeRuntime(): boolean {
   return typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
@@ -74,6 +169,9 @@ export async function fetchCityBridgeState(): Promise<{
   readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
 }> {
+  if (isDemoPreviewMode()) {
+    return { bundle: buildDemoCityBundle(), connected: true };
+  }
   const res = await sendExtensionRequest({ type: "GET_CACHED_CITY" });
   if (res.ok && "session" in res && res.session) {
     const entities = res.entities.length > 0 ? res.entities : buildFallbackEntities(res.session);
@@ -108,6 +206,9 @@ export async function refreshCityBridgeState(): Promise<{
   readonly connected: boolean;
   readonly runtimeAvailable: boolean;
 }> {
+  if (isDemoPreviewMode()) {
+    return { bundle: buildDemoCityBundle(), connected: true, runtimeAvailable: true };
+  }
   if (!hasChromeRuntime()) {
     return {
       bundle: {
@@ -167,37 +268,182 @@ export async function openCityLoginTab(cityUrl?: string): Promise<boolean> {
   return res.ok;
 }
 
-export async function fetchCityThumbnail(cid: string, mime?: string, maxDim = 320): Promise<string | null> {
+export async function fetchCityThumbnail(cid: string, mime?: string, maxDim = 360): Promise<string | null> {
   if (!cid) return null;
-  const cached = thumbCache.get(cid);
+  const bucket = thumbBucketDim(maxDim);
+  const cacheKey = `${cid}:${bucket}`;
+  const cached = thumbCache.get(cacheKey);
   if (cached) return cached;
-  const pending = thumbInflight.get(cid);
+  const pending = thumbInflight.get(cacheKey);
   if (pending) return pending;
 
   const task = (async (): Promise<string | null> => {
-    const res = await sendExtensionRequest({
-      type: "READ_CITY_THUMB",
-      cid,
-      ...(mime ? { mime } : {}),
-      maxDim,
-    });
+    const persisted = await readPersistentThumb(cacheKey);
+    if (persisted) {
+      thumbCache.set(cacheKey, persisted);
+      return persisted;
+    }
+    if (!hasChromeRuntime()) return null;
+
+    await acquireThumbSlot();
+    let res: ExtensionResponse;
+    try {
+      res = await sendExtensionRequest({
+        type: "READ_CITY_THUMB",
+        cid,
+        ...(mime ? { mime } : {}),
+        maxDim: bucket,
+      });
+    } finally {
+      releaseThumbSlot();
+    }
+
     if (res.ok && "dataUrl" in res && res.dataUrl) {
-      thumbCache.set(cid, res.dataUrl);
-      if (thumbCache.size > 160) {
+      const objectUrl = await writePersistentThumb(cacheKey, res.dataUrl);
+      thumbCache.set(cacheKey, objectUrl);
+      if (thumbCache.size > 360) {
         const firstKey = thumbCache.keys().next().value;
-        if (firstKey) thumbCache.delete(firstKey);
+        if (firstKey) {
+          const oldUrl = thumbCache.get(firstKey);
+          if (oldUrl && oldUrl.startsWith("blob:")) {
+            URL.revokeObjectURL(oldUrl);
+          }
+          thumbCache.delete(firstKey);
+        }
       }
-      return res.dataUrl;
+      return objectUrl;
     }
     return null;
   })();
 
-  thumbInflight.set(cid, task);
+  thumbInflight.set(cacheKey, task);
   try {
     return await task;
   } finally {
-    thumbInflight.delete(cid);
+    thumbInflight.delete(cacheKey);
   }
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function localMediaCacheUrl(cid: string): string {
+  return `https://zupost.local/media/${encodeURIComponent(cid)}`;
+}
+
+export async function storeLocalMediaBytes(
+  cid: string,
+  bytes: Uint8Array,
+  mime: string,
+): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const existing = inlineBlobUrls.get(cid);
+  const objectUrl = existing ?? URL.createObjectURL(blob);
+  inlineBlobUrls.set(cid, objectUrl);
+  if (typeof caches !== "undefined") {
+    try {
+      const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+      await store.put(
+        localMediaCacheUrl(cid),
+        new Response(blob, { headers: { "content-type": mime } }),
+      );
+    } catch {
+      return objectUrl;
+    }
+  }
+  return objectUrl;
+}
+
+export async function readLocalMediaObjectUrl(cid: string): Promise<string | null> {
+  const mem = inlineBlobUrls.get(cid);
+  if (mem) return mem;
+  if (typeof caches === "undefined") return null;
+  try {
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    const hit = await store.match(localMediaCacheUrl(cid));
+    if (!hit) return null;
+    const blob = await hit.blob();
+    if (blob.size === 0) return null;
+    const url = URL.createObjectURL(blob);
+    inlineBlobUrls.set(cid, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCityBlobBytes(
+  cid: string,
+  mime?: string,
+  cityHost = "zuchiangmai.com",
+): Promise<Uint8Array | undefined> {
+  if (!cid) return undefined;
+  if (hasChromeRuntime()) {
+    const res = await sendExtensionRequest({
+      type: "READ_CITY_BLOB",
+      cid,
+      ...(mime ? { mime } : {}),
+    });
+    if (res.ok && "bytesBase64" in res && res.bytesBase64) {
+      return base64ToUint8Array(res.bytesBase64);
+    }
+  }
+  try {
+    const ext = mime?.includes("pdf") ? "pdf" : mime?.includes("png") ? "png" : "jpg";
+    const url = normalizeCityAssetUrl(`/.well-known/pol-social/media/${encodeURIComponent(cid)}.${ext}`, cityHost);
+    const resp = await fetch(url);
+    if (!resp.ok) return undefined;
+    const buf = await resp.arrayBuffer();
+    return buf.byteLength > 0 ? new Uint8Array(buf) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveMaterialPreviewUrl(
+  item: CityMaterialItem,
+  maxDim = 360,
+  cityHost = "zuchiangmai.com",
+): Promise<string | null> {
+  const src = item.asset?.source;
+  if (src?.kind === "inline") {
+    const key = item.asset?.cid ?? item.id;
+    return storeLocalMediaBytes(key, src.bytes, item.asset?.mime ?? "image/jpeg");
+  }
+  if (src?.kind === "url") {
+    if (src.url.startsWith("data:") || src.url.startsWith("blob:")) {
+      return src.url;
+    }
+    if (src.url.startsWith("https://zupost.local/media/") && item.asset?.cid) {
+      const localHit = await readLocalMediaObjectUrl(item.asset.cid);
+      if (localHit) return localHit;
+    }
+  }
+  const cid =
+    item.thumbCid ??
+    (item.asset && (item.asset.mime.startsWith("image/") || item.kind === "image") ? item.asset.cid : undefined);
+  const mime = item.thumbMime ?? item.asset?.mime;
+  if (cid) {
+    const localHit = await readLocalMediaObjectUrl(cid);
+    if (localHit) return localHit;
+    const bridged = await fetchCityThumbnail(cid, mime, maxDim);
+    if (bridged) return bridged;
+  }
+  if (src?.kind === "url" && src.url) {
+    const normalized = normalizeCityAssetUrl(src.url, cityHost);
+    if (normalized.startsWith("https://") || normalized.startsWith("http://")) {
+      return normalized;
+    }
+  }
+  return null;
 }
 
 export function subscribeCityBridgeUpdates(onUpdate: (bundle: CityBridgeBundle) => void): () => void {
@@ -231,7 +477,8 @@ export function subscribeCityBridgeUpdates(onUpdate: (bundle: CityBridgeBundle) 
 export async function probeChannelSessions(channels: readonly string[]): Promise<readonly ChannelSessionInfo[]> {
   const res = await sendExtensionRequest({ type: "PROBE_SESSIONS", channels });
   if (res.ok && "sessions" in res) return res.sessions;
-  return channels.map((ch) => ({ channel: ch, signedIn: ch === "x" || ch === "substack" || ch === "linkedin" }));
+  const signedSet = new Set(["substack", "substack-note", "x-article", "x", "x-long", "linkedin", "linkedin-article"]);
+  return channels.map((ch) => ({ channel: ch, signedIn: signedSet.has(ch) }));
 }
 
 export async function startDeliveryJob(job: PublishJob): Promise<ActiveDeliveryRun | null> {

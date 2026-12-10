@@ -1,12 +1,34 @@
-import { type ReactNode, useEffect, useState } from "react";
-import type { CityMaterialItem } from "../contracts/composer.ts";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { AssetRef, CityDraftSummary, CityMaterialItem } from "../contracts/composer.ts";
+import {
+  buildResolvedDeckChapters,
+  collectDeckSlideImageMap,
+  findMatchingCityDraftForDeck,
+  isDistinctChapterHeading,
+  type ResolvedDeckChapter,
+  resolveDeckSlideFileRef,
+  resolveSlideVisualUrl,
+} from "../core/deck-article.ts";
+import { openDeckSlides, type OpenedDeckSlides } from "../core/deck-slides.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
-import { fetchCityThumbnail } from "../core/pol-bridge.ts";
+import {
+  fetchCityBlobBytes,
+  localMediaCacheUrl,
+  resolveMaterialPreviewUrl,
+  storeLocalMediaBytes,
+} from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
+
+export interface PreloadedDeckContext {
+  readonly chapters: readonly ResolvedDeckChapter[];
+  readonly openedDeck?: OpenedDeckSlides;
+}
 
 export interface AssetLightboxProps {
   readonly item: CityMaterialItem;
   readonly siblings: readonly CityMaterialItem[];
+  readonly cityDrafts?: readonly CityDraftSummary[];
+  readonly cityHost?: string;
   readonly picked: boolean;
   readonly mode: "hub" | "editor" | "distribute";
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
@@ -14,9 +36,12 @@ export interface AssetLightboxProps {
   readonly onClose: () => void;
   readonly onTogglePick: (item: CityMaterialItem) => void;
   readonly onWriteWith: (item: CityMaterialItem) => void;
-  readonly onConvertToArticle: (item: CityMaterialItem) => void;
+  readonly onConvertToArticle: (item: CityMaterialItem, preloaded?: PreloadedDeckContext) => Promise<void> | void;
+  readonly onConvertToThread?: (item: CityMaterialItem, preloaded?: PreloadedDeckContext) => Promise<void> | void;
   readonly onSetCover?: (item: CityMaterialItem) => void;
   readonly onInsertBody?: (item: CityMaterialItem) => void;
+  readonly onClipText?: (text: string, item: CityMaterialItem) => void;
+  readonly onInsertRenderedSlide?: (asset: AssetRef, previewUrl: string, item: CityMaterialItem) => void;
   readonly onMakeQuoteCard?: (item: CityMaterialItem) => void;
 }
 
@@ -33,6 +58,8 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
   const {
     item,
     siblings,
+    cityDrafts = [],
+    cityHost = "zuchiangmai.com",
     picked,
     mode,
     t,
@@ -41,46 +68,418 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     onTogglePick,
     onWriteWith,
     onConvertToArticle,
+    onConvertToThread,
     onSetCover,
     onInsertBody,
+    onClipText,
+    onInsertRenderedSlide,
     onMakeQuoteCard,
   } = props;
 
+  const isDeck = item.kind === "deck";
+  const matchedDraft = useMemo(
+    () => findMatchingCityDraftForDeck(item, cityDrafts),
+    [cityDrafts, item],
+  );
+  const slideImages = useMemo(
+    () => collectDeckSlideImageMap(item, matchedDraft),
+    [item, matchedDraft],
+  );
+
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [slidePage, setSlidePage] = useState<number>(1);
+  const [slideImageUrl, setSlideImageUrl] = useState<string | null>(null);
+  const [openedDeck, setOpenedDeck] = useState<OpenedDeckSlides | undefined>(undefined);
+  const [loadingSlides, setLoadingSlides] = useState<boolean>(false);
+  const [converting, setConverting] = useState<boolean>(false);
+
+  const slideCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const pos = Math.max(0, siblings.findIndex((s) => s.id === item.id));
   const prevItem = siblings.length > 1 ? siblings[(pos - 1 + siblings.length) % siblings.length] : undefined;
   const nextItem = siblings.length > 1 ? siblings[(pos + 1) % siblings.length] : undefined;
-  const title = cleanMaterialTitle(item.title, t("studio.untitled"));
+
+  const cleanedTitle = cleanMaterialTitle(matchedDraft?.title || item.title, "");
+  const title =
+    cleanedTitle ||
+    (item.kind === "image"
+      ? item.eventTitle || formatDate(item.at) || t("hub.catPhotos")
+      : t("studio.untitled"));
   const isVisual = item.kind === "image" || Boolean(item.thumbCid);
 
   useEffect(() => {
+    setSlidePage(1);
+    setSlideImageUrl(null);
+    setConverting(false);
+  }, [item.id]);
+
+  useEffect(() => {
+    if (isDeck) return;
     let active = true;
     setPreviewUrl(null);
-    const cid = item.thumbCid ?? item.asset?.cid;
-    if (item.asset?.source.kind === "url") {
-      setPreviewUrl(item.asset.source.url);
-      return;
-    }
-    if (!cid) return;
-    void fetchCityThumbnail(cid, item.thumbMime ?? item.asset?.mime, 1200).then((url) => {
+    void resolveMaterialPreviewUrl(item, 1280, cityHost).then((url) => {
       if (active && url) setPreviewUrl(url);
     });
     return () => {
       active = false;
     };
-  }, [item]);
+  }, [cityHost, isDeck, item]);
+
+  useEffect(() => {
+    if (!isDeck) {
+      setOpenedDeck(undefined);
+      setLoadingSlides(false);
+      return;
+    }
+    const docRef = resolveDeckSlideFileRef(item, matchedDraft);
+    if (!docRef) {
+      setOpenedDeck(undefined);
+      setLoadingSlides(false);
+      return;
+    }
+    let cancelled = false;
+    let loadedDeck: OpenedDeckSlides | undefined;
+    setOpenedDeck(undefined);
+    setLoadingSlides(true);
+
+    void fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost)
+      .then(async (bytes) => {
+        if (!bytes || cancelled) return;
+        loadedDeck = await openDeckSlides(bytes, docRef.mime);
+        if (cancelled) {
+          loadedDeck?.close();
+          return;
+        }
+        setOpenedDeck(loadedDeck);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSlides(false);
+      });
+
+    return () => {
+      cancelled = true;
+      loadedDeck?.close();
+    };
+  }, [cityHost, isDeck, item, matchedDraft]);
+
+  const chapters = useMemo(
+    () =>
+      isDeck
+        ? buildResolvedDeckChapters({
+            item,
+            ...(matchedDraft ? { matchedDraft } : {}),
+            ...(openedDeck ? { slideTexts: openedDeck.slideTexts } : {}),
+            ...(openedDeck ? { totalPages: openedDeck.count } : {}),
+          })
+        : [],
+    [isDeck, item, matchedDraft, openedDeck],
+  );
+
+  const totalPages = useMemo(() => {
+    if (!isDeck) return 1;
+    const maxChapterSlide = chapters.reduce((m, c) => Math.max(m, c.slide), 1);
+    return Math.max(1, openedDeck?.count ?? 0, item.deckPages ?? 0, slideImages.size, maxChapterSlide);
+  }, [chapters, isDeck, item.deckPages, openedDeck?.count, slideImages.size]);
+
+  useEffect(() => {
+    if (!isDeck || !openedDeck || !slideCanvasRef.current) return;
+    void openedDeck.drawToCanvas(slidePage, slideCanvasRef.current, 920).catch(() => {});
+  }, [isDeck, openedDeck, slidePage]);
+
+  useEffect(() => {
+    if (!isDeck || openedDeck) return;
+    let active = true;
+    setSlideImageUrl(null);
+    const targetPage = slideImages.has(slidePage) ? slidePage : 1;
+    if (slideImages.has(targetPage)) {
+      void resolveSlideVisualUrl(targetPage, slideImages, cityHost, 1280).then((url) => {
+        if (active && url) setSlideImageUrl(url);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [cityHost, isDeck, openedDeck, slideImages, slidePage]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") onClose();
-      else if (ev.key === "ArrowLeft" && prevItem) onNavigate(prevItem);
+      if (ev.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (isDeck && totalPages > 1) {
+        if (ev.key === "ArrowLeft") setSlidePage((p) => Math.max(1, p - 1));
+        else if (ev.key === "ArrowRight") setSlidePage((p) => Math.min(totalPages, p + 1));
+        return;
+      }
+      if (ev.key === "ArrowLeft" && prevItem) onNavigate(prevItem);
       else if (ev.key === "ArrowRight" && nextItem) onNavigate(nextItem);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [nextItem, onClose, onNavigate, prevItem]);
+  }, [isDeck, nextItem, onClose, onNavigate, prevItem, totalPages]);
 
-  const quotePreview = item.inlineQuotes?.[0]?.text ?? item.excerpt ?? "";
+  const activeChapterForSlide =
+    chapters.find((c) => c.slide === slidePage) ??
+    chapters.find((c) => c.slide <= slidePage) ??
+    chapters[0];
+
+  const handleInsertCurrentSlide = async (): Promise<void> => {
+    if (!onInsertRenderedSlide) return;
+    setConverting(true);
+    try {
+      if (openedDeck) {
+        const rendered = await openedDeck.renderSlideJpeg(slidePage, 1600);
+        if (rendered) {
+          const cid = `deck-slide-${item.id}-p${slidePage}`;
+          const url = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
+          const asset: AssetRef = {
+            cid,
+            name: `${title} - P${slidePage}.jpg`,
+            mime: "image/jpeg",
+            size: rendered.bytes.byteLength,
+            width: rendered.width,
+            height: rendered.height,
+            origin: "local",
+            fromRef: item.ref,
+            source: { kind: "url", url: localMediaCacheUrl(cid) },
+          };
+          onInsertRenderedSlide(asset, url, item);
+          return;
+        }
+      }
+      const existing = slideImages.get(slidePage) ?? slideImages.get(1);
+      if (existing && slideImageUrl) {
+        onInsertRenderedSlide({ ...existing, fromRef: item.ref }, slideImageUrl, item);
+      }
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const runDeckConvert = async (target: "article" | "thread"): Promise<void> => {
+    setConverting(true);
+    try {
+      const ctx: PreloadedDeckContext = {
+        chapters,
+        ...(openedDeck ? { openedDeck } : {}),
+      };
+      if (target === "thread" && onConvertToThread) {
+        await onConvertToThread(item, ctx);
+      } else {
+        await onConvertToArticle(item, ctx);
+      }
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  if (isDeck) {
+    return (
+      <div className="zp-modal-scrim" onClick={onClose}>
+        <div
+          className="zp-modal-card deck-wide"
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          onClick={(ev) => ev.stopPropagation()}
+        >
+          <div className="zp-deck-stage">
+            <div className="zp-deck-frame">
+              {openedDeck ? (
+                <canvas ref={slideCanvasRef} className="zp-deck-canvas" />
+              ) : slideImageUrl ? (
+                <img
+                  className="zp-deck-slide-img"
+                  src={slideImageUrl}
+                  alt={`${title} · P${slidePage}`}
+                  onError={() => setSlideImageUrl(null)}
+                />
+              ) : (
+                <div className="zp-deck-fallback-slide">
+                  <div className="zp-deck-fallback-kicker">
+                    {loadingSlides ? t("modal.loadingSlides") : `${item.eventTitle ?? "ZuChiangMai"} · P${slidePage}`}
+                  </div>
+                  <div className="zp-deck-fallback-title">
+                    {activeChapterForSlide &&
+                    isDistinctChapterHeading(activeChapterForSlide.heading, title, activeChapterForSlide.paragraphs)
+                      ? activeChapterForSlide.heading
+                      : title}
+                  </div>
+                  {activeChapterForSlide?.paragraphs[0] ? (
+                    <div className="zp-deck-fallback-body">
+                      {activeChapterForSlide.paragraphs[0].slice(0, 180)}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              <span className="zp-deck-page-pill">
+                P{slidePage} / {totalPages}
+              </span>
+            </div>
+
+            <div className="zp-deck-controls">
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="zp-ghost"
+                  disabled={slidePage <= 1}
+                  onClick={() => setSlidePage((p) => Math.max(1, p - 1))}
+                >
+                  {t("modal.prevSlide")}
+                </button>
+                <button
+                  type="button"
+                  className="zp-ghost"
+                  disabled={slidePage >= totalPages}
+                  onClick={() => setSlidePage((p) => Math.min(totalPages, p + 1))}
+                >
+                  {t("modal.nextSlide")}
+                </button>
+              </div>
+              {mode === "editor" && onInsertRenderedSlide && (openedDeck || slideImageUrl) ? (
+                <button
+                  type="button"
+                  className="zp-link-btn accent"
+                  disabled={converting}
+                  onClick={() => void handleInsertCurrentSlide()}
+                >
+                  {t("modal.insertSlide")}
+                </button>
+              ) : (
+                <span style={{ fontSize: 12, color: "var(--zp-ink-3)" }}>
+                  {t("modal.deckMeta", { pages: totalPages, chapters: chapters.length })}
+                </span>
+              )}
+            </div>
+
+            {totalPages > 1 ? (
+              <div className="zp-deck-filmstrip">
+                {Array.from({ length: Math.min(totalPages, 30) }, (_, idx) => idx + 1).map((page) => (
+                  <button
+                    key={page}
+                    type="button"
+                    className={`zp-film-pill ${page === slidePage ? "on" : ""}`}
+                    onClick={() => setSlidePage(page)}
+                  >
+                    P{page}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="zp-deck-reader">
+            <div className="zp-deck-reader-head">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                {item.eventTitle ? (
+                  <div style={{ fontSize: 12, fontWeight: 620, color: "var(--zp-accent)", marginBottom: 3 }}>
+                    {item.eventTitle}
+                  </div>
+                ) : null}
+                <h2 className="zp-deck-h2">{title}</h2>
+                <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", marginTop: 4 }}>
+                  {[
+                    formatDate(item.at),
+                    item.authorName,
+                    t("modal.deckMeta", { pages: totalPages, chapters: chapters.length }),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <button type="button" className="zp-ghost" onClick={onClose} aria-label="Close">
+                ✕
+              </button>
+            </div>
+
+            <div className="zp-deck-chapters">
+              <div className="zp-deck-chapters-label">
+                {t("modal.chaptersHead", { count: chapters.length })}
+              </div>
+              {chapters.map((ch) => {
+                const synced = ch.slide === slidePage;
+                const showH = isDistinctChapterHeading(ch.heading, title, ch.paragraphs);
+                const fullChapterText = [
+                  ...(showH ? [ch.heading] : []),
+                  ...ch.paragraphs,
+                ].join("\n\n");
+                return (
+                  <div
+                    key={`${ch.index}-${ch.slide}`}
+                    className={`zp-chapter-card ${synced ? "synced" : ""}`}
+                    onClick={() => setSlidePage(Math.min(totalPages, Math.max(1, ch.slide)))}
+                  >
+                    <div className="zp-chapter-top">
+                      <button
+                        type="button"
+                        className={`zp-slide-jump ${synced ? "on" : ""}`}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSlidePage(Math.min(totalPages, Math.max(1, ch.slide)));
+                        }}
+                      >
+                        P{ch.slide} · {ch.timeLabel}
+                      </button>
+                      {onClipText ? (
+                        <button
+                          type="button"
+                          className="zp-chapter-clip"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onClipText(fullChapterText, item);
+                          }}
+                        >
+                          {t("modal.clipChapter")}
+                        </button>
+                      ) : null}
+                    </div>
+                    {showH ? <div className="zp-chapter-h">{ch.heading}</div> : null}
+                    {ch.paragraphs.map((para, pIdx) => (
+                      <p key={`${ch.index}-p-${pIdx}`} className="zp-chapter-p">
+                        {para}
+                      </p>
+                    ))}
+                    {ch.quote ? <blockquote className="zp-chapter-q">{ch.quote}</blockquote> : null}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="zp-modal-actions">
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {mode === "hub" ? (
+                  <button type="button" className="zp-link-btn" onClick={() => onTogglePick(item)}>
+                    {picked ? t("modal.removePick") : t("modal.addPick")}
+                  </button>
+                ) : null}
+                {onConvertToThread ? (
+                  <button
+                    type="button"
+                    className="zp-ghost"
+                    disabled={converting}
+                    onClick={() => void runDeckConvert("thread")}
+                  >
+                    {t("modal.toThread")}
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="zp-cta"
+                disabled={converting}
+                onClick={() => void runDeckConvert("article")}
+              >
+                {converting ? t("modal.converting") : t("modal.toArticle")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const quotePreview = item.inlineQuotes?.[0]?.text ?? matchedDraft?.plainText ?? item.excerpt ?? "";
 
   return (
     <div className="zp-modal-scrim" onClick={onClose}>
@@ -92,7 +491,14 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
         onClick={(ev) => ev.stopPropagation()}
       >
         <div className={`zp-modal-media ${isVisual ? "" : "doc-view"}`}>
-          {isVisual && previewUrl ? <img className="zp-modal-img" src={previewUrl} alt={title} /> : null}
+          {isVisual && previewUrl ? (
+            <img
+              className="zp-modal-img"
+              src={previewUrl}
+              alt={title}
+              onError={() => setPreviewUrl(null)}
+            />
+          ) : null}
           <div className="zp-modal-nav">
             <span style={{ fontSize: 12.5, fontWeight: 600 }}>
               {pos + 1} / {Math.max(1, siblings.length)}
@@ -111,19 +517,42 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
 
           {isVisual ? (
             <div style={{ position: "relative", zIndex: 2, textShadow: "0 1px 4px rgba(0,0,0,0.65)" }}>
-              <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>{title}</div>
+              {cleanedTitle ? <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>{cleanedTitle}</div> : null}
               <div style={{ fontSize: 12.5, opacity: 0.92 }}>
                 {[item.eventTitle, formatDate(item.at)].filter(Boolean).join(" · ")}
               </div>
             </div>
           ) : (
-            <div style={{ margin: "auto 0", position: "relative", zIndex: 2 }}>
+            <div style={{ margin: "auto 0", position: "relative", zIndex: 2, maxHeight: 360, overflowY: "auto" }}>
               <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 8 }}>
                 {t("modal.excerptTitle")}
               </div>
-              <div style={{ fontFamily: "var(--zp-serif)", fontSize: 19, lineHeight: 1.65 }}>
-                {quotePreview || title}
-              </div>
+              {item.inlineQuotes && item.inlineQuotes.length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {item.inlineQuotes.map((q, idx) => (
+                    <blockquote
+                      key={`${q.timeMs}-${idx}`}
+                      style={{
+                        margin: 0,
+                        paddingLeft: 12,
+                        borderLeft: "2.5px solid var(--zp-accent)",
+                        fontFamily: "var(--zp-serif)",
+                        fontSize: 17,
+                        lineHeight: 1.62,
+                      }}
+                    >
+                      <div>{q.text}</div>
+                      <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", marginTop: 4, fontFamily: "var(--zp-sans)" }}>
+                        {[q.speaker, q.timeLabel].filter(Boolean).join(" · ")}
+                      </div>
+                    </blockquote>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontFamily: "var(--zp-serif)", fontSize: 18, lineHeight: 1.68, whiteSpace: "pre-line" }}>
+                  {quotePreview || title}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -153,7 +582,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
 
             {quotePreview ? (
               <p style={{ fontSize: 14, lineHeight: 1.68, color: "var(--zp-ink-2)", margin: "12px 0 0" }}>
-                {quotePreview}
+                {quotePreview.slice(0, 260)}
               </p>
             ) : null}
 
@@ -173,14 +602,14 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
           <div className="zp-modal-actions">
             {mode === "editor" ? (
               <>
-                <div style={{ display: "flex", gap: 4 }}>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   {item.kind === "image" && onSetCover ? (
                     <button type="button" className="zp-link-btn" onClick={() => onSetCover(item)}>
                       {t("modal.setCover")}
                     </button>
                   ) : null}
-                  {item.kind === "deck" || item.kind === "audio" || item.kind === "text" ? (
-                    <button type="button" className="zp-link-btn" onClick={() => onConvertToArticle(item)}>
+                  {item.kind === "audio" || item.kind === "text" ? (
+                    <button type="button" className="zp-link-btn" onClick={() => void onConvertToArticle(item)}>
                       {t("modal.toArticle")}
                     </button>
                   ) : null}
@@ -205,7 +634,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                   type="button"
                   className="zp-cta"
                   onClick={() =>
-                    item.kind === "image" ? onWriteWith(item) : onConvertToArticle(item)
+                    item.kind === "image" ? onWriteWith(item) : void onConvertToArticle(item)
                   }
                 >
                   {item.kind === "image" ? t("modal.writeNew") : t("modal.toArticle")}

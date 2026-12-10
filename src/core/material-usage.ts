@@ -144,20 +144,34 @@ export const ALL_PROBE_CHANNELS: readonly ChannelId[] = PLATFORM_FAMILIES.flatMa
   f.formats.map((fmt) => fmt.channel),
 );
 
+const MEDIA_EXT_PATTERN =
+  /\.(?:jpe?g|png|webp|heic|heif|avif|tiff?|bmp|raw|cr2|cr3|nef|arw|dng|gif|mp4|mov|m4v|webm|m4a|mp3|wav|ogg|aac|pdf)$/i;
+
+const MACHINE_FILENAME_PATTERNS: readonly RegExp[] = [
+  /^(?:media|image|photo|picture|untitled|cover|slide|file|upload|attachment|blob)$/i,
+  /^_?(?:DSC|IMG|PXL|MVIMG|VID|DCIM|DJI|GOPR|GP|GH|MVI|SAM|PANA|DSCF|DSCN|IMG_E|L|R00)[-_ ]?\d[\w-]*$/i,
+  /^\d{4}[-_]?\d{2}[-_]?\d{2}(?:[T _-]+\d{2}[-_.]?\d{2}(?:[-_.]?\d{2,6})?)?(?:[-_ ]+[A-Za-z]{0,6}[-_]?\d[\w-]*)?$/i,
+  /^(?:IMG|VID|PXL|MVIMG|Screenshot|CleanShot|Screen Shot|WechatIMG|mmexport)[-_ ]?\d[\w .:-]*$/i,
+  /^(?:bafy|bafk|Qm)[A-Za-z0-9]{20,}$/,
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
+  /^[0-9a-f]{16,}$/i,
+  /^\d{4,}(?:[-_]\d+)*$/,
+];
+
+export function isMachineMaterialName(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  const noExt = trimmed.replace(MEDIA_EXT_PATTERN, "").trim();
+  if (!noExt) return true;
+  return MACHINE_FILENAME_PATTERNS.some((re) => re.test(noExt));
+}
+
 export function cleanMaterialTitle(raw: string, fallback = "Untitled"): string {
   const trimmed = raw.trim();
   if (!trimmed) return fallback;
-  const noExt = trimmed.replace(/\.(jpe?g|png|webp|heic|gif|mp4|mov|m4a|mp3|wav|pdf)$/i, "");
-  const strippedDateCam = noExt.replace(/^\d{8}[-_ ]+(?:DSC|IMG|PXL|MVIMG|VID|DCIM)?[-_]?\d+$/i, "").trim();
-  if (!strippedDateCam) {
-    const dateMatch = /^(\d{4})(\d{2})(\d{2})/.exec(noExt);
-    if (dateMatch) {
-      return `${dateMatch[2]}/${dateMatch[3]} ${noExt.slice(9).replace(/^[-_]+/, "") || fallback}`;
-    }
-    return fallback;
-  }
-  const pureCamera = /^(?:DSC|IMG|PXL|MVIMG|VID|DCIM)[-_]?\d+$/i.test(strippedDateCam);
-  return pureCamera ? fallback : strippedDateCam;
+  const noExt = trimmed.replace(MEDIA_EXT_PATTERN, "").trim();
+  if (!noExt || isMachineMaterialName(noExt)) return fallback;
+  return noExt;
 }
 
 export interface MaterialPublishedRecord {

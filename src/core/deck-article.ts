@@ -1,0 +1,591 @@
+import type {
+  AssetRef,
+  CityDraftSummary,
+  CityMaterialItem,
+} from "../contracts/composer.ts";
+import { openDeckSlides, type OpenedDeckSlides } from "./deck-slides.ts";
+import { cleanMaterialTitle } from "./material-usage.ts";
+import {
+  fetchCityBlobBytes,
+  fetchCityThumbnail,
+  localMediaCacheUrl,
+  normalizeCityAssetUrl,
+  storeLocalMediaBytes,
+} from "./pol-bridge.ts";
+
+export interface ResolvedDeckChapter {
+  readonly index: number;
+  readonly slide: number;
+  readonly timeMs: number;
+  readonly timeLabel: string;
+  readonly heading: string;
+  readonly paragraphs: readonly string[];
+  readonly quote?: string;
+  readonly imageCid?: string;
+  readonly imageMime?: string;
+}
+
+export interface ConvertedDeckMedia {
+  readonly page: number;
+  readonly asset: AssetRef;
+  readonly previewUrl: string;
+}
+
+export interface ConvertedDeckManuscript {
+  readonly title: string;
+  readonly lead: string;
+  readonly bodyHtml: string;
+  readonly plainText: string;
+  readonly shortSegments: readonly string[];
+  readonly coverMedia: ConvertedDeckMedia | null;
+  readonly attachedMedia: readonly ConvertedDeckMedia[];
+  readonly sourceRefs: readonly string[];
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function cleanLine(raw: string | undefined): string {
+  return (raw ?? "").replace(/\s+/g, " ").trim();
+}
+
+function normCompare(raw: string | undefined): string {
+  return cleanLine(raw)
+    .toLowerCase()
+    .replace(/[。！？!?；;，,、：:.\s—–-]+$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatDeckClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function clampSlide(slide: number, fallbackIdx: number, totalPages: number): number {
+  const upper = Math.max(1, totalPages);
+  if (slide >= 1 && slide <= upper) return slide;
+  return Math.min(upper, Math.max(1, fallbackIdx + 1));
+}
+
+export function deriveSlideHeading(
+  slide: number,
+  slideTexts?: ReadonlyMap<number, string>,
+  firstPara?: string,
+): string {
+  const rawSlideText = slideTexts?.get(slide)?.trim() ?? "";
+  if (rawSlideText) {
+    const candidate = rawSlideText
+      .split(/\n+|(?<=[。！？.!?])\s+/)
+      .map((s) => s.trim())
+      .find((s) => s.length >= 2 && !/^\d+$/.test(s));
+    if (candidate) {
+      return candidate.length <= 72 ? candidate : `${candidate.slice(0, 70).trim()}…`;
+    }
+  }
+  const fp = (firstPara ?? "").trim();
+  const colonIdx = fp.search(/[:：]/);
+  if (colonIdx >= 2 && colonIdx <= 22) {
+    return fp.slice(0, colonIdx).trim();
+  }
+  return `Slide ${slide}`;
+}
+
+export function isDistinctChapterHeading(
+  heading: string,
+  articleTitle: string,
+  paragraphs: readonly string[],
+): boolean {
+  const normH = normCompare(heading);
+  if (!normH || normH === normCompare(articleTitle) || /^slide\s+\d+$/i.test(heading.trim())) {
+    return false;
+  }
+  const firstPara = normCompare(paragraphs[0] ?? "");
+  if (firstPara && firstPara.startsWith(normH) && firstPara.length < normH.length + 12) {
+    return false;
+  }
+  return true;
+}
+
+function deriveLeadFromChapters(
+  title: string,
+  chapters: readonly ResolvedDeckChapter[],
+  fallback?: string,
+): string {
+  const explicit = cleanLine(fallback);
+  if (!explicit) return "";
+  const normLead = normCompare(explicit);
+  if (!normLead || normLead === normCompare(title)) return "";
+  for (const ch of chapters) {
+    for (const p of ch.paragraphs) {
+      const normP = normCompare(p);
+      if (normP && (normP === normLead || normP.startsWith(normLead) || normLead.startsWith(normP))) {
+        return "";
+      }
+    }
+    if (ch.quote && normCompare(ch.quote) === normLead) return "";
+  }
+  return explicit.slice(0, 420);
+}
+
+export function findMatchingCityDraftForDeck(
+  item: CityMaterialItem,
+  cityDrafts: readonly CityDraftSummary[],
+): CityDraftSummary | undefined {
+  return (
+    cityDrafts.find((d) => d.id === item.ref || d.id === item.id) ??
+    cityDrafts.find(
+      (d) => Boolean(d.fromRefs?.includes(item.ref)) || Boolean(d.fromRefs?.includes(item.id)),
+    )
+  );
+}
+
+export function resolveDeckSlideFileRef(
+  item: CityMaterialItem,
+  matchedDraft?: CityDraftSummary,
+): { readonly cid: string; readonly mime: string } | undefined {
+  const isDocMime = (m: string): boolean => {
+    const low = m.toLowerCase();
+    return low.includes("pdf") || low.includes("presentation") || low.includes("powerpoint") || low.endsWith("pptx");
+  };
+  if (item.asset && isDocMime(item.asset.mime)) {
+    return { cid: item.asset.cid, mime: item.asset.mime };
+  }
+  const draftDoc = matchedDraft?.assets?.find((a) => isDocMime(a.mime));
+  if (draftDoc) {
+    return { cid: draftDoc.cid, mime: draftDoc.mime };
+  }
+  return undefined;
+}
+
+export function collectDeckSlideImageMap(
+  item: CityMaterialItem,
+  matchedDraft?: CityDraftSummary,
+): ReadonlyMap<number, AssetRef> {
+  const map = new Map<number, AssetRef>();
+  const imageAssets = (matchedDraft?.assets ?? []).filter((a) => a.mime.toLowerCase().startsWith("image/"));
+  for (let idx = 0; idx < imageAssets.length; idx += 1) {
+    const asset = imageAssets[idx];
+    if (asset) map.set(idx + 1, asset);
+  }
+  for (const sec of matchedDraft?.deckSections ?? []) {
+    if (sec.slide >= 1 && sec.imageCid && !map.has(sec.slide)) {
+      map.set(sec.slide, {
+        cid: sec.imageCid,
+        name: `${item.title || "slide"}-p${sec.slide}.jpg`,
+        mime: sec.imageMime ?? "image/jpeg",
+        size: 0,
+        origin: item.pool === "private" ? "pod" : "archive",
+        fromRef: item.ref,
+        source: {
+          kind: "url",
+          url: `https://zuchiangmai.com/.well-known/pol-social/media/${encodeURIComponent(sec.imageCid)}.jpg`,
+        },
+      });
+    }
+  }
+  if (!map.has(1)) {
+    if (item.asset && item.asset.mime.toLowerCase().startsWith("image/")) {
+      map.set(1, item.asset);
+    } else if (item.thumbCid) {
+      map.set(1, {
+        cid: item.thumbCid,
+        name: `${item.title || "cover"}.jpg`,
+        mime: item.thumbMime ?? "image/jpeg",
+        size: 0,
+        origin: item.pool === "private" ? "pod" : "archive",
+        fromRef: item.ref,
+        source: {
+          kind: "url",
+          url: `https://zuchiangmai.com/.well-known/pol-social/media/${encodeURIComponent(item.thumbCid)}.jpg`,
+        },
+      });
+    }
+  }
+  return map;
+}
+
+export function buildResolvedDeckChapters(input: {
+  readonly item: CityMaterialItem;
+  readonly matchedDraft?: CityDraftSummary;
+  readonly slideTexts?: ReadonlyMap<number, string>;
+  readonly totalPages?: number;
+}): readonly ResolvedDeckChapter[] {
+  const { item, matchedDraft, slideTexts } = input;
+  const imageAssetsCount = (matchedDraft?.assets ?? []).filter((a) => a.mime.toLowerCase().startsWith("image/")).length;
+  const pages = Math.max(
+    1,
+    input.totalPages ?? 0,
+    item.deckPages ?? 0,
+    imageAssetsCount,
+    slideTexts?.size ?? 0,
+  );
+
+  const deckSections = (matchedDraft?.deckSections ?? []).filter(
+    (s) => s.paragraphs.some((p) => p.trim().length > 0) || s.text.trim().length > 0,
+  );
+  if (deckSections.length > 0) {
+    return deckSections.map((sec, idx): ResolvedDeckChapter => {
+      const rawParas =
+        sec.paragraphs.length > 0
+          ? sec.paragraphs.map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)
+          : sec.text
+              .split(/\n{2,}/)
+              .map((p) => p.replace(/\s+/g, " ").trim())
+              .filter(Boolean);
+      const slide = clampSlide(sec.slide, idx, pages);
+      const timeMs = Math.max(0, Math.round(sec.timeMs || sec.t || 0));
+      const heading = deriveSlideHeading(slide, slideTexts, rawParas[0]);
+      const paras = rawParas.map((p, pIdx) => {
+        if (pIdx !== 0) return p;
+        const p1 = `${heading}：`;
+        const p2 = `${heading}:`;
+        if (p.startsWith(p1)) return p.slice(p1.length).trim() || p;
+        if (p.startsWith(p2)) return p.slice(p2.length).trim() || p;
+        return p;
+      });
+      const matchingQuote = item.inlineQuotes?.find(
+        (q) => Math.abs(q.timeMs - timeMs) <= 45_000 && q.text.trim().length > 0,
+      );
+      return {
+        index: idx,
+        slide,
+        timeMs,
+        timeLabel: formatDeckClock(timeMs),
+        heading,
+        paragraphs: paras,
+        ...(matchingQuote ? { quote: `${matchingQuote.text} — ${matchingQuote.speaker}` } : {}),
+        ...(sec.imageCid ? { imageCid: sec.imageCid } : {}),
+        ...(sec.imageMime ? { imageMime: sec.imageMime } : {}),
+      };
+    });
+  }
+
+  const fullPlain = (matchedDraft?.plainText ?? "").trim();
+  if (fullPlain.length > 0) {
+    const rawParas = fullPlain
+      .split(/\n{2,}/)
+      .map((p) => p.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    if (rawParas.length > 0) {
+      const targetChapterCount = Math.min(pages, Math.max(1, Math.min(10, rawParas.length)));
+      const chapters: ResolvedDeckChapter[] = [];
+      for (let c = 0; c < targetChapterCount; c += 1) {
+        const start = Math.floor((c * rawParas.length) / targetChapterCount);
+        const end = Math.floor(((c + 1) * rawParas.length) / targetChapterCount);
+        const slice = rawParas.slice(start, end);
+        if (slice.length === 0) continue;
+        const slide = clampSlide(Math.floor((c * pages) / targetChapterCount) + 1, c, pages);
+        const heading = deriveSlideHeading(slide, slideTexts, slice[0]);
+        chapters.push({
+          index: chapters.length,
+          slide,
+          timeMs: c * 60_000,
+          timeLabel: formatDeckClock(c * 60_000),
+          heading,
+          paragraphs: slice,
+        });
+      }
+      if (chapters.length > 0) return chapters;
+    }
+  }
+
+  const excerptChunks = (item.excerpt ?? "")
+    .split(/[；;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (excerptChunks.length > 1 || (item.inlineQuotes && item.inlineQuotes.length > 0)) {
+    const chapters: ResolvedDeckChapter[] = [];
+    for (let idx = 0; idx < excerptChunks.length; idx += 1) {
+      const chunk = excerptChunks[idx] ?? "";
+      const pageNumMatch = /(?:第\s*(\d+)\s*[页章]|slide\s*(\d+)|p(\d+))/i.exec(chunk);
+      const parsedPage = Number(pageNumMatch?.[1] ?? pageNumMatch?.[2] ?? pageNumMatch?.[3] ?? 0);
+      const slide = clampSlide(parsedPage || idx + 1, idx, pages);
+      const colonIdx = chunk.search(/[:：]/);
+      const heading =
+        colonIdx > 0 && colonIdx <= 18
+          ? chunk.slice(0, colonIdx).trim()
+          : deriveSlideHeading(slide, slideTexts, chunk);
+      const body = colonIdx > 0 && colonIdx <= 18 ? chunk.slice(colonIdx + 1).trim() : chunk;
+      chapters.push({
+        index: chapters.length,
+        slide,
+        timeMs: idx * 90_000,
+        timeLabel: formatDeckClock(idx * 90_000),
+        heading,
+        paragraphs: [body || chunk],
+      });
+    }
+    if (item.inlineQuotes) {
+      for (const q of item.inlineQuotes) {
+        const slide = clampSlide(chapters.length + 1, chapters.length, pages);
+        chapters.push({
+          index: chapters.length,
+          slide,
+          timeMs: q.timeMs,
+          timeLabel: q.timeLabel ?? formatDeckClock(q.timeMs),
+          heading: q.speaker,
+          paragraphs: [q.text],
+          quote: `${q.text} — ${q.speaker}`,
+        });
+      }
+    }
+    if (chapters.length > 0) return chapters;
+  }
+
+  if (slideTexts && slideTexts.size > 0) {
+    const orderedEntries = [...slideTexts.entries()].sort((a, b) => a[0] - b[0]);
+    const chapters: ResolvedDeckChapter[] = [];
+    for (const [page, txt] of orderedEntries) {
+      const clean = txt.trim();
+      if (!clean) continue;
+      const heading = deriveSlideHeading(page, slideTexts);
+      const rest = clean.startsWith(heading) ? clean.slice(heading.length).trim() : clean;
+      chapters.push({
+        index: chapters.length,
+        slide: page,
+        timeMs: (page - 1) * 60_000,
+        timeLabel: formatDeckClock((page - 1) * 60_000),
+        heading,
+        paragraphs: [rest || clean],
+      });
+    }
+    if (chapters.length > 0) return chapters;
+  }
+
+  return [
+    {
+      index: 0,
+      slide: 1,
+      timeMs: 0,
+      timeLabel: "00:00",
+      heading: cleanMaterialTitle(item.title, "Slide 1"),
+      paragraphs: [item.excerpt?.trim() || cleanMaterialTitle(item.title, "Deck Overview")],
+    },
+  ];
+}
+
+export async function resolveSlideVisualUrl(
+  page: number,
+  slideImages: ReadonlyMap<number, AssetRef>,
+  cityHost = "zuchiangmai.com",
+  maxDim = 960,
+): Promise<string | null> {
+  const asset = slideImages.get(page);
+  if (!asset) return null;
+  if (asset.source.kind === "url") {
+    if (asset.source.url.startsWith("data:") || asset.source.url.startsWith("blob:")) {
+      return asset.source.url;
+    }
+  }
+  const thumb = await fetchCityThumbnail(asset.cid, asset.mime, maxDim);
+  if (thumb) return thumb;
+  if (asset.source.kind === "url") {
+    return normalizeCityAssetUrl(asset.source.url, cityHost);
+  }
+  return null;
+}
+
+export async function convertDeckToManuscript(input: {
+  readonly item: CityMaterialItem;
+  readonly matchedDraft?: CityDraftSummary;
+  readonly preloadedChapters?: readonly ResolvedDeckChapter[];
+  readonly openedDeck?: OpenedDeckSlides;
+  readonly cityHost?: string;
+  readonly untitledFallback?: string;
+}): Promise<ConvertedDeckManuscript> {
+  const { item, matchedDraft, untitledFallback = "Untitled" } = input;
+  const cityHost = input.cityHost ?? "zuchiangmai.com";
+  const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, untitledFallback);
+
+  let activeDeck = input.openedDeck;
+  let ownsDeck = false;
+
+  try {
+    if (!activeDeck) {
+      const docRef = resolveDeckSlideFileRef(item, matchedDraft);
+      if (docRef) {
+        const bytes = await fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost);
+        if (bytes) {
+          activeDeck = await openDeckSlides(bytes, docRef.mime);
+          ownsDeck = Boolean(activeDeck);
+        }
+      }
+    }
+
+    const slideImages = collectDeckSlideImageMap(item, matchedDraft);
+    const totalPages = Math.max(
+      1,
+      activeDeck?.count ?? 0,
+      item.deckPages ?? 0,
+      slideImages.size,
+    );
+
+    const chapters =
+      input.preloadedChapters && input.preloadedChapters.length > 1
+        ? input.preloadedChapters
+        : buildResolvedDeckChapters({
+            item,
+            ...(matchedDraft ? { matchedDraft } : {}),
+            ...(activeDeck ? { slideTexts: activeDeck.slideTexts } : {}),
+            totalPages,
+          });
+
+    const wantedPages: number[] = [1];
+    for (const ch of chapters) {
+      if (ch.slide >= 1 && ch.slide <= totalPages && !wantedPages.includes(ch.slide)) {
+        wantedPages.push(ch.slide);
+      }
+      if (wantedPages.length >= 12) break;
+    }
+
+    const renderedByPage = new Map<number, ConvertedDeckMedia>();
+
+    for (const page of wantedPages) {
+      if (activeDeck) {
+        const rendered = await activeDeck.renderSlideJpeg(page, 1600).catch(() => undefined);
+        if (rendered) {
+          const cid = `deck-slide-${item.id}-p${page}`;
+          const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
+          const asset: AssetRef = {
+            cid,
+            name: `${cleanTitle} - P${page}.jpg`,
+            mime: "image/jpeg",
+            size: rendered.bytes.byteLength,
+            width: rendered.width,
+            height: rendered.height,
+            origin: "local",
+            fromRef: item.ref,
+            source: { kind: "url", url: localMediaCacheUrl(cid) },
+          };
+          renderedByPage.set(page, { page, asset, previewUrl });
+          continue;
+        }
+      }
+
+      const existingAsset = slideImages.get(page);
+      if (existingAsset) {
+        const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 1280);
+        if (previewUrl) {
+          renderedByPage.set(page, {
+            page,
+            asset: { ...existingAsset, fromRef: item.ref },
+            previewUrl,
+          });
+        }
+      }
+    }
+
+    const coverMedia = renderedByPage.get(1) ?? [...renderedByPage.values()][0] ?? null;
+    const attachedMedia = [...renderedByPage.values()];
+
+    const lead =
+      deriveLeadFromChapters(cleanTitle, chapters, matchedDraft?.lead || item.excerpt) ||
+      (item.eventTitle && normCompare(item.eventTitle) !== normCompare(cleanTitle) ? item.eventTitle : "");
+
+    const htmlParts: string[] = [];
+    const plainParts: string[] = [];
+    const embeddedSlides = new Set<number>();
+    if (coverMedia && renderedByPage.size > 1) {
+      embeddedSlides.add(coverMedia.page);
+    }
+
+    for (let idx = 0; idx < chapters.length; idx += 1) {
+      const ch = chapters[idx];
+      if (!ch) continue;
+      const keepH = isDistinctChapterHeading(ch.heading, cleanTitle, ch.paragraphs);
+      if (keepH) {
+        htmlParts.push(`<h2>${escapeHtml(ch.heading)}</h2>`);
+        plainParts.push(ch.heading);
+      }
+
+      if (!embeddedSlides.has(ch.slide)) {
+        const slideMedia = renderedByPage.get(ch.slide);
+        if (slideMedia) {
+          embeddedSlides.add(ch.slide);
+          const alt = `${cleanTitle} · P${ch.slide}`;
+          htmlParts.push(
+            `<img src="${escapeHtml(slideMedia.previewUrl)}" alt="${escapeHtml(alt)}" title="${escapeHtml(alt)}" data-cid="${escapeHtml(slideMedia.asset.cid)}" data-slide="${ch.slide}" />`,
+          );
+        }
+      }
+
+      for (let pIdx = 0; pIdx < ch.paragraphs.length; pIdx += 1) {
+        const p = cleanLine(ch.paragraphs[pIdx]);
+        if (!p) continue;
+        if (idx === 0 && pIdx === 0 && lead && normCompare(p) === normCompare(lead) && ch.paragraphs.length > 1) {
+          continue;
+        }
+        let cleanPara = p;
+        if (keepH) {
+          const prefixColon = `${ch.heading}：`;
+          const prefixAscii = `${ch.heading}:`;
+          if (cleanPara.startsWith(prefixColon)) cleanPara = cleanPara.slice(prefixColon.length).trim();
+          else if (cleanPara.startsWith(prefixAscii)) cleanPara = cleanPara.slice(prefixAscii.length).trim();
+        }
+        if (!cleanPara) continue;
+        htmlParts.push(`<p>${escapeHtml(cleanPara)}</p>`);
+        plainParts.push(cleanPara);
+      }
+
+      if (ch.quote && !ch.paragraphs.some((p) => normCompare(p) === normCompare(ch.quote))) {
+        htmlParts.push(`<blockquote><p>${escapeHtml(ch.quote)}</p></blockquote>`);
+        plainParts.push(ch.quote);
+      }
+    }
+
+    if (htmlParts.length === 0) {
+      const fallbackText = lead || cleanTitle;
+      htmlParts.push(`<p>${escapeHtml(fallbackText)}</p>`);
+      plainParts.push(fallbackText);
+    }
+
+    const shortSegments: string[] = [];
+    const maxSegs = Math.min(8, Math.max(1, chapters.length));
+    for (let i = 0; i < maxSegs; i += 1) {
+      const ch = chapters[i];
+      if (!ch) continue;
+      const head =
+        i === 0
+          ? cleanTitle
+          : isDistinctChapterHeading(ch.heading, cleanTitle, ch.paragraphs)
+            ? ch.heading
+            : "";
+      const body = ch.paragraphs[0]?.slice(0, 200) ?? "";
+      const combined = [head, body].filter(Boolean).join("\n\n").slice(0, 265);
+      if (combined) shortSegments.push(combined);
+    }
+    if (shortSegments.length === 0) {
+      shortSegments.push(cleanTitle);
+    }
+
+    const refs = new Set<string>([item.ref]);
+    for (const r of matchedDraft?.fromRefs ?? []) refs.add(r);
+
+    return {
+      title: cleanTitle,
+      lead,
+      bodyHtml: `${htmlParts.join("")}<p></p>`,
+      plainText: plainParts.join("\n\n"),
+      shortSegments,
+      coverMedia,
+      attachedMedia,
+      sourceRefs: [...refs],
+    };
+  } finally {
+    if (ownsDeck && activeDeck) {
+      activeDeck.close();
+    }
+  }
+}

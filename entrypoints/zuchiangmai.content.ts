@@ -1,6 +1,7 @@
 import { defineContentScript } from "wxt/utils/define-content-script";
 import type {
   AssetRef,
+  CityDeckSectionSummary,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
@@ -73,9 +74,55 @@ function parseEvent(raw: unknown): CityEventOption | null {
   };
 }
 
+function resolvePageAssetUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("data:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://")
+  ) {
+    return trimmed;
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    if (trimmed.startsWith("/")) return `${window.location.origin}${trimmed}`;
+    try {
+      return new URL(trimmed, window.location.origin).href;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function parseDeckSection(raw: unknown): CityDeckSectionSummary | null {
+  if (!isRecord(raw) || typeof raw.slide !== "number") return null;
+  const paragraphs = Array.isArray(raw.paragraphs)
+    ? raw.paragraphs.filter((p): p is string => typeof p === "string")
+    : [];
+  const text = typeof raw.text === "string" ? raw.text : paragraphs.join("\n\n");
+  return {
+    slide: raw.slide,
+    t: typeof raw.t === "number" ? raw.t : 0,
+    timeMs: typeof raw.timeMs === "number" ? raw.timeMs : typeof raw.t === "number" ? raw.t : 0,
+    text,
+    paragraphs,
+    ...(typeof raw.imageCid === "string" && raw.imageCid ? { imageCid: raw.imageCid } : {}),
+    ...(typeof raw.imageMime === "string" && raw.imageMime ? { imageMime: raw.imageMime } : {}),
+  };
+}
+
 function parseDraft(raw: unknown): CityDraftSummary | null {
   if (!isRecord(raw) || typeof raw.id !== "string") return null;
   const fromRefs = Array.isArray(raw.fromRefs) ? raw.fromRefs.filter((x): x is string => typeof x === "string") : undefined;
+  const assetCids = Array.isArray(raw.assetCids) ? raw.assetCids.filter((x): x is string => typeof x === "string") : undefined;
+  const assets = Array.isArray(raw.assets)
+    ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
+    : undefined;
+  const deckSections = Array.isArray(raw.deckSections)
+    ? raw.deckSections.map(parseDeckSection).filter((s): s is CityDeckSectionSummary => s !== null)
+    : undefined;
   return {
     id: raw.id,
     format: raw.format === "article" ? "article" : "short",
@@ -84,8 +131,12 @@ function parseDraft(raw: unknown): CityDraftSummary | null {
     plainText: typeof raw.plainText === "string" ? raw.plainText : "",
     ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
-    mediaCount: typeof raw.mediaCount === "number" ? raw.mediaCount : 0,
+    mediaCount: typeof raw.mediaCount === "number" ? raw.mediaCount : (assetCids?.length ?? 0),
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+    ...(deckSections && deckSections.length > 0 ? { deckSections } : {}),
+    ...(assetCids && assetCids.length > 0 ? { assetCids } : {}),
+    ...(assets && assets.length > 0 ? { assets } : {}),
+    ...(typeof raw.pairedDraftId === "string" && raw.pairedDraftId ? { pairedDraftId: raw.pairedDraftId } : {}),
   };
 }
 
@@ -117,9 +168,11 @@ function parseAsset(raw: unknown): AssetRef | undefined {
   if (!isRecord(raw) || typeof raw.cid !== "string" || typeof raw.name !== "string" || typeof raw.mime !== "string") {
     return undefined;
   }
-  const src = isRecord(raw.source) && raw.source.kind === "url" && typeof raw.source.url === "string"
-    ? { kind: "url" as const, url: raw.source.url }
-    : { kind: "url" as const, url: `/.well-known/pol-social/media/${raw.cid}.jpg` };
+  const fallbackUrl = resolvePageAssetUrl(`/.well-known/pol-social/media/${raw.cid}.jpg`);
+  const resolvedUrl =
+    isRecord(raw.source) && raw.source.kind === "url" && typeof raw.source.url === "string"
+      ? resolvePageAssetUrl(raw.source.url) || fallbackUrl
+      : fallbackUrl;
   return {
     cid: raw.cid,
     name: raw.name,
@@ -129,7 +182,7 @@ function parseAsset(raw: unknown): AssetRef | undefined {
     ...(typeof raw.height === "number" ? { height: raw.height } : {}),
     origin: raw.origin === "pod" ? "pod" : raw.origin === "local" ? "local" : "archive",
     ...(typeof raw.fromRef === "string" ? { fromRef: raw.fromRef } : {}),
-    source: src,
+    source: { kind: "url", url: resolvedUrl },
   };
 }
 
@@ -154,17 +207,35 @@ function parseMaterial(raw: unknown): CityMaterialItem | null {
           ...(typeof q.marked === "boolean" ? { marked: q.marked } : {}),
         }))
     : undefined;
-  const asset = parseAsset(raw.asset);
+  const fallbackCid = typeof raw.cid === "string" ? raw.cid : typeof raw.fileCid === "string" ? raw.fileCid : undefined;
+  const fallbackMime =
+    typeof raw.mime === "string" ? raw.mime : typeof raw.fileMime === "string" ? raw.fileMime : "image/jpeg";
+  const asset =
+    parseAsset(raw.asset) ??
+    (fallbackCid
+      ? {
+          cid: fallbackCid,
+          name: raw.title || "media.jpg",
+          mime: fallbackMime,
+          size: typeof raw.size === "number" ? raw.size : 0,
+          origin: pool === "private" ? "pod" : "archive",
+          fromRef: raw.ref,
+          source: {
+            kind: "url",
+            url: resolvePageAssetUrl(`/.well-known/pol-social/media/${fallbackCid}.jpg`),
+          },
+        }
+      : undefined);
   const inferredThumbCid =
-    typeof raw.thumbCid === "string"
+    typeof raw.thumbCid === "string" && raw.thumbCid
       ? raw.thumbCid
-      : asset && asset.mime.startsWith("image/")
+      : asset && (asset.mime.startsWith("image/") || kind === "image")
         ? asset.cid
         : undefined;
   const inferredThumbMime =
-    typeof raw.thumbMime === "string"
+    typeof raw.thumbMime === "string" && raw.thumbMime
       ? raw.thumbMime
-      : asset && asset.mime.startsWith("image/")
+      : asset && (asset.mime.startsWith("image/") || kind === "image")
         ? asset.mime
         : undefined;
 

@@ -16,6 +16,10 @@ import type {
   PublishWork,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
+import {
+  convertDeckToManuscript,
+  findMatchingCityDraftForDeck,
+} from "../core/deck-article.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
   ALL_PROBE_CHANNELS,
@@ -26,16 +30,20 @@ import {
   fetchCityBridgeState,
   fetchCityThumbnail,
   fetchDeliveryState,
+  localMediaCacheUrl,
   openCityLoginTab,
   probeChannelSessions,
+  readLocalMediaObjectUrl,
   refreshCityBridgeState,
+  resolveMaterialPreviewUrl,
   sendExtensionRequest,
   startDeliveryJob,
+  storeLocalMediaBytes,
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { AssetGrid } from "./AssetGrid.tsx";
-import { AssetLightbox } from "./AssetLightbox.tsx";
+import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
 import { useLocale } from "./i18n.ts";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
@@ -123,12 +131,24 @@ export function StudioApp(): ReactNode {
 
   const initialEventQuery = initialQuery.get("event") ?? undefined;
   const initialDraftQuery = initialQuery.get("draft") ?? undefined;
+  const initialTabQuery = initialQuery.get("tab") ?? undefined;
+  const initialCatQuery = initialQuery.get("cat");
+  const initialAssetCategory: "photos" | "decks" | "audio" | undefined =
+    initialCatQuery === "photos" || initialCatQuery === "decks" || initialCatQuery === "audio"
+      ? initialCatQuery
+      : undefined;
+  const initialOpenId = initialQuery.get("open") ?? undefined;
+  const initialConvertId = initialQuery.get("convert") ?? undefined;
 
   const [screen, setScreen] = useState<StudioScreen>(() => {
     if (initialQuery.get("clip")) return "editor";
     return "hub";
   });
-  const [hubTab, setHubTab] = useState<HubTab>(() => (initialEventQuery ? "assets" : "drafts"));
+  const [hubTab, setHubTab] = useState<HubTab>(() => {
+    if (initialTabQuery === "assets" || initialEventQuery || initialCatQuery || initialOpenId) return "assets";
+    if (initialTabQuery === "published") return "published";
+    return "drafts";
+  });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerAssetTab, setDrawerAssetTab] = useState<"photos" | "decks" | "audio">("photos");
   const [drawerQuery, setDrawerQuery] = useState("");
@@ -282,9 +302,69 @@ export function StudioApp(): ReactNode {
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
   const activeExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
 
+  const rehydrateInlineHtmlImages = useCallback(
+    async (
+      rawHtml: string,
+    ): Promise<{ readonly html: string; readonly inlineMedia: readonly AttachedMediaItem[] }> => {
+      if (!rawHtml.includes("data-cid=") || typeof DOMParser === "undefined") {
+        return { html: rawHtml, inlineMedia: [] };
+      }
+      const doc = new DOMParser().parseFromString(rawHtml, "text/html");
+      const imgs = Array.from(doc.querySelectorAll("img[data-cid]"));
+      if (imgs.length === 0) return { html: rawHtml, inlineMedia: [] };
+      const recovered: AttachedMediaItem[] = [];
+      let changed = false;
+
+      for (const img of imgs) {
+        const cid = img.getAttribute("data-cid")?.trim() ?? "";
+        if (!cid) continue;
+        const freshUrl =
+          (await readLocalMediaObjectUrl(cid)) ??
+          (await fetchCityThumbnail(cid, "image/jpeg", 1280));
+        if (freshUrl) {
+          if (img.getAttribute("src") !== freshUrl) {
+            img.setAttribute("src", freshUrl);
+            changed = true;
+          }
+          const alt = img.getAttribute("alt")?.trim() || `${cid}.jpg`;
+          const isLocalSlide = cid.startsWith("deck-slide-") || cid.startsWith("local-");
+          recovered.push({
+            asset: {
+              cid,
+              name: alt.endsWith(".jpg") ? alt : `${alt}.jpg`,
+              mime: "image/jpeg",
+              size: 0,
+              origin: isLocalSlide ? "local" : "archive",
+              source: {
+                kind: "url",
+                url: isLocalSlide
+                  ? localMediaCacheUrl(cid)
+                  : `https://${citySession.cityHost || "zuchiangmai.com"}/.well-known/pol-social/media/${encodeURIComponent(cid)}.jpg`,
+              },
+            },
+            previewUrl: freshUrl,
+          });
+        }
+      }
+      return {
+        html: changed ? doc.body.innerHTML : rawHtml,
+        inlineMedia: recovered,
+      };
+    },
+    [citySession.cityHost],
+  );
+
   const rehydrateMediaFromRefs = useCallback(
-    async (refs: readonly string[], preferredCoverRef?: string): Promise<void> => {
-      if (refs.length === 0 || materials.length === 0) {
+    async (refs: readonly string[], preferredCoverRef?: string, currentHtml?: string): Promise<void> => {
+      const inlineResult = currentHtml
+        ? await rehydrateInlineHtmlImages(currentHtml)
+        : { html: "", inlineMedia: [] };
+      if (currentHtml && inlineResult.html !== currentHtml) {
+        setBodyHtml(inlineResult.html);
+        setEditorMountKey((k) => k + 1);
+      }
+
+      if (refs.length === 0 && inlineResult.inlineMedia.length === 0) {
         setCoverMedia(null);
         setAttachedMedia([]);
         return;
@@ -295,14 +375,12 @@ export function StudioApp(): ReactNode {
         byRef.set(m.id, m);
         if (m.asset?.cid) byRef.set(m.asset.cid, m);
       }
-      const resolved: AttachedMediaItem[] = [];
+      const resolved: AttachedMediaItem[] = [...inlineResult.inlineMedia];
       for (const ref of refs) {
         const hit = byRef.get(ref);
         if (hit && hit.kind === "image" && hit.asset) {
           const preview =
-            hit.asset.source.kind === "url"
-              ? hit.asset.source.url
-              : (await fetchCityThumbnail(hit.thumbCid ?? hit.asset.cid, hit.asset.mime, 480)) ?? undefined;
+            (await resolveMaterialPreviewUrl(hit, 640, citySession.cityHost)) ?? undefined;
           if (!resolved.some((x) => x.asset.cid === hit.asset?.cid)) {
             resolved.push({
               asset: { ...hit.asset, fromRef: hit.ref },
@@ -318,11 +396,11 @@ export function StudioApp(): ReactNode {
         null;
       setCoverMedia(coverHit);
     },
-    [materials],
+    [citySession.cityHost, materials, rehydrateInlineHtmlImages],
   );
 
   const openDraftRecord = useCallback(
-    (rec: LocalDraftRecord): void => {
+    (rec: LocalDraftRecord, skipRehydrate = false): void => {
       setActiveDraftId(rec.id);
       setComposerFormat(rec.format);
       setTitle(rec.title);
@@ -334,36 +412,12 @@ export function StudioApp(): ReactNode {
       setEditorMountKey((k) => k + 1);
       setDrawerOpen(false);
       setScreen("editor");
-      void rehydrateMediaFromRefs(rec.sourceRefs, rec.coverRef);
+      if (!skipRehydrate) {
+        void rehydrateMediaFromRefs(rec.sourceRefs, rec.coverRef, rec.bodyHtml);
+      }
     },
     [rehydrateMediaFromRefs],
   );
-
-  const deepLinkOpenedRef = useRef(false);
-  useEffect(() => {
-    if (deepLinkOpenedRef.current || !initialDraftQuery) return;
-    const localHit = localDrafts.find((d) => d.id === initialDraftQuery);
-    if (localHit) {
-      deepLinkOpenedRef.current = true;
-      openDraftRecord(localHit);
-      return;
-    }
-    const cityHit = cityDrafts.find((d) => d.id === initialDraftQuery);
-    if (cityHit) {
-      deepLinkOpenedRef.current = true;
-      openDraftRecord({
-        id: cityHit.id,
-        format: cityHit.format === "short" ? "short" : "article",
-        title: cityHit.title,
-        lead: cityHit.lead,
-        bodyHtml: plainToHtml(cityHit.plainText),
-        plainText: cityHit.plainText,
-        shortSegments: [cityHit.plainText],
-        sourceRefs: [...(cityHit.fromRefs ?? [])],
-        updatedAt: cityHit.updatedAt,
-      });
-    }
-  }, [cityDrafts, initialDraftQuery, localDrafts, openDraftRecord]);
 
   const handleNewDraft = useCallback((): void => {
     const fresh = makeBlankDraft();
@@ -379,32 +433,12 @@ export function StudioApp(): ReactNode {
     openDraftRecord(fresh);
   }, [openDraftRecord]);
 
-  const handleOpenCityDraft = useCallback(
-    (draft: CityDraftSummary): void => {
-      const rec: LocalDraftRecord = {
-        id: draft.id,
-        format: draft.format === "short" ? "short" : "article",
-        title: draft.title,
-        lead: draft.lead,
-        bodyHtml: plainToHtml(draft.plainText),
-        plainText: draft.plainText,
-        shortSegments: [draft.plainText],
-        sourceRefs: [...(draft.fromRefs ?? [])],
-        updatedAt: draft.updatedAt,
-      };
-      openDraftRecord(rec);
-    },
-    [openDraftRecord],
-  );
-
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       if (item.kind === "image" && item.asset) {
         const preview =
-          item.asset.source.kind === "url"
-            ? item.asset.source.url
-            : (await fetchCityThumbnail(item.thumbCid ?? item.asset.cid, item.asset.mime, 480)) ?? undefined;
+          (await resolveMaterialPreviewUrl(item, 640, citySession.cityHost)) ?? undefined;
         const entry: AttachedMediaItem = {
           asset: { ...item.asset, fromRef: item.ref },
           ...(preview ? { previewUrl: preview } : {}),
@@ -435,9 +469,9 @@ export function StudioApp(): ReactNode {
           return next;
         });
       }
-      showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.photoAdded"));
+      showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.chapterClipped"));
     },
-    [composerFormat, showToast, t],
+    [citySession.cityHost, composerFormat, showToast, t],
   );
 
   const handleMakeQuoteCard = useCallback(
@@ -453,14 +487,17 @@ export function StudioApp(): ReactNode {
         fromRef: item.ref,
       });
       let previewUrl: string | undefined;
+      let storedAsset = cardAsset;
       if (cardAsset.source.kind === "inline") {
-        const copy = new Uint8Array(cardAsset.source.bytes.byteLength);
-        copy.set(cardAsset.source.bytes);
-        previewUrl = URL.createObjectURL(new Blob([copy], { type: "image/png" }));
+        previewUrl = await storeLocalMediaBytes(cardAsset.cid, cardAsset.source.bytes, "image/png");
+        storedAsset = {
+          ...cardAsset,
+          source: { kind: "url", url: localMediaCacheUrl(cardAsset.cid) },
+        };
       }
       setAttachedMedia((prev) => [
         ...prev,
-        { asset: cardAsset, ...(previewUrl ? { previewUrl } : {}) },
+        { asset: storedAsset, ...(previewUrl ? { previewUrl } : {}) },
       ]);
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       showToast(t("studio.quoteCardAdded"));
@@ -469,8 +506,61 @@ export function StudioApp(): ReactNode {
   );
 
   const handleConvertToArticle = useCallback(
-    async (item: CityMaterialItem): Promise<void> => {
-      const cleanTitle = cleanMaterialTitle(item.title, t("studio.untitled"));
+    async (
+      item: CityMaterialItem,
+      preloaded?: PreloadedDeckContext,
+      targetFormat: "article" | "short" = "article",
+    ): Promise<void> => {
+      const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
+
+      if (item.kind === "deck" || (matchedDraft?.deckSections && matchedDraft.deckSections.length > 0)) {
+        const converted = await convertDeckToManuscript({
+          item,
+          ...(matchedDraft ? { matchedDraft } : {}),
+          ...(preloaded
+            ? {
+                preloadedChapters: preloaded.chapters,
+                ...(preloaded.openedDeck ? { openedDeck: preloaded.openedDeck } : {}),
+              }
+            : {}),
+          cityHost: citySession.cityHost,
+          untitledFallback: t("studio.untitled"),
+        });
+
+        const fresh: LocalDraftRecord = {
+          id: `draft-${Date.now()}`,
+          format: targetFormat,
+          title: converted.title,
+          lead: converted.lead,
+          bodyHtml: converted.bodyHtml,
+          plainText: converted.plainText,
+          shortSegments: converted.shortSegments,
+          sourceRefs: converted.sourceRefs,
+          ...(converted.coverMedia?.asset.fromRef ? { coverRef: converted.coverMedia.asset.fromRef } : {}),
+          updatedAt: Date.now(),
+        };
+
+        setLocalDrafts((prev) => {
+          const next = [fresh, ...prev];
+          saveLocalDrafts(next);
+          return next;
+        });
+        setCoverMedia(
+          converted.coverMedia
+            ? { asset: converted.coverMedia.asset, previewUrl: converted.coverMedia.previewUrl }
+            : null,
+        );
+        setAttachedMedia(
+          converted.attachedMedia.map((m) => ({ asset: m.asset, previewUrl: m.previewUrl })),
+        );
+        setVideoMedia(null);
+        setOverrides({});
+        openDraftRecord(fresh, true);
+        showToast(t(targetFormat === "short" ? "studio.deckToThreadLoaded" : "studio.deckLoaded"));
+        return;
+      }
+
+      const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
       const sections: string[] = [];
       const plainParts: string[] = [];
       if (item.inlineQuotes && item.inlineQuotes.length > 0) {
@@ -482,14 +572,15 @@ export function StudioApp(): ReactNode {
           plainParts.push(q.text);
         }
       }
-      if (item.excerpt) {
-        const chunks = item.excerpt
-          .split(/[；;\n]+/)
+      const sourceProse = matchedDraft?.plainText || item.excerpt || "";
+      if (sourceProse) {
+        const chunks = sourceProse
+          .split(/\n{2,}|[；;]+/)
           .map((s) => s.trim())
           .filter(Boolean);
         for (const chunk of chunks) {
           const colonIdx = chunk.search(/[:：]/);
-          if (colonIdx > 0 && colonIdx <= 12) {
+          if (colonIdx > 0 && colonIdx <= 14) {
             const heading = chunk.slice(0, colonIdx).trim();
             const rest = chunk.slice(colonIdx + 1).trim();
             sections.push(`<h2>${escapeHtml(heading)}</h2><p>${escapeHtml(rest)}</p>`);
@@ -507,13 +598,13 @@ export function StudioApp(): ReactNode {
       const plain = plainParts.join("\n\n");
       const fresh: LocalDraftRecord = {
         id: `draft-${Date.now()}`,
-        format: "article",
+        format: targetFormat,
         title: cleanTitle,
-        lead: item.eventTitle ?? "",
+        lead: matchedDraft?.lead || item.eventTitle || "",
         bodyHtml: html,
         plainText: plain,
-        shortSegments: [plain],
-        sourceRefs: [item.ref],
+        shortSegments: plainParts.length > 0 ? plainParts.slice(0, 6) : [plain],
+        sourceRefs: [item.ref, ...(matchedDraft?.fromRefs ?? [])],
         updatedAt: Date.now(),
       };
       setLocalDrafts((prev) => {
@@ -531,7 +622,154 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.deckLoaded"));
     },
-    [attachMaterialAsset, openDraftRecord, showToast, t],
+    [attachMaterialAsset, cityDrafts, citySession.cityHost, openDraftRecord, showToast, t],
+  );
+
+  const handleOpenCityDraft = useCallback(
+    (draft: CityDraftSummary): void => {
+      const matchedDeckItem =
+        materials.find((m) => m.ref === draft.id || m.id === draft.id) ??
+        (draft.deckSections && draft.deckSections.length > 0
+          ? {
+              id: draft.id,
+              ref: draft.id,
+              pool: "archive" as const,
+              kind: "deck" as const,
+              title: draft.title,
+              ...(draft.eventId ? { eventId: draft.eventId } : {}),
+              excerpt: draft.lead,
+              deckPages: Math.max(draft.mediaCount, draft.deckSections.length),
+            }
+          : undefined);
+
+      if (matchedDeckItem && (matchedDeckItem.kind === "deck" || (draft.deckSections?.length ?? 0) > 0)) {
+        void handleConvertToArticle(matchedDeckItem, undefined, draft.format);
+        return;
+      }
+
+      const rec: LocalDraftRecord = {
+        id: draft.id,
+        format: draft.format === "short" ? "short" : "article",
+        title: draft.title,
+        lead: draft.lead,
+        bodyHtml: plainToHtml(draft.plainText),
+        plainText: draft.plainText,
+        shortSegments: [draft.plainText],
+        sourceRefs: [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
+        updatedAt: draft.updatedAt,
+      };
+      openDraftRecord(rec);
+    },
+    [handleConvertToArticle, materials, openDraftRecord],
+  );
+
+  const deepLinkOpenedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkOpenedRef.current) return;
+    if (initialConvertId && materials.length > 0) {
+      const target = materials.find((m) => m.id === initialConvertId || m.ref === initialConvertId);
+      if (target) {
+        deepLinkOpenedRef.current = true;
+        void handleConvertToArticle(target);
+        return;
+      }
+    }
+    if (initialOpenId && materials.length > 0) {
+      const target = materials.find((m) => m.id === initialOpenId || m.ref === initialOpenId);
+      if (target) {
+        deepLinkOpenedRef.current = true;
+        const siblings = materials.filter((m) => m.kind === target.kind);
+        setLightbox({ item: target, siblings });
+        return;
+      }
+    }
+    if (!initialDraftQuery) return;
+    const localHit = localDrafts.find((d) => d.id === initialDraftQuery);
+    if (localHit) {
+      deepLinkOpenedRef.current = true;
+      openDraftRecord(localHit);
+      return;
+    }
+    const cityHit = cityDrafts.find((d) => d.id === initialDraftQuery);
+    if (cityHit) {
+      deepLinkOpenedRef.current = true;
+      handleOpenCityDraft(cityHit);
+    }
+  }, [
+    cityDrafts,
+    handleConvertToArticle,
+    handleOpenCityDraft,
+    initialConvertId,
+    initialDraftQuery,
+    initialOpenId,
+    localDrafts,
+    materials,
+    openDraftRecord,
+  ]);
+
+  const handleClipChapterText = useCallback(
+    (text: string, item: CityMaterialItem): void => {
+      const clean = text.trim();
+      if (!clean) return;
+      if (screen !== "editor") {
+        const fresh: LocalDraftRecord = {
+          id: `draft-${Date.now()}`,
+          format: "article",
+          title: cleanMaterialTitle(item.title, ""),
+          lead: item.eventTitle ?? "",
+          bodyHtml: plainToHtml(clean),
+          plainText: clean,
+          shortSegments: [clean],
+          sourceRefs: [item.ref],
+          updatedAt: Date.now(),
+        };
+        setLocalDrafts((prev) => {
+          const next = [fresh, ...prev];
+          saveLocalDrafts(next);
+          return next;
+        });
+        openDraftRecord(fresh);
+        setLightbox(null);
+        showToast(t("studio.chapterClipped"));
+        return;
+      }
+      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
+      if (composerFormat === "article") {
+        const html = plainToHtml(clean);
+        editorRef.current?.chain().focus().insertContent(html).run();
+        setBodyHtml((prev) => `${prev}${html}`);
+        setPlainText((prev) => `${prev}\n\n${clean}`.trim());
+      } else {
+        setShortSegments((prev) => {
+          const next = [...prev];
+          const last = next.length - 1;
+          next[last] = `${next[last] ? `${next[last]}\n\n` : ""}${clean}`;
+          return next;
+        });
+      }
+      showToast(t("studio.chapterClipped"));
+    },
+    [composerFormat, openDraftRecord, screen, showToast, t],
+  );
+
+  const handleInsertRenderedSlide = useCallback(
+    (asset: AssetRef, previewUrl: string, item: CityMaterialItem): void => {
+      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
+      const entry: AttachedMediaItem = { asset, previewUrl };
+      setAttachedMedia((prev) =>
+        prev.some((m) => m.asset.cid === asset.cid) ? prev : [...prev, entry],
+      );
+      if (!coverMedia) {
+        setCoverMedia(entry);
+      }
+      if (screen === "editor" && composerFormat === "article") {
+        const imgHtml = `<img src="${escapeHtml(previewUrl)}" alt="${escapeHtml(asset.name)}" data-cid="${escapeHtml(asset.cid)}" /><p></p>`;
+        editorRef.current?.chain().focus().insertContent(imgHtml).run();
+        setBodyHtml((prev) => `${prev}${imgHtml}`);
+      }
+      showToast(t("studio.photoAdded"));
+    },
+    [composerFormat, coverMedia, screen, showToast, t],
   );
 
   const handleWriteWithItems = useCallback(
@@ -567,15 +805,17 @@ export function StudioApp(): ReactNode {
       for (const file of Array.from(files)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const cid = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const mime = file.type || "image/jpeg";
+        const previewUrl = await storeLocalMediaBytes(cid, bytes, mime);
         const asset: AssetRef = {
           cid,
           name: file.name,
-          mime: file.type || "image/jpeg",
+          mime,
           size: bytes.byteLength,
           origin: "local",
-          source: { kind: "inline", bytes },
+          source: { kind: "url", url: localMediaCacheUrl(cid) },
         };
-        added.push({ asset, previewUrl: URL.createObjectURL(file) });
+        added.push({ asset, previewUrl });
       }
       setAttachedMedia((prev) => [...prev, ...added]);
       if (!coverMedia && added[0]) setCoverMedia(added[0]);
@@ -792,6 +1032,7 @@ export function StudioApp(): ReactNode {
           locale={locale}
           activeTab={hubTab}
           {...(initialEventQuery ? { initialEventId: initialEventQuery } : {})}
+          {...(initialAssetCategory ? { initialAssetCategory } : {})}
           cityConnected={cityConnected}
           session={citySession}
           entities={entities}
@@ -847,6 +1088,9 @@ export function StudioApp(): ReactNode {
           onWriteWithPicked={() => {
             const chosen = materials.filter((m) => pickedIds.includes(m.id));
             void handleWriteWithItems(chosen);
+          }}
+          onQuickConvertToArticle={(item) => {
+            void handleConvertToArticle(item);
           }}
         />
       ) : screen === "distribute" ? (
@@ -978,6 +1222,8 @@ export function StudioApp(): ReactNode {
 
                 <AssetGrid
                   items={drawerMaterials}
+                  cityDrafts={cityDrafts}
+                  cityHost={citySession.cityHost}
                   compact={true}
                   assetTab={drawerAssetTab}
                   groupBy="event"
@@ -985,6 +1231,7 @@ export function StudioApp(): ReactNode {
                   t={t}
                   onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
                   onTogglePick={(item) => void attachMaterialAsset(item, false)}
+                  onQuickConvertToArticle={(item) => void handleConvertToArticle(item)}
                 />
               </aside>
             ) : null}
@@ -1026,7 +1273,14 @@ export function StudioApp(): ReactNode {
                 {coverMedia ? (
                   <div className="zp-cover-box">
                     {coverMedia.previewUrl ? (
-                      <img className="zp-cover-img" src={coverMedia.previewUrl} alt={coverMedia.asset.name} />
+                      <img
+                        className="zp-cover-img"
+                        src={coverMedia.previewUrl}
+                        alt={cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
+                        onError={(ev) => {
+                          ev.currentTarget.style.display = "none";
+                        }}
+                      />
                     ) : null}
                     <button
                       type="button"
@@ -1189,9 +1443,20 @@ export function StudioApp(): ReactNode {
                             className="zp-attach-thumb"
                             onClick={() => setCoverMedia(m)}
                           >
-                            {m.previewUrl ? <img className="zp-tile-img" src={m.previewUrl} alt={m.asset.name} /> : null}
-                            <span className="zp-tile-scrim" aria-hidden="true" />
-                            <span className="zp-tile-text">{cleanMaterialTitle(m.asset.name, "Image")}</span>
+                            {m.previewUrl ? (
+                              <img
+                                className="zp-tile-img"
+                                src={m.previewUrl}
+                                alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                                onError={(ev) => {
+                                  ev.currentTarget.style.display = "none";
+                                }}
+                              />
+                            ) : null}
+                            <span className="zp-tile-scrim minimal" aria-hidden="true" />
+                            <span className="zp-tile-text">
+                              {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -1218,6 +1483,8 @@ export function StudioApp(): ReactNode {
         <AssetLightbox
           item={lightbox.item}
           siblings={lightbox.siblings}
+          cityDrafts={cityDrafts}
+          cityHost={citySession.cityHost}
           picked={pickedIds.includes(lightbox.item.id)}
           mode={screen}
           t={t}
@@ -1228,9 +1495,13 @@ export function StudioApp(): ReactNode {
             setLightbox(null);
             void handleWriteWithItems([item]);
           }}
-          onConvertToArticle={(item) => {
+          onConvertToArticle={async (item, preloaded) => {
+            await handleConvertToArticle(item, preloaded, "article");
             setLightbox(null);
-            void handleConvertToArticle(item);
+          }}
+          onConvertToThread={async (item, preloaded) => {
+            await handleConvertToArticle(item, preloaded, "short");
+            setLightbox(null);
           }}
           onSetCover={(item) => {
             setLightbox(null);
@@ -1239,6 +1510,12 @@ export function StudioApp(): ReactNode {
           onInsertBody={(item) => {
             setLightbox(null);
             void attachMaterialAsset(item, false);
+          }}
+          onClipText={(txt, item) => {
+            handleClipChapterText(txt, item);
+          }}
+          onInsertRenderedSlide={(asset, url, item) => {
+            handleInsertRenderedSlide(asset, url, item);
           }}
           onMakeQuoteCard={(item) => {
             setLightbox(null);

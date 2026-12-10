@@ -11,6 +11,42 @@ export class StreamAssetUnsupportedError extends Error {
   }
 }
 
+const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
+const LOCAL_MEDIA_URL_PREFIX = "https://zupost.local/media/";
+
+function coerceInlineBytes(raw: unknown): Uint8Array | undefined {
+  if (raw instanceof Uint8Array) {
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    return copy;
+  }
+  if (Array.isArray(raw)) {
+    return new Uint8Array(raw.map((v) => (typeof v === "number" ? v : 0)));
+  }
+  if (typeof raw === "object" && raw !== null) {
+    const entries = Object.entries(raw)
+      .filter(([k, v]) => /^\d+$/.test(k) && typeof v === "number")
+      .sort((a, b) => Number(a[0]) - Number(b[0]));
+    if (entries.length > 0) {
+      return new Uint8Array(entries.map(([, v]) => Number(v)));
+    }
+  }
+  return undefined;
+}
+
+async function readLocalCachedBlob(url: string): Promise<Blob | undefined> {
+  if (typeof caches === "undefined") return undefined;
+  try {
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    const hit = await store.match(url);
+    if (!hit) return undefined;
+    const blob = await hit.blob();
+    return blob.size > 0 ? blob : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveAssetToFile(
   ref: AssetRef,
   preferredAspect?: AspectSlot,
@@ -18,20 +54,32 @@ export async function resolveAssetToFile(
 ): Promise<File> {
   const chosen = selectBestAspectSource(ref, preferredAspect);
   if (chosen.kind === "inline") {
-    const copy = new Uint8Array(chosen.bytes.byteLength);
-    copy.set(chosen.bytes);
-    return new File([copy], ref.name, { type: ref.mime });
+    const bytes = coerceInlineBytes(chosen.bytes);
+    if (bytes && bytes.byteLength > 0) {
+      const safe = new Uint8Array(bytes.byteLength);
+      safe.set(bytes);
+      return new File([safe], ref.name, { type: ref.mime });
+    }
   }
   if (chosen.kind === "stream") {
     throw new StreamAssetUnsupportedError(chosen.streamId);
   }
-  if (bridge && (ref.origin === "pod" || ref.origin === "archive")) {
-    const bridgedBytes = await bridge.readBlobBytes(ref.cid, ref.origin);
+  if (chosen.kind === "url" && chosen.url.startsWith(LOCAL_MEDIA_URL_PREFIX)) {
+    const cachedBlob = await readLocalCachedBlob(chosen.url);
+    if (cachedBlob) {
+      return new File([cachedBlob], ref.name, { type: cachedBlob.type || ref.mime });
+    }
+  }
+  if (bridge) {
+    const bridgedBytes = await bridge.readBlobBytes(ref.cid, ref.origin === "pod" ? "pod" : "archive");
     if (bridgedBytes) {
       const copy = new Uint8Array(bridgedBytes.byteLength);
       copy.set(bridgedBytes);
       return new File([copy], ref.name, { type: ref.mime });
     }
+  }
+  if (chosen.kind !== "url") {
+    throw new Error(`Couldn’t load media "${ref.name}".`);
   }
   const response = await fetch(chosen.url);
   if (!response.ok) {

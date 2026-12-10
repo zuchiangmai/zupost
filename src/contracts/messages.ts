@@ -57,7 +57,8 @@ export type ExtensionRequest =
   | { readonly type: "GET_CACHED_CITY" }
   | { readonly type: "OPEN_CITY_LOGIN"; readonly cityUrl?: string }
   | { readonly type: "REFRESH_CITY_BRIDGE" }
-  | { readonly type: "READ_CITY_THUMB"; readonly cid: string; readonly mime?: string; readonly maxDim?: number };
+  | { readonly type: "READ_CITY_THUMB"; readonly cid: string; readonly mime?: string; readonly maxDim?: number }
+  | { readonly type: "READ_CITY_BLOB"; readonly cid: string; readonly mime?: string };
 
 export type ExtensionResponse =
   | { readonly ok: true; readonly version: string; readonly extensionId: string }
@@ -76,4 +77,5 @@ export type ExtensionResponse =
     }
   | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: true; readonly dataUrl: string }
+  | { readonly ok: true; readonly bytesBase64: string; readonly mime: string }
   | { readonly ok: false; readonly error: string };

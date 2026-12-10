@@ -1,4 +1,4 @@
-import { Extension } from "@tiptap/core";
+import { Extension, mergeAttributes, Node } from "@tiptap/core";
 import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { type Editor, EditorContent, useEditor } from "@tiptap/react";
@@ -11,6 +11,29 @@ import {
   createSuggestionsPlugin,
   suggestionsPluginKey,
 } from "./suggestions-plugin.ts";
+
+const ArticleImageNode = Node.create({
+  name: "image",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      src: { default: null },
+      alt: { default: "" },
+      title: { default: "" },
+      "data-cid": { default: null },
+      "data-slide": { default: null },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "img[src]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["img", mergeAttributes({ class: "zp-inline-slide-img" }, HTMLAttributes)];
+  },
+});
 
 export interface TiptapLoroEditorProps {
   readonly loroDoc: LoroDocType;
@@ -58,6 +81,7 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
       StarterKit.configure({
         undoRedo: false,
       }),
+      ArticleImageNode,
       Link.configure({
         openOnClick: false,
       }),

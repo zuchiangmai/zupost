@@ -475,11 +475,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             {coverMedia ? (
               <div className="zp-ap-cover">
                 {coverMedia.previewUrl ? (
-                  <img className="zp-tile-img" src={coverMedia.previewUrl} alt={coverMedia.asset.name} />
+                  <img
+                    className="zp-tile-img"
+                    src={coverMedia.previewUrl}
+                    alt={cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
+                    onError={(ev) => {
+                      ev.currentTarget.style.display = "none";
+                    }}
+                  />
                 ) : null}
-                <span className="zp-tile-scrim" aria-hidden="true" />
+                <span className="zp-tile-scrim minimal" aria-hidden="true" />
                 <span style={{ position: "relative", zIndex: 2, fontSize: 12.5, fontWeight: 600 }}>
-                  {cleanMaterialTitle(coverMedia.asset.name, t("studio.coverLabel"))}
+                  {cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
                 </span>
               </div>
             ) : null}
@@ -494,9 +501,20 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 {visibleMedia.map((m) => (
                   <div key={m.asset.cid} style={{ position: "relative" }}>
                     <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto()}>
-                      {m.previewUrl ? <img className="zp-tile-img" src={m.previewUrl} alt={m.asset.name} /> : null}
-                      <span className="zp-tile-scrim" aria-hidden="true" />
-                      <span className="zp-tile-text">{cleanMaterialTitle(m.asset.name, "Image")}</span>
+                      {m.previewUrl ? (
+                        <img
+                          className="zp-tile-img"
+                          src={m.previewUrl}
+                          alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                          onError={(ev) => {
+                            ev.currentTarget.style.display = "none";
+                          }}
+                        />
+                      ) : null}
+                      <span className="zp-tile-scrim minimal" aria-hidden="true" />
+                      <span className="zp-tile-text">
+                        {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -617,9 +635,20 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             {visibleMedia.map((m) => (
               <div key={m.asset.cid} style={{ position: "relative" }}>
                 <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto()}>
-                  {m.previewUrl ? <img className="zp-tile-img" src={m.previewUrl} alt={m.asset.name} /> : null}
-                  <span className="zp-tile-scrim" aria-hidden="true" />
-                  <span className="zp-tile-text">{cleanMaterialTitle(m.asset.name, "Image")}</span>
+                  {m.previewUrl ? (
+                    <img
+                      className="zp-tile-img"
+                      src={m.previewUrl}
+                      alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                      onError={(ev) => {
+                        ev.currentTarget.style.display = "none";
+                      }}
+                    />
+                  ) : null}
+                  <span className="zp-tile-scrim minimal" aria-hidden="true" />
+                  <span className="zp-tile-text">
+                    {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                  </span>
                 </button>
                 <button
                   type="button"

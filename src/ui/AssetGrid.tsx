@@ -1,11 +1,14 @@
-import { type ReactNode, useEffect, useState } from "react";
-import type { CityMaterialItem } from "../contracts/composer.ts";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import type { CityDraftSummary, CityMaterialItem } from "../contracts/composer.ts";
+import { collectDeckSlideImageMap, findMatchingCityDraftForDeck, resolveSlideVisualUrl } from "../core/deck-article.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
-import { fetchCityThumbnail } from "../core/pol-bridge.ts";
+import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
 
 export interface AssetGridProps {
   readonly items: readonly CityMaterialItem[];
+  readonly cityDrafts?: readonly CityDraftSummary[];
+  readonly cityHost?: string;
   readonly compact: boolean;
   readonly assetTab: "photos" | "decks" | "audio";
   readonly groupBy: "event" | "calendar";
@@ -13,6 +16,7 @@ export interface AssetGridProps {
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onOpenLightbox: (item: CityMaterialItem, siblings: readonly CityMaterialItem[]) => void;
   readonly onTogglePick: (item: CityMaterialItem) => void;
+  readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
 }
 
 export function toDateKey(ts: number | undefined): string {
@@ -41,30 +45,32 @@ export function formatCalendarHeading(dateKey: string): string {
 
 function PhotoTile(props: {
   readonly item: CityMaterialItem;
+  readonly cityHost: string;
+  readonly groupBy: "event" | "calendar";
   readonly pickNumber: number;
-  readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
+  readonly fallbackAlt: string;
   readonly onOpen: () => void;
   readonly onTogglePick: () => void;
 }): ReactNode {
-  const { item, pickNumber, t, onOpen, onTogglePick } = props;
+  const { item, cityHost, groupBy, pickNumber, fallbackAlt, onOpen, onTogglePick } = props;
   const [thumb, setThumb] = useState<string | null>(null);
-  const title = cleanMaterialTitle(item.title, t("studio.untitled"));
+  const caption = cleanMaterialTitle(item.title, "");
+  const subLine =
+    groupBy === "calendar"
+      ? (item.eventTitle ?? item.collectionTitle ?? formatShortDate(item.at))
+      : [formatShortDate(item.at), item.authorName].filter(Boolean).join(" · ");
+  const ariaTitle = caption || item.eventTitle || fallbackAlt;
 
   useEffect(() => {
     let active = true;
-    const cid = item.thumbCid ?? item.asset?.cid;
-    if (item.asset?.source.kind === "url") {
-      setThumb(item.asset.source.url);
-      return;
-    }
-    if (!cid) return;
-    void fetchCityThumbnail(cid, item.thumbMime ?? item.asset?.mime, 320).then((url) => {
+    setThumb(null);
+    void resolveMaterialPreviewUrl(item, 380, cityHost).then((url) => {
       if (active && url) setThumb(url);
     });
     return () => {
       active = false;
     };
-  }, [item]);
+  }, [cityHost, item]);
 
   return (
     <div className="zp-tile-wrap">
@@ -73,19 +79,23 @@ function PhotoTile(props: {
         className={`zp-album-tile ${pickNumber > 0 ? "picked" : ""}`}
         onClick={onOpen}
       >
-        {thumb ? <img className="zp-tile-img" src={thumb} alt={title} loading="lazy" /> : null}
-        <span className="zp-tile-scrim" aria-hidden="true" />
-        <span className="zp-tile-text">{title}</span>
-        {item.at || item.eventTitle ? (
-          <span className="zp-tile-sub">
-            {[formatShortDate(item.at), item.eventTitle].filter(Boolean).join(" · ")}
-          </span>
+        {thumb ? (
+          <img
+            className="zp-tile-img"
+            src={thumb}
+            alt={ariaTitle}
+            loading="lazy"
+            onError={() => setThumb(null)}
+          />
         ) : null}
+        <span className={`zp-tile-scrim ${thumb && !caption ? "minimal" : ""}`} aria-hidden="true" />
+        {caption ? <span className="zp-tile-text">{caption}</span> : null}
+        {subLine ? <span className="zp-tile-sub">{subLine}</span> : null}
       </button>
       <button
         type="button"
         className="zp-pick-hit"
-        aria-label={title}
+        aria-label={ariaTitle}
         onClick={(ev) => {
           ev.stopPropagation();
           onTogglePick();
@@ -97,8 +107,121 @@ function PhotoTile(props: {
   );
 }
 
+function DocMaterialCard(props: {
+  readonly item: CityMaterialItem;
+  readonly matchedDraft: CityDraftSummary | undefined;
+  readonly cityHost: string;
+  readonly compact: boolean;
+  readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
+  readonly onOpen: () => void;
+  readonly onQuickConvert?: () => void;
+}): ReactNode {
+  const { item, matchedDraft, cityHost, compact, t, onOpen, onQuickConvert } = props;
+  const [thumb, setThumb] = useState<string | null>(null);
+  const title = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
+
+  const slideImages = useMemo(() => collectDeckSlideImageMap(item, matchedDraft), [item, matchedDraft]);
+
+  useEffect(() => {
+    let active = true;
+    setThumb(null);
+    if (slideImages.size > 0) {
+      void resolveSlideVisualUrl(1, slideImages, cityHost, 420).then((url) => {
+        if (active && url) setThumb(url);
+      });
+    } else if (item.thumbCid) {
+      void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
+        if (active && url) setThumb(url);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [cityHost, item, slideImages]);
+
+  const rawSnippet =
+    matchedDraft?.lead ||
+    matchedDraft?.deckSections?.[0]?.paragraphs[0] ||
+    item.inlineQuotes?.[0]?.text ||
+    item.excerpt ||
+    matchedDraft?.plainText ||
+    "";
+  const snippet = rawSnippet.replace(/\s+/g, " ").trim().slice(0, 150);
+  const sectionCount = matchedDraft?.deckSections?.length ?? 0;
+  const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
+
+  return (
+    <div
+      className="zp-asset-doc-card"
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          onOpen();
+        }
+      }}
+    >
+      {thumb && !compact ? (
+        <div className="zp-adc-cover">
+          <img
+            className="zp-tile-img"
+            src={thumb}
+            alt={title}
+            loading="lazy"
+            onError={() => setThumb(null)}
+          />
+          {pages ? <span className="zp-adc-badge">{pages}p</span> : null}
+        </div>
+      ) : null}
+      <div className="zp-adc-top">
+        <span className="zp-adc-kicker">{item.eventTitle ?? item.collectionTitle ?? item.kind}</span>
+        {item.at ? <span className="zp-adc-meta">{formatShortDate(item.at)}</span> : null}
+      </div>
+      <span className="zp-adc-title">{title}</span>
+      {snippet ? <span className="zp-adc-body">{snippet}</span> : null}
+      <div className="zp-adc-foot">
+        <span className="zp-adc-meta">
+          {[
+            item.authorName,
+            pages ? `${pages}p` : undefined,
+            sectionCount > 0 ? `${sectionCount} ch` : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+        {onQuickConvert && (item.kind === "deck" || item.kind === "audio" || item.kind === "text") ? (
+          <button
+            type="button"
+            className="zp-adc-convert"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onQuickConvert();
+            }}
+          >
+            {t("modal.toArticle")}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function AssetGrid(props: AssetGridProps): ReactNode {
-  const { items, compact, assetTab, groupBy, pickedIds, t, onOpenLightbox, onTogglePick } = props;
+  const {
+    items,
+    cityDrafts = [],
+    cityHost = "zuchiangmai.com",
+    compact,
+    assetTab,
+    groupBy,
+    pickedIds,
+    t,
+    onOpenLightbox,
+    onTogglePick,
+    onQuickConvertToArticle,
+  } = props;
   const [visibleLimit, setVisibleLimit] = useState(compact ? 24 : 48);
 
   useEffect(() => {
@@ -120,27 +243,18 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
       <div>
         <div className={`zp-doc-card-list ${compact ? "single" : ""}`}>
           {sliced.map((item) => {
-            const title = cleanMaterialTitle(item.title, t("studio.untitled"));
-            const snippet = item.inlineQuotes?.[0]?.text ?? item.excerpt ?? "";
+            const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
             return (
-              <button
+              <DocMaterialCard
                 key={item.id}
-                type="button"
-                className="zp-asset-doc-card"
-                onClick={() => onOpenLightbox(item, items)}
-              >
-                <div className="zp-adc-top">
-                  <span className="zp-adc-kicker">{item.eventTitle ?? item.collectionTitle ?? item.kind}</span>
-                  {item.at ? <span className="zp-adc-meta">{formatShortDate(item.at)}</span> : null}
-                </div>
-                <span className="zp-adc-title">{title}</span>
-                {snippet ? <span className="zp-adc-body">{snippet.slice(0, 140)}</span> : null}
-                <span className="zp-adc-meta">
-                  {[item.authorName, item.deckPages ? `${item.deckPages}p` : undefined]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              </button>
+                item={item}
+                matchedDraft={matchedDraft}
+                cityHost={cityHost}
+                compact={compact}
+                t={t}
+                onOpen={() => onOpenLightbox(item, items)}
+                {...(onQuickConvertToArticle ? { onQuickConvert: () => onQuickConvertToArticle(item) } : {})}
+              />
             );
           })}
         </div>
@@ -180,8 +294,10 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
                 <PhotoTile
                   key={item.id}
                   item={item}
+                  cityHost={cityHost}
+                  groupBy={groupBy}
                   pickNumber={idx === -1 ? 0 : idx + 1}
-                  t={t}
+                  fallbackAlt={t("hub.catPhotos")}
                   onOpen={() => onOpenLightbox(item, items)}
                   onTogglePick={() => onTogglePick(item)}
                 />
