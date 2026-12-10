@@ -362,6 +362,107 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
   }
 }
 
+export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function decodeFile(entry: SerializedFileTransfer): File {
+    const bin = atob(entry.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new File([bytes], entry.name, { type: entry.mime });
+  }
+
+  function waitForSelector(selector: string, timeoutMs = 15000): Promise<Element> {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(selector);
+      if (existing) {
+        resolve(existing);
+        return;
+      }
+      const observer = new MutationObserver(() => {
+        const found = document.querySelector(selector);
+        if (found) {
+          observer.disconnect();
+          resolve(found);
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      setTimeout(() => {
+        observer.disconnect();
+        reject(new Error(`Missing element: ${selector}`));
+      }, timeoutMs);
+    });
+  }
+
+  try {
+    const titleSelector = [
+      'textarea[placeholder*="Title" i]',
+      'textarea[placeholder*="标题"]',
+      'input[placeholder*="Title" i]',
+      'h1[contenteditable="true"]',
+      '[contenteditable="true"][aria-label*="Title" i]',
+      '[contenteditable="true"][aria-label*="标题"]',
+    ].join(", ");
+
+    await waitForSelector(`${titleSelector}, .ProseMirror, .ql-editor, div[contenteditable="true"]`);
+    await sleep(900);
+
+    if (payload.cover) {
+      const fileInput = document.querySelector('input[type="file"][accept*="image"]');
+      if (fileInput instanceof HTMLInputElement) {
+        const dt = new DataTransfer();
+        dt.items.add(decodeFile(payload.cover));
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(1000);
+      }
+    }
+
+    const titleEl = document.querySelector(titleSelector);
+    if (titleEl instanceof HTMLTextAreaElement || titleEl instanceof HTMLInputElement) {
+      titleEl.value = payload.title;
+      titleEl.dispatchEvent(new Event("input", { bubbles: true }));
+      titleEl.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (titleEl instanceof HTMLElement) {
+      titleEl.focus();
+      titleEl.textContent = payload.title;
+      titleEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: payload.title }));
+    }
+
+    const editors = Array.from(
+      document.querySelectorAll('.ProseMirror, .ql-editor, div[contenteditable="true"]'),
+    ).filter((el): el is HTMLElement => el instanceof HTMLElement && el !== titleEl);
+    const bodyEl = editors[editors.length - 1];
+    if (!bodyEl) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the LinkedIn Article editor." };
+    }
+
+    bodyEl.focus();
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: new DataTransfer(),
+    });
+    pasteEvent.clipboardData?.setData("text/html", payload.htmlContent);
+    pasteEvent.clipboardData?.setData("text/plain", payload.plainText);
+    bodyEl.dispatchEvent(pasteEvent);
+    bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+
+    return { ok: true, draftUrl: location.href };
+  } catch (err) {
+    return {
+      ok: false,
+      draftUrl: location.href,
+      detail: err instanceof Error ? err.message : "Couldn’t fill LinkedIn Article.",
+    };
+  }
+}
+
 export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));

@@ -297,6 +297,8 @@ export interface UpsertReceiptRequest {
   readonly cityHost: string;
   readonly draftId: string;
   readonly noteKey?: string;
+  readonly title?: string;
+  readonly excerpt?: string;
   readonly channel: ChannelId;
   readonly publishedUrl: string;
   readonly activeHandle?: string;

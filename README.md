@@ -1,37 +1,29 @@
-# zupost
+# ZuPost
 
-Independent multi-platform creator publishing browser extension (Manifest V3, built on **WXT + React + Tiptap + Loro**). `zupost` utilizes native Chrome Extension capabilities — a full-tab **Studio Workbench**, a persistent **Chrome Side Panel** (`chrome.sidePanel`), local zero-OAuth browser session reuse, and single-concurrency tab-group draft injection — while coupling with `zuchiangmai.com` (`pol`) **strictly for Identity (`did:zu` & entity roles) and Data (`Archive` / `Vault` material libraries, `ZuTalk` quotes, `Decks`, `Loro` synced manuscripts, and unified `post/note` receipts)**.
+Multi-platform creator studio and draft composer Chrome extension (WXT + Manifest V3 + `Tiptap + Loro`), bridged with `zuchiangmai.com` (`pol`) for identity (`did:zu` entities) and Archive materials.
 
-## How the 4 Content Types Are Solved
+## Highlights
 
-| Content Type | Contract Payload | Pipeline & Browser Injection |
-|---|---|---|
-| **Long-Form Article** (`文章`) | `ArticleWork` (`Tiptap + Loro`) | Clean semantic HTML paste + reverse-`blockIndex` image pasting on X Articles (`x-article`), ProseMirror injection on `substack`, `medium`, `linkedin-article`. |
-| **Tweet & Thread** (`推文 / 串推`) | `ShortPostWork` (`segments[]`) | Auto-splits under platform char budgets (`280` X / `300` Bluesky / `500` Threads), optional Wave-1 → Wave-2 canonical article URL relay into closing post, multi-segment composer stepping (`x`, `bsky`, `threads`, `substack-note`, `farcaster`). |
-| **Image-Text Carousel** (`图文 / 轮播`) | `ShortPostWork` (`media[]` / `deckPdf`) | Selects matching `AspectSlot` crop (`4:5` / `1:1` / `16:9`), generates `4:5` `ZuTalk` waveform `Quote Card` PNGs, attaches native PDF Deck to LinkedIn Shadow DOM composer or multi-image `DataTransfer` to Instagram / Reddit. |
-| **Video** (`视频`) | `VideoWork` + `AssetRef.stream` | Short clips (`<= 15 MB`) flow directly into native `<input type="file">` (`x`, `threads`, `instagram`, `youtube`); large `100 MB+` talks route through the reserved `AssetRef.stream` v2 chunked uploader seam with zero core refactor. |
+- **Three-Stage Calm Workflow**:
+  - **Workspace Hub**: Separate **My Content** (`Drafts`, `Published` with live external links and inline referenced materials) from **City Archive** (`Media Library` with 7-column month calendar popover and searchable event picker).
+  - **Calm Archival Editor**: Frameless warm paper canvas (`Essay`, `Short / Thread`, `Photos`, `Clip`), on-demand pure media drawer, and asset detail lightbox with one-click **Convert to Essay**.
+  - **Two-Column Distribute Studio**: Per-platform format selection, full scrollable long-article preview, inline card editing with mobile fold line, sequential canonical link relay, and **draft-only safety** (never auto-clicks final public Publish).
+- **Multi-Format Overseas Matrix (v1)**:
+  - **X**: `X Article` (`x.com/compose/articles`), `Thread`, `Long Post` (up to 25,000 chars)
+  - **LinkedIn**: `Feed Post` (with fold line), `LinkedIn Article` (`linkedin.com/article/new/`)
+  - **Substack**: `Full Post`, `Substack Note`
+  - **Bluesky**, **Instagram** (`4:5` carousel), **Reddit**, **Medium**, **Threads**, **Farcaster**
+- **Zero Credential Export**: Reuses your existing local Chrome login sessions without uploading cookies or tokens, and avoids `<all_urls>` or `debugger` permissions.
 
-## Load Unpacked Extension in Chrome
+## Build & Load in Chrome
 
 ```sh
 npm install
-npm run build
-```
-
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Select **Load unpacked** and pick `.output/chrome-mv3`.
-3. Select the **ZuPost** toolbar icon to open the **Chrome Side Panel**, or select **Open Studio** for the full 3-column workbench.
-
-## Documentation & Attribution
-
-- Product & Architecture Specification (PRD v2): [docs/PRD.md](docs/PRD.md)
-- Upstream Open-Source Attribution (pinned commit SHAs): [UPSTREAM.md](UPSTREAM.md)
-- Repository Rules & Invariants: [AGENTS.md](AGENTS.md)
-
-## Verification
-
-```sh
 npm run verify:static
 npm test
 npm run build
 ```
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `.output/chrome-mv3`.
+3. Sign in to `https://zuchiangmai.com/post` in Chrome, then open **ZuPost** from the toolbar side panel or Studio tab.

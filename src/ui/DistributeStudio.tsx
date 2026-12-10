@@ -16,6 +16,7 @@ import {
   type PlatformFormatOption,
 } from "../core/material-usage.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
+import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
 export interface AttachedMediaItem {
   readonly asset: AssetRef;
@@ -47,6 +48,7 @@ export interface DistributeStudioProps {
   readonly onRecheckSessions: () => void;
   readonly onStartDelivery: (channels: readonly ChannelId[]) => void;
   readonly onFocusTab: (channel: ChannelId) => void;
+  readonly onConfirmPublished: (channel: ChannelId) => void;
   readonly onRetryChannel: (channel: ChannelId) => void;
   readonly onResetRunView: () => void;
   readonly onCopyText: (text: string, toastMsg: string) => void;
@@ -97,6 +99,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onRecheckSessions,
     onStartDelivery,
     onFocusTab,
+    onConfirmPublished,
     onRetryChannel,
     onResetRunView,
     onCopyText,
@@ -287,15 +290,12 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   </div>
                   <div className="zp-used-thumbs">
                     {usedMaterials.map((item) => (
-                      <button
+                      <MaterialThumbChip
                         key={item.id}
-                        type="button"
-                        className="zp-mini-asset"
+                        item={item}
+                        fallbackTitle={t("studio.untitled")}
                         onClick={() => onInspectMaterial(item)}
-                      >
-                        <span className="zp-mini-swatch" aria-hidden="true" />
-                        <span>{cleanMaterialTitle(item.title, t("studio.untitled")).slice(0, 14)}</span>
-                      </button>
+                      />
                     ))}
                   </div>
                 </div>
@@ -377,9 +377,16 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     {t("dist.pauseBack")}
                   </button>
                   {curState?.state === "draft-ready" ? (
-                    <button type="button" className="zp-cta" onClick={() => onFocusTab(curCh)}>
-                      {t("dist.focusTab", { name: curName })}
-                    </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <button type="button" className="zp-ghost on" onClick={() => onFocusTab(curCh)}>
+                        {t("dist.focusTab", { name: curName })}
+                      </button>
+                      <button type="button" className="zp-cta" onClick={() => onConfirmPublished(curCh)}>
+                        {curIdx >= activeRun.job.targets.length
+                          ? t("dist.confirmLast")
+                          : t("dist.confirmPublished")}
+                      </button>
+                    </div>
                   ) : null}
                 </>
               )}

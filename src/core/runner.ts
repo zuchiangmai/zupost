@@ -128,6 +128,26 @@ export class SequentialRunner {
     }
   }
 
+  async confirmChannelPublished(channel: ChannelId, explicitUrl?: string): Promise<ActiveDeliveryRun | null> {
+    if (!this.activeRun) return null;
+    const st = this.activeRun.states[channel];
+    let resolvedUrl = explicitUrl?.trim() ?? "";
+    if (!resolvedUrl && st && st.state === "draft-ready") {
+      try {
+        const tab = await chrome.tabs.get(st.tabId);
+        resolvedUrl = tab.url ?? st.draftUrl;
+      } catch {
+        resolvedUrl = st.draftUrl;
+      }
+    }
+    if (!resolvedUrl) {
+      const adapter = getComposerAdapter(channel);
+      resolvedUrl = adapter?.composeUrl ?? `https://${this.activeRun.job.cityHost}`;
+    }
+    await this.recordPublished(channel, resolvedUrl);
+    return this.activeRun;
+  }
+
   async handleTabUpdated(tabId: number, url: string | undefined): Promise<void> {
     if (!url || !this.activeRun) return;
     const channel = this.tabToChannel.get(tabId);
@@ -135,17 +155,36 @@ export class SequentialRunner {
     const adapter = getComposerAdapter(channel);
     const matched = adapter?.matchPublishedUrl?.(url);
     if (!matched) return;
+    await this.recordPublished(channel, matched);
+  }
 
+  private async recordPublished(channel: ChannelId, publishedUrl: string): Promise<void> {
+    if (!this.activeRun) return;
     const currentState = this.activeRun.states[channel];
     if (currentState?.state === "published") return;
 
     const job = this.activeRun.job;
+    const workTitle =
+      job.work.kind === "article"
+        ? job.work.title
+        : job.work.kind === "video" || job.work.kind === "audio"
+          ? job.work.title
+          : job.work.title ?? (job.work.segments[0]?.text.slice(0, 64) || "Published Post");
+    const workExcerpt =
+      job.work.kind === "article"
+        ? job.work.lead ?? job.work.plainText.slice(0, 200)
+        : job.work.kind === "short"
+          ? job.work.segments.map((s) => s.text).join(" ").slice(0, 200)
+          : "";
+
     const receiptRes = await this.onReceipt({
       cityHost: job.cityHost,
       draftId: job.draftId,
       ...(this.activeRun.noteKey ? { noteKey: this.activeRun.noteKey } : {}),
+      title: workTitle,
+      excerpt: workExcerpt,
       channel,
-      publishedUrl: matched,
+      publishedUrl,
       owner: job.entityId.startsWith("city:") ? "city" : "me",
       ...(job.eventId ? { eventId: job.eventId } : {}),
       ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),
@@ -155,14 +194,14 @@ export class SequentialRunner {
 
     this.patchState(channel, {
       state: "published",
-      publishedUrl: matched,
+      publishedUrl,
       noteKey: receiptRes.noteKey,
     });
     this.activeRun = {
       ...this.activeRun,
       noteKey: receiptRes.noteKey,
       receiptCount: receiptRes.receiptCount,
-      ...(job.canonicalSourceChannel === channel ? { canonicalUrl: matched } : {}),
+      ...(job.canonicalSourceChannel === channel ? { canonicalUrl: publishedUrl } : {}),
     };
 
     if (job.canonicalSourceChannel === channel) {

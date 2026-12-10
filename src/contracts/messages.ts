@@ -40,6 +40,7 @@ export type ExtensionRequest =
   | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
   | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId }
   | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
+  | { readonly type: "CONFIRM_CHANNEL_PUBLISHED"; readonly channel: ChannelId; readonly publishedUrl?: string }
   | { readonly type: "GET_DELIVERY_STATE" }
   | { readonly type: "OPEN_STUDIO"; readonly eventId?: string; readonly draftId?: string; readonly clipText?: string }
   | { readonly type: "GET_CLIPS" }

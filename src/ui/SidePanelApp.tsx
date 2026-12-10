@@ -208,14 +208,32 @@ export function SidePanelApp(): ReactNode {
               <div style={{ fontSize: 13.5, color: "var(--zp-ink-2)", marginBottom: 16 }}>
                 {t("sp.nextDesc")}
               </div>
-              <button
-                type="button"
-                className="zp-cta"
-                style={{ width: "100%" }}
-                onClick={() => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: nextChannel })}
-              >
-                {t("sp.openTab", { name: getComposerAdapter(nextChannel)?.label ?? nextChannel })}
-              </button>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <button
+                  type="button"
+                  className="zp-cta"
+                  style={{ width: "100%" }}
+                  onClick={() => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: nextChannel })}
+                >
+                  {t("sp.openTab", { name: getComposerAdapter(nextChannel)?.label ?? nextChannel })}
+                </button>
+                {run.states[nextChannel]?.state === "draft-ready" ? (
+                  <button
+                    type="button"
+                    className="zp-ghost"
+                    style={{ width: "100%" }}
+                    onClick={() =>
+                      void sendExtensionRequest({ type: "CONFIRM_CHANNEL_PUBLISHED", channel: nextChannel }).then(
+                        () => void refresh(),
+                      )
+                    }
+                  >
+                    {publishedChannels.length + 1 >= targets.length
+                      ? t("dist.confirmLast")
+                      : t("dist.confirmPublished")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

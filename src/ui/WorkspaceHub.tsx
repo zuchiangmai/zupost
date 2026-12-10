@@ -11,6 +11,7 @@ import { cleanMaterialTitle } from "../core/material-usage.ts";
 import { AssetGrid } from "./AssetGrid.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
 import type { Locale, MessageKey } from "./i18n.ts";
+import { MaterialThumbChip, PublishedDetailModal } from "./PublishedDetailModal.tsx";
 
 export type HubTab = "drafts" | "published" | "assets";
 
@@ -27,6 +28,7 @@ export interface LocalDraftListItem {
 export interface WorkspaceHubProps {
   readonly locale: Locale;
   readonly activeTab: HubTab;
+  readonly initialEventId?: string;
   readonly cityConnected: boolean;
   readonly session: CityIdentitySession;
   readonly entities: readonly CityEntityOption[];
@@ -68,6 +70,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   const {
     locale,
     activeTab,
+    initialEventId,
     cityConnected,
     session,
     entities,
@@ -99,10 +102,10 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
   const [query, setQuery] = useState("");
   const [assetTab, setAssetTab] = useState<"photos" | "decks" | "audio">("photos");
-  const [eventFilter, setEventFilter] = useState("all");
+  const [eventFilter, setEventFilter] = useState(initialEventId || "all");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
-  const [expandedPubKey, setExpandedPubKey] = useState<string | null>(null);
+  const [detailNote, setDetailNote] = useState<CityPostedNote | null>(null);
 
   const q = query.trim().toLowerCase();
   const totalDraftCount = localDrafts.length + cityDrafts.length;
@@ -336,20 +339,19 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
               posted
                 .filter((p) => !q || `${p.title} ${p.excerpt}`.toLowerCase().includes(q))
                 .map((note) => {
-                  const open = expandedPubKey === note.key;
                   const usedItems = (note.fromRefs ?? [])
                     .map((ref) => materialByRef.get(ref))
                     .filter((m): m is CityMaterialItem => Boolean(m));
                   return (
                     <div key={note.key} className="zp-post-block">
-                      <div className="zp-post-row">
+                      <div className="zp-post-row click" onClick={() => setDetailNote(note)}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <h2 className="zp-post-title">{note.title || t("studio.untitled")}</h2>
                           <div className="zp-post-meta">
                             <span>{formatDate(note.at)}</span>
                             <span>{t("city.syncedFoot")}</span>
                           </div>
-                          <div className="zp-pub-links">
+                          <div className="zp-pub-links" onClick={(ev) => ev.stopPropagation()}>
                             {note.receipts.map((r) => (
                               <a
                                 key={`${note.key}-${r.platform}-${r.url}`}
@@ -363,16 +365,10 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                             ))}
                           </div>
                         </div>
-                        <div className="zp-pub-actions">
-                          {usedItems.length > 0 ? (
-                            <button
-                              type="button"
-                              className="zp-link-btn"
-                              onClick={() => setExpandedPubKey(open ? null : note.key)}
-                            >
-                              {open ? t("hub.hideAssets") : t("hub.checkAssets", { count: usedItems.length })}
-                            </button>
-                          ) : null}
+                        <div className="zp-pub-actions" onClick={(ev) => ev.stopPropagation()}>
+                          <button type="button" className="zp-link-btn" onClick={() => setDetailNote(note)}>
+                            {t("hub.openDetail")}
+                          </button>
                           <button type="button" className="zp-link-btn" onClick={() => onRepostPublished(note)}>
                             {t("hub.repost")}
                           </button>
@@ -386,23 +382,22 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                         </div>
                       </div>
 
-                      {open && usedItems.length > 0 ? (
+                      {usedItems.length > 0 ? (
                         <div className="zp-used-strip">
                           <div className="zp-used-head">
-                            <span>{t("hub.usedStripHead")}</span>
+                            <span>
+                              {t("hub.usedStripHead")} · {usedItems.length}
+                            </span>
                             <span>{t("hub.usedStripHint")}</span>
                           </div>
                           <div className="zp-used-thumbs">
                             {usedItems.map((item) => (
-                              <button
+                              <MaterialThumbChip
                                 key={item.id}
-                                type="button"
-                                className="zp-mini-asset"
+                                item={item}
+                                fallbackTitle={t("studio.untitled")}
                                 onClick={() => onOpenLightbox(item, usedItems)}
-                              >
-                                <span className="zp-mini-swatch" aria-hidden="true" />
-                                <span>{cleanMaterialTitle(item.title, t("studio.untitled")).slice(0, 14)}</span>
-                              </button>
+                              />
                             ))}
                           </div>
                         </div>
@@ -503,6 +498,20 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
           </div>
         )}
       </main>
+
+      {detailNote ? (
+        <PublishedDetailModal
+          note={detailNote}
+          usedMaterials={(detailNote.fromRefs ?? [])
+            .map((ref) => materialByRef.get(ref))
+            .filter((m): m is CityMaterialItem => Boolean(m))}
+          t={t}
+          onClose={() => setDetailNote(null)}
+          onInspectMaterial={(item, siblings) => onOpenLightbox(item, siblings)}
+          onRepost={onRepostPublished}
+          onCopyLinks={onCopyLinks}
+        />
+      ) : null}
     </div>
   );
 }

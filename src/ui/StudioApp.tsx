@@ -55,6 +55,7 @@ interface LocalDraftRecord {
   readonly plainText: string;
   readonly shortSegments: readonly string[];
   readonly sourceRefs: readonly string[];
+  readonly coverRef?: string;
   readonly updatedAt: number;
 }
 
@@ -120,11 +121,14 @@ export function StudioApp(): ReactNode {
   const { locale, toggleLocale, t } = useLocale();
   const initialQuery = useMemo(() => new URLSearchParams(window.location.search), []);
 
+  const initialEventQuery = initialQuery.get("event") ?? undefined;
+  const initialDraftQuery = initialQuery.get("draft") ?? undefined;
+
   const [screen, setScreen] = useState<StudioScreen>(() => {
-    if (initialQuery.get("clip") || initialQuery.get("draft")) return "editor";
+    if (initialQuery.get("clip")) return "editor";
     return "hub";
   });
-  const [hubTab, setHubTab] = useState<HubTab>("drafts");
+  const [hubTab, setHubTab] = useState<HubTab>(() => (initialEventQuery ? "assets" : "drafts"));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerAssetTab, setDrawerAssetTab] = useState<"photos" | "decks" | "audio">("photos");
   const [drawerQuery, setDrawerQuery] = useState("");
@@ -259,6 +263,7 @@ export function StudioApp(): ReactNode {
       plainText,
       shortSegments,
       sourceRefs,
+      ...(coverMedia?.asset.fromRef ? { coverRef: coverMedia.asset.fromRef } : {}),
       updatedAt: Date.now(),
     };
     setLocalDrafts((prev) => {
@@ -268,7 +273,7 @@ export function StudioApp(): ReactNode {
       saveLocalDrafts(next);
       return next;
     });
-  }, [activeDraftId, bodyHtml, composerFormat, lead, plainText, screen, shortSegments, sourceRefs, title]);
+  }, [activeDraftId, bodyHtml, composerFormat, coverMedia, lead, plainText, screen, shortSegments, sourceRefs, title]);
 
   const activeEntity = useMemo(
     () => entities.find((e) => e.id === activeEntityId),
@@ -277,19 +282,88 @@ export function StudioApp(): ReactNode {
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
   const activeExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
 
-  const openDraftRecord = useCallback((rec: LocalDraftRecord): void => {
-    setActiveDraftId(rec.id);
-    setComposerFormat(rec.format);
-    setTitle(rec.title);
-    setLead(rec.lead);
-    setBodyHtml(rec.bodyHtml);
-    setPlainText(rec.plainText);
-    setShortSegments(rec.shortSegments.length > 0 ? [...rec.shortSegments] : [""]);
-    setSourceRefs([...rec.sourceRefs]);
-    setEditorMountKey((k) => k + 1);
-    setDrawerOpen(false);
-    setScreen("editor");
-  }, []);
+  const rehydrateMediaFromRefs = useCallback(
+    async (refs: readonly string[], preferredCoverRef?: string): Promise<void> => {
+      if (refs.length === 0 || materials.length === 0) {
+        setCoverMedia(null);
+        setAttachedMedia([]);
+        return;
+      }
+      const byRef = new Map<string, CityMaterialItem>();
+      for (const m of materials) {
+        byRef.set(m.ref, m);
+        byRef.set(m.id, m);
+        if (m.asset?.cid) byRef.set(m.asset.cid, m);
+      }
+      const resolved: AttachedMediaItem[] = [];
+      for (const ref of refs) {
+        const hit = byRef.get(ref);
+        if (hit && hit.kind === "image" && hit.asset) {
+          const preview =
+            hit.asset.source.kind === "url"
+              ? hit.asset.source.url
+              : (await fetchCityThumbnail(hit.thumbCid ?? hit.asset.cid, hit.asset.mime, 480)) ?? undefined;
+          if (!resolved.some((x) => x.asset.cid === hit.asset?.cid)) {
+            resolved.push({
+              asset: { ...hit.asset, fromRef: hit.ref },
+              ...(preview ? { previewUrl: preview } : {}),
+            });
+          }
+        }
+      }
+      setAttachedMedia(resolved);
+      const coverHit =
+        (preferredCoverRef ? resolved.find((x) => x.asset.fromRef === preferredCoverRef) : undefined) ??
+        resolved[0] ??
+        null;
+      setCoverMedia(coverHit);
+    },
+    [materials],
+  );
+
+  const openDraftRecord = useCallback(
+    (rec: LocalDraftRecord): void => {
+      setActiveDraftId(rec.id);
+      setComposerFormat(rec.format);
+      setTitle(rec.title);
+      setLead(rec.lead);
+      setBodyHtml(rec.bodyHtml);
+      setPlainText(rec.plainText);
+      setShortSegments(rec.shortSegments.length > 0 ? [...rec.shortSegments] : [""]);
+      setSourceRefs([...rec.sourceRefs]);
+      setEditorMountKey((k) => k + 1);
+      setDrawerOpen(false);
+      setScreen("editor");
+      void rehydrateMediaFromRefs(rec.sourceRefs, rec.coverRef);
+    },
+    [rehydrateMediaFromRefs],
+  );
+
+  const deepLinkOpenedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkOpenedRef.current || !initialDraftQuery) return;
+    const localHit = localDrafts.find((d) => d.id === initialDraftQuery);
+    if (localHit) {
+      deepLinkOpenedRef.current = true;
+      openDraftRecord(localHit);
+      return;
+    }
+    const cityHit = cityDrafts.find((d) => d.id === initialDraftQuery);
+    if (cityHit) {
+      deepLinkOpenedRef.current = true;
+      openDraftRecord({
+        id: cityHit.id,
+        format: cityHit.format === "short" ? "short" : "article",
+        title: cityHit.title,
+        lead: cityHit.lead,
+        bodyHtml: plainToHtml(cityHit.plainText),
+        plainText: cityHit.plainText,
+        shortSegments: [cityHit.plainText],
+        sourceRefs: [...(cityHit.fromRefs ?? [])],
+        updatedAt: cityHit.updatedAt,
+      });
+    }
+  }, [cityDrafts, initialDraftQuery, localDrafts, openDraftRecord]);
 
   const handleNewDraft = useCallback((): void => {
     const fresh = makeBlankDraft();
@@ -332,7 +406,7 @@ export function StudioApp(): ReactNode {
             ? item.asset.source.url
             : (await fetchCityThumbnail(item.thumbCid ?? item.asset.cid, item.asset.mime, 480)) ?? undefined;
         const entry: AttachedMediaItem = {
-          asset: item.asset,
+          asset: { ...item.asset, fromRef: item.ref },
           ...(preview ? { previewUrl: preview } : {}),
         };
         if (asCover) {
@@ -717,6 +791,7 @@ export function StudioApp(): ReactNode {
         <WorkspaceHub
           locale={locale}
           activeTab={hubTab}
+          {...(initialEventQuery ? { initialEventId: initialEventQuery } : {})}
           cityConnected={cityConnected}
           session={citySession}
           entities={entities}
@@ -814,6 +889,12 @@ export function StudioApp(): ReactNode {
           onRecheckSessions={() => void refreshSessions()}
           onStartDelivery={(channels) => void handleStartDelivery(channels)}
           onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
+          onConfirmPublished={(ch) =>
+            void sendExtensionRequest({ type: "CONFIRM_CHANNEL_PUBLISHED", channel: ch }).then((res) => {
+              if (res.ok && "run" in res) setActiveRun(res.run);
+              void fetchCityBridgeState().then(({ bundle }) => applyCityBundle(bundle));
+            })
+          }
           onRetryChannel={(ch) =>
             void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then((res) => {
               if (res.ok && "run" in res) setActiveRun(res.run);

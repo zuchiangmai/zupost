@@ -1677,6 +1677,17 @@ a {
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
 }
 
+.zp-pub-modal {
+  width: 100%;
+  max-width: 640px;
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--zp-raised);
+  border-radius: 16px;
+  padding: 24px 26px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.28);
+}
+
 .zp-modal-media {
   background: linear-gradient(140deg, #1b365d 0%, #2f628a 58%, #5b93b0 100%);
   color: #ffffff;

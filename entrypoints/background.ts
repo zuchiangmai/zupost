@@ -13,6 +13,10 @@ import type {
   ExtensionRequest,
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
+import {
+  mergeLocalReceiptsIntoPosted,
+  type StoredLocalReceipt,
+} from "../src/core/receipt-ledger.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 
 const STORAGE_CLIPS_KEY = "zupost_clips_v1";
@@ -152,6 +156,18 @@ async function pingCityTabsForState(): Promise<number> {
   return pinged;
 }
 
+async function readLocalReceipts(): Promise<readonly StoredLocalReceipt[]> {
+  const raw = await chrome.storage.local.get(STORAGE_RECEIPTS_KEY);
+  const list = Array.isArray(raw[STORAGE_RECEIPTS_KEY]) ? raw[STORAGE_RECEIPTS_KEY] : [];
+  return list.filter(
+    (item): item is StoredLocalReceipt =>
+      isRecord(item) &&
+      typeof item.noteKey === "string" &&
+      typeof item.channel === "string" &&
+      typeof item.publishedUrl === "string",
+  );
+}
+
 export default defineBackground(() => {
   const runner = new SequentialRunner({
     readBlobBytes: async (cid) => {
@@ -159,16 +175,29 @@ export default defineBackground(() => {
       return res ? base64ToBytes(res.bytesBase64) : undefined;
     },
     onReceipt: async (req: UpsertReceiptRequest) => {
-      const raw = await chrome.storage.local.get(STORAGE_RECEIPTS_KEY);
-      const prevList = Array.isArray(raw[STORAGE_RECEIPTS_KEY]) ? raw[STORAGE_RECEIPTS_KEY] : [];
+      const prevList = await readLocalReceipts();
       const fallbackKey = req.noteKey ?? `note-${req.draftId}`;
       const cityResult = await upsertReceiptOnCityTab(req);
       const noteKey = cityResult?.noteKey ?? fallbackKey;
-      const nextList = [...prevList, { ...req, noteKey }];
+      const storedEntry: StoredLocalReceipt = { ...req, noteKey };
+      const nextList = [...prevList, storedEntry];
       await chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: nextList });
 
+      const cityRaw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+      const cached = cityRaw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+      if (cached) {
+        const mergedPosted = mergeLocalReceiptsIntoPosted(cached.posted, nextList);
+        chrome.runtime
+          .sendMessage({
+            type: "CITY_STATE_UPDATED",
+            ...cached,
+            posted: mergedPosted,
+          })
+          .catch(() => {});
+      }
+
       if (cityResult) return cityResult;
-      const matchingCount = nextList.filter((item) => isRecord(item) && item.noteKey === noteKey).length;
+      const matchingCount = nextList.filter((item) => item.noteKey === noteKey).length;
       return { noteKey, receiptCount: matchingCount };
     },
   });
@@ -229,6 +258,11 @@ export default defineBackground(() => {
       case "FOCUS_CHANNEL_TAB":
         await runner.focusChannelTab(req.channel);
         return { ok: true, run: runner.getState() };
+      case "CONFIRM_CHANNEL_PUBLISHED":
+        return {
+          ok: true,
+          run: await runner.confirmChannelPublished(req.channel, req.publishedUrl),
+        };
       case "GET_DELIVERY_STATE":
         return { ok: true, run: runner.getState() };
       case "OPEN_STUDIO": {
@@ -267,12 +301,14 @@ export default defineBackground(() => {
         return { ok: true, clips: next };
       }
       case "BRIDGE_SYNC_CITY": {
+        const localReceipts = await readLocalReceipts();
+        const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
         const payload: CachedCityPayload = {
           session: req.session,
           entities: req.entities ?? [],
           events: req.events ?? [],
           drafts: req.drafts ?? [],
-          posted: req.posted ?? [],
+          posted: mergedPosted,
           materials: req.materials,
           syncedAt: Date.now(),
         };
@@ -295,15 +331,19 @@ export default defineBackground(() => {
         };
       }
       case "GET_CACHED_CITY": {
-        const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+        const [raw, localReceipts] = await Promise.all([
+          chrome.storage.local.get(STORAGE_CITY_KEY),
+          readLocalReceipts(),
+        ]);
         const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
         return {
           ok: true,
           session: cached?.session ?? null,
           entities: cached?.entities ?? [],
           events: cached?.events ?? [],
           drafts: cached?.drafts ?? [],
-          posted: cached?.posted ?? [],
+          posted: mergedPosted,
           materials: cached?.materials ?? [],
           connected: Boolean(cached?.session),
         };
@@ -326,15 +366,19 @@ export default defineBackground(() => {
       case "REFRESH_CITY_BRIDGE": {
         await pingCityTabsForState();
         await new Promise((r) => setTimeout(r, 350));
-        const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+        const [raw, localReceipts] = await Promise.all([
+          chrome.storage.local.get(STORAGE_CITY_KEY),
+          readLocalReceipts(),
+        ]);
         const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
+        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
         return {
           ok: true,
           session: cached?.session ?? null,
           entities: cached?.entities ?? [],
           events: cached?.events ?? [],
           drafts: cached?.drafts ?? [],
-          posted: cached?.posted ?? [],
+          posted: mergedPosted,
           materials: cached?.materials ?? [],
           connected: Boolean(cached?.session),
         };

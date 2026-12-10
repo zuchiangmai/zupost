@@ -4,6 +4,7 @@ import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import {
   injectBlueskyMainWorld,
   injectInstagramMainWorld,
+  injectLinkedInArticleMainWorld,
   injectLinkedInMainWorld,
   injectMediumArticleMainWorld,
   injectRedditMainWorld,
@@ -196,7 +197,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       const payload = await prepareArticleInjectPayload("linkedin-article", ctx, "16:9");
-      return execMainWorld(ctx.tabId, injectSubstackArticleMainWorld, payload);
+      return execMainWorld(ctx.tabId, injectLinkedInArticleMainWorld, payload);
     },
     matchPublishedUrl(url) {
       return /^https:\/\/www\.linkedin\.com\/pulse\/[^/?#]+/.test(url) ? url : undefined;
