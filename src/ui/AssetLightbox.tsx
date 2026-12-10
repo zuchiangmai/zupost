@@ -14,6 +14,7 @@ export interface AssetLightboxProps {
   readonly onClose: () => void;
   readonly onTogglePick: (item: CityMaterialItem) => void;
   readonly onWriteWith: (item: CityMaterialItem) => void;
+  readonly onConvertToArticle: (item: CityMaterialItem) => void;
   readonly onSetCover?: (item: CityMaterialItem) => void;
   readonly onInsertBody?: (item: CityMaterialItem) => void;
   readonly onMakeQuoteCard?: (item: CityMaterialItem) => void;
@@ -39,6 +40,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     onClose,
     onTogglePick,
     onWriteWith,
+    onConvertToArticle,
     onSetCover,
     onInsertBody,
     onMakeQuoteCard,
@@ -177,6 +179,11 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                       {t("modal.setCover")}
                     </button>
                   ) : null}
+                  {item.kind === "deck" || item.kind === "audio" || item.kind === "text" ? (
+                    <button type="button" className="zp-link-btn" onClick={() => onConvertToArticle(item)}>
+                      {t("modal.toArticle")}
+                    </button>
+                  ) : null}
                   {item.kind === "audio" && onMakeQuoteCard ? (
                     <button type="button" className="zp-link-btn" onClick={() => onMakeQuoteCard(item)}>
                       {t("modal.quoteCard")}
@@ -194,8 +201,14 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                 <button type="button" className="zp-link-btn" onClick={() => onTogglePick(item)}>
                   {picked ? t("modal.removePick") : t("modal.addPick")}
                 </button>
-                <button type="button" className="zp-cta" onClick={() => onWriteWith(item)}>
-                  {t("modal.writeNew")}
+                <button
+                  type="button"
+                  className="zp-cta"
+                  onClick={() =>
+                    item.kind === "image" ? onWriteWith(item) : onConvertToArticle(item)
+                  }
+                >
+                  {item.kind === "image" ? t("modal.writeNew") : t("modal.toArticle")}
                 </button>
               </>
             ) : (

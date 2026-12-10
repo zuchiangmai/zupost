@@ -394,6 +394,72 @@ export function StudioApp(): ReactNode {
     [activeEntityName, showToast, t],
   );
 
+  const handleConvertToArticle = useCallback(
+    async (item: CityMaterialItem): Promise<void> => {
+      const cleanTitle = cleanMaterialTitle(item.title, t("studio.untitled"));
+      const sections: string[] = [];
+      const plainParts: string[] = [];
+      if (item.inlineQuotes && item.inlineQuotes.length > 0) {
+        for (const q of item.inlineQuotes) {
+          const cite = [q.speaker, q.timeLabel].filter(Boolean).join(" · ");
+          sections.push(
+            `<blockquote><p>${escapeHtml(q.text)}${cite ? ` — ${escapeHtml(cite)}` : ""}</p></blockquote>`,
+          );
+          plainParts.push(q.text);
+        }
+      }
+      if (item.excerpt) {
+        const chunks = item.excerpt
+          .split(/[；;\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const chunk of chunks) {
+          const colonIdx = chunk.search(/[:：]/);
+          if (colonIdx > 0 && colonIdx <= 12) {
+            const heading = chunk.slice(0, colonIdx).trim();
+            const rest = chunk.slice(colonIdx + 1).trim();
+            sections.push(`<h2>${escapeHtml(heading)}</h2><p>${escapeHtml(rest)}</p>`);
+          } else {
+            sections.push(`<p>${escapeHtml(chunk)}</p>`);
+          }
+          plainParts.push(chunk);
+        }
+      }
+      if (sections.length === 0) {
+        sections.push(`<p>${escapeHtml(cleanTitle)}</p>`);
+        plainParts.push(cleanTitle);
+      }
+      const html = `${sections.join("")}<p></p>`;
+      const plain = plainParts.join("\n\n");
+      const fresh: LocalDraftRecord = {
+        id: `draft-${Date.now()}`,
+        format: "article",
+        title: cleanTitle,
+        lead: item.eventTitle ?? "",
+        bodyHtml: html,
+        plainText: plain,
+        shortSegments: [plain],
+        sourceRefs: [item.ref],
+        updatedAt: Date.now(),
+      };
+      setLocalDrafts((prev) => {
+        const next = [fresh, ...prev];
+        saveLocalDrafts(next);
+        return next;
+      });
+      setCoverMedia(null);
+      setAttachedMedia([]);
+      setVideoMedia(null);
+      setOverrides({});
+      openDraftRecord(fresh);
+      if (item.asset && item.kind === "image") {
+        await attachMaterialAsset(item, true);
+      }
+      showToast(t("studio.deckLoaded"));
+    },
+    [attachMaterialAsset, openDraftRecord, showToast, t],
+  );
+
   const handleWriteWithItems = useCallback(
     async (items: readonly CityMaterialItem[]): Promise<void> => {
       const fresh = makeBlankDraft();
@@ -1080,6 +1146,10 @@ export function StudioApp(): ReactNode {
           onWriteWith={(item) => {
             setLightbox(null);
             void handleWriteWithItems([item]);
+          }}
+          onConvertToArticle={(item) => {
+            setLightbox(null);
+            void handleConvertToArticle(item);
           }}
           onSetCover={(item) => {
             setLightbox(null);
