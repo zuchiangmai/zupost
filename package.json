@@ -1,6 +1,6 @@
 {
   "name": "zupost",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "description": "Independent multi-platform creator publishing browser extension (WXT MV3 + Tiptap + Loro) bridged with zuchiangmai.com identity and material libraries.",

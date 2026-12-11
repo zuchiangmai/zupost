@@ -323,6 +323,47 @@ export function buildResolvedDeckChapters(input: {
     (s) => (s.paragraphs ?? []).some((p) => p.trim().length > 0) || s.text.trim().length > 0,
   );
   if (deckSections.length > 0) {
+    const distinctSlides = new Set(
+      deckSections.map((sec, idx) => clampSlide(sec.slide, idx, pages)),
+    );
+    if (pages >= 2 && distinctSlides.size <= 1) {
+      const allParas: string[] = [];
+      for (const sec of deckSections) {
+        const secParagraphs = sec.paragraphs ?? [];
+        const rawParas =
+          secParagraphs.length > 0
+            ? secParagraphs.map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)
+            : sec.text
+                .split(/\n{2,}/)
+                .map((p) => p.replace(/\s+/g, " ").trim())
+                .filter(Boolean);
+        allParas.push(...rawParas);
+      }
+      const targetChapterCount = Math.min(pages, Math.max(2, Math.min(18, allParas.length || pages)));
+      const distributed: ResolvedDeckChapter[] = [];
+      for (let c = 0; c < targetChapterCount; c += 1) {
+        const slide =
+          targetChapterCount >= pages
+            ? c + 1
+            : clampSlide(Math.floor((c * (pages - 1)) / Math.max(1, targetChapterCount - 1)) + 1, c, pages);
+        const start = Math.floor((c * allParas.length) / targetChapterCount);
+        const end = Math.floor(((c + 1) * allParas.length) / targetChapterCount);
+        const slice = allParas.slice(start, end);
+        const slideFallback = slideTexts?.get(slide)?.trim();
+        const paragraphs = slice.length > 0 ? slice : slideFallback ? [slideFallback] : [];
+        if (paragraphs.length === 0 && allParas.length > 0) continue;
+        const heading = deriveSlideHeading(slide, slideTexts, paragraphs[0]);
+        distributed.push({
+          index: distributed.length,
+          slide,
+          timeMs: c * 60_000,
+          timeLabel: formatDeckClock(c * 60_000),
+          heading,
+          paragraphs: paragraphs.length > 0 ? paragraphs : [heading],
+        });
+      }
+      if (distributed.length > 1) return distributed;
+    }
     return deckSections.map((sec, idx): ResolvedDeckChapter => {
       const secParagraphs = sec.paragraphs ?? [];
       const rawParas =
@@ -452,6 +493,29 @@ export function buildResolvedDeckChapters(input: {
     if (chapters.length > 0) return chapters;
   }
 
+  if (pages >= 2) {
+    const count = Math.min(pages, 18);
+    return Array.from({ length: count }, (_, idx): ResolvedDeckChapter => {
+      const slide =
+        count >= pages
+          ? idx + 1
+          : clampSlide(Math.floor((idx * (pages - 1)) / Math.max(1, count - 1)) + 1, idx, pages);
+      const heading = idx === 0 ? cleanMaterialTitle(item.title, "Slide 1") : deriveSlideHeading(slide, slideTexts);
+      const bodyText =
+        idx === 0
+          ? item.excerpt?.trim() || cleanMaterialTitle(item.title, "Deck Overview")
+          : slideTexts?.get(slide)?.trim() || "";
+      return {
+        index: idx,
+        slide,
+        timeMs: idx * 60_000,
+        timeLabel: formatDeckClock(idx * 60_000),
+        heading,
+        paragraphs: bodyText ? [bodyText] : [],
+      };
+    });
+  }
+
   return [
     {
       index: 0,
@@ -559,56 +623,71 @@ export async function convertDeckToManuscript(input: {
       if (ch.slide >= 1 && ch.slide <= totalPages && !wantedPages.includes(ch.slide)) {
         wantedPages.push(ch.slide);
       }
-      if (wantedPages.length >= 12) break;
+      if (wantedPages.length >= 20) break;
+    }
+    if (wantedPages.length < 2 && totalPages >= 2) {
+      const extraCount = Math.min(totalPages, 16);
+      for (let i = 1; i < extraCount; i += 1) {
+        const page =
+          extraCount >= totalPages
+            ? i + 1
+            : clampSlide(Math.floor((i * (totalPages - 1)) / Math.max(1, extraCount - 1)) + 1, i, totalPages);
+        if (!wantedPages.includes(page)) wantedPages.push(page);
+      }
     }
 
-    const pageEntries = await Promise.all(
-      wantedPages.map(async (page): Promise<ConvertedDeckMedia | undefined> => {
-        const existingAsset = slideImages.get(page);
-        if (existingAsset && !activeDeck) {
-          const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
-          if (previewUrl) {
-            return {
-              page,
-              asset: { ...existingAsset, fromRef: item.ref },
-              previewUrl,
-            };
-          }
+    const renderPageEntry = async (page: number): Promise<ConvertedDeckMedia | undefined> => {
+      const existingAsset = slideImages.get(page);
+      if (existingAsset && !activeDeck) {
+        const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+        if (previewUrl) {
+          return {
+            page,
+            asset: { ...existingAsset, fromRef: item.ref },
+            previewUrl,
+          };
         }
+      }
 
-        if (activeDeck) {
-          const rendered = await activeDeck.renderSlideJpeg(page, 1440).catch(() => undefined);
-          if (rendered) {
-            const cid = `deck-slide-${item.id}-p${page}`;
-            const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
-            const asset: AssetRef = {
-              cid,
-              name: `${cleanTitle} - P${page}.jpg`,
-              mime: "image/jpeg",
-              size: rendered.bytes.byteLength,
-              width: rendered.width,
-              height: rendered.height,
-              origin: "local",
-              fromRef: item.ref,
-              source: { kind: "url", url: localMediaCacheUrl(cid) },
-            };
-            return { page, asset, previewUrl };
-          }
+      if (activeDeck) {
+        const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
+        if (rendered) {
+          const cid = `deck-slide-${item.id}-p${page}`;
+          const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
+          const asset: AssetRef = {
+            cid,
+            name: `${cleanTitle} - P${page}.jpg`,
+            mime: "image/jpeg",
+            size: rendered.bytes.byteLength,
+            width: rendered.width,
+            height: rendered.height,
+            origin: "local",
+            fromRef: item.ref,
+            source: { kind: "url", url: localMediaCacheUrl(cid) },
+          };
+          return { page, asset, previewUrl };
         }
+      }
 
-        if (existingAsset) {
-          const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
-          if (previewUrl) {
-            return {
-              page,
-              asset: { ...existingAsset, fromRef: item.ref },
-              previewUrl,
-            };
-          }
+      if (existingAsset) {
+        const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+        if (previewUrl) {
+          return {
+            page,
+            asset: { ...existingAsset, fromRef: item.ref },
+            previewUrl,
+          };
         }
-        return undefined;
-      }),
-    );
+      }
+      return undefined;
+    };
+
+    const pageEntries: Array<ConvertedDeckMedia | undefined> = [];
+    for (let i = 0; i < wantedPages.length; i += 2) {
+      const pair = wantedPages.slice(i, i + 2);
+      const renderedPair = await Promise.all(pair.map((p) => renderPageEntry(p)));
+      pageEntries.push(...renderedPair);
+    }
 
     const renderedByPage = new Map<number, ConvertedDeckMedia>();
     for (const entry of pageEntries) {
@@ -670,6 +749,35 @@ export async function convertDeckToManuscript(input: {
       if (ch.quote && !ch.paragraphs.some((p) => normCompare(p) === normCompare(ch.quote))) {
         htmlParts.push(`<blockquote><p>${escapeHtml(ch.quote)}</p></blockquote>`);
         plainParts.push(ch.quote);
+      }
+    }
+
+    if (embeddedSlides.size <= 1 && renderedByPage.size > 1) {
+      const extraMedia = [...renderedByPage.values()].filter((m) => !embeddedSlides.has(m.page));
+      if (extraMedia.length > 0) {
+        const paraIndexes: number[] = [];
+        for (let idx = 0; idx < htmlParts.length; idx += 1) {
+          if (htmlParts[idx]?.startsWith("<p>")) paraIndexes.push(idx);
+        }
+        for (let i = extraMedia.length - 1; i >= 0; i -= 1) {
+          const media = extraMedia[i];
+          if (!media) continue;
+          const alt = `${cleanTitle} · P${media.page}`;
+          const imgTag = `<img src="${escapeHtml(media.previewUrl)}" alt="${escapeHtml(alt)}" title="${escapeHtml(alt)}" data-cid="${escapeHtml(media.asset.cid)}" data-slide="${media.page}" />`;
+          if (paraIndexes.length > 0) {
+            const targetPos =
+              paraIndexes[
+                Math.min(
+                  paraIndexes.length - 1,
+                  Math.floor(((i + 1) * paraIndexes.length) / (extraMedia.length + 1)),
+                )
+              ] ?? htmlParts.length;
+            htmlParts.splice(targetPos, 0, imgTag);
+          } else {
+            htmlParts.push(imgTag);
+          }
+          embeddedSlides.add(media.page);
+        }
       }
     }
 

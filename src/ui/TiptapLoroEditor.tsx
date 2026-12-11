@@ -1,5 +1,4 @@
 import { Extension, mergeAttributes, Node } from "@tiptap/core";
-import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { type Editor, EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -82,11 +81,11 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
     extensions: [
       StarterKit.configure({
         undoRedo: false,
+        link: {
+          openOnClick: false,
+        },
       }),
       ArticleImageNode,
-      Link.configure({
-        openOnClick: false,
-      }),
       Placeholder.configure({
         placeholder,
       }),

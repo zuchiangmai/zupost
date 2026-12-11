@@ -721,9 +721,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
   }
 
   function countBodyVisuals(root: Element): number {
-    return root.querySelectorAll(
-      'img, video, figure, [data-testid*="media" i], [data-testid*="image" i], [role="progressbar"]',
-    ).length;
+    return root.querySelectorAll('img, video, figure').length;
   }
 
   async function waitForVisualIncrease(root: Element, beforeCount: number, timeoutMs: number): Promise<boolean> {
@@ -739,6 +737,12 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
   }
 
   function placeCaretAtBlock(body: HTMLElement, block: Element | undefined): void {
+    if (block instanceof HTMLElement) {
+      block.scrollIntoView?.({ block: "center" });
+      block.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      block.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      block.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    }
     const selection = window.getSelection();
     if (selection && block) {
       const range = document.createRange();
@@ -748,6 +752,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       selection.addRange(range);
     }
     body.focus();
+    document.dispatchEvent(new Event("selectionchange"));
   }
 
   function findToolbarInsertButton(): HTMLElement | null {
@@ -793,19 +798,26 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
 
   async function revealInlineMediaInput(coverInput: Element | null): Promise<HTMLInputElement | null> {
     const beforeInputs = new Set<Element>(Array.from(document.querySelectorAll('input[type="file"]')));
-    let inlineInput = findInsertMediaFileInput(coverInput);
-    if (inlineInput) return inlineInput;
-
     const insertBtn = findToolbarInsertButton();
-    if (!insertBtn) return null;
+    if (!insertBtn) {
+      return findInsertMediaFileInput(coverInput);
+    }
+
+    if (findMediaMenuItem()) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(100);
+    }
+
     insertBtn.click();
     await sleep(240);
 
-    inlineInput = findInsertMediaFileInput(coverInput, beforeInputs) ?? findInsertMediaFileInput(coverInput);
-    if (inlineInput) return inlineInput;
+    const newlyMounted = findInsertMediaFileInput(coverInput, beforeInputs);
+    if (newlyMounted) return newlyMounted;
 
     const mediaItem = findMediaMenuItem();
-    if (!mediaItem) return null;
+    if (!mediaItem) {
+      return findInsertMediaFileInput(coverInput);
+    }
     const nested = mediaItem.querySelector('input[type="file"]');
     if (nested instanceof HTMLInputElement) return nested;
 
@@ -867,6 +879,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     if (findCoverApplyButton()) {
       await confirmEditMediaModal(1500);
     }
+    await waitUploadSettle(4000);
 
     const body = findBody();
     if (!body) {
@@ -878,6 +891,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     const index = typeof payload.blockIndex === "number" ? payload.blockIndex : blocks.length - 1;
     const block = blocks[Math.min(Math.max(index, 0), Math.max(0, blocks.length - 1))];
     placeCaretAtBlock(body, block);
+    await sleep(80);
 
     const pasteTransfer = new DataTransfer();
     pasteTransfer.items.add(file);
@@ -889,11 +903,12 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       }),
     );
     if (await waitForVisualIncrease(root, beforeCount, 700)) {
-      await waitUploadSettle(2500);
+      await waitUploadSettle(4500);
       return { ok: true, draftUrl: location.href };
     }
 
     placeCaretAtBlock(body, block);
+    await sleep(80);
     const dropTransfer = new DataTransfer();
     dropTransfer.items.add(file);
     const dropTarget = block instanceof HTMLElement ? block : body;
@@ -901,23 +916,27 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
     dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
     if (await waitForVisualIncrease(root, beforeCount, 700)) {
-      await waitUploadSettle(2500);
+      await waitUploadSettle(4500);
       return { ok: true, draftUrl: location.href };
     }
 
     placeCaretAtBlock(body, block);
+    await sleep(80);
     const coverInput =
       document.querySelector('[data-testid="fileInput"]') ??
       document.querySelector('input[type="file"][accept*="image"]');
     const inlineInput = await revealInlineMediaInput(coverInput);
     if (inlineInput) {
+      try {
+        inlineInput.value = "";
+      } catch {}
       const fileTransfer = new DataTransfer();
       fileTransfer.items.add(file);
       inlineInput.files = fileTransfer.files;
       inlineInput.dispatchEvent(new Event("change", { bubbles: true }));
       inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
-      if (await waitForVisualIncrease(root, beforeCount, 3000)) {
-        await waitUploadSettle(3000);
+      if (await waitForVisualIncrease(root, beforeCount, 4500)) {
+        await waitUploadSettle(5000);
         return { ok: true, draftUrl: location.href };
       }
     }

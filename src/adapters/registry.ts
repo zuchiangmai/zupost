@@ -110,7 +110,7 @@ async function attachXArticleMedia(
   activeHandle: string | undefined,
 ): Promise<InjectResult> {
   try {
-    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 25000);
+    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 30000);
   } catch (err) {
     if (err instanceof AdapterStopError) {
       throw new AdapterStopError(
@@ -231,6 +231,7 @@ async function fillXArticleDraft(
     }
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
+    await new Promise((resolve) => setTimeout(resolve, 220));
   }
   await chrome.scripting
     .executeScript({

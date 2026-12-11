@@ -104,7 +104,7 @@ test("20-page PDF deck with pre-extracted chapters converts in under 350ms witho
 
   assert.ok(elapsedMs < 350, `expected <350ms conversion, got ${elapsedMs}ms`);
   assert.ok(converted.coverMedia);
-  assert.equal(converted.attachedMedia.length, 12);
+  assert.equal(converted.attachedMedia.length, 20);
   assert.ok(converted.bodyHtml.includes('data-cid="bafkreislide02"'));
 });
 
@@ -165,4 +165,56 @@ test("multi-language deck articles let ZuPost switch between original, zh-Hans, 
   });
   assert.match(enEssay.plainText, /English polished slide one/);
   assert.equal(enEssay.plainText.includes("中文整理稿"), false);
+});
+
+test("19-page deck with single slide-1 section distributes multiple slides across the essay body", async () => {
+  const paragraphs = Array.from({ length: 24 }, (_, idx) => `Paragraph ${idx + 1} discussing power naps and daytime recovery.`);
+  const renderedCalls: number[] = [];
+  const fakeDeck = {
+    count: 19,
+    ratio: 9 / 16,
+    slideTexts: new Map<number, string>([[1, "Power Naps"], [2, "Adenosine Clearance"]]),
+    async drawToCanvas() {},
+    async renderSlideJpeg(page: number) {
+      renderedCalls.push(page);
+      return { bytes: new Uint8Array([0xff, 0xd8, page, 0xd9]), width: 1280, height: 720 };
+    },
+    close() {},
+  };
+
+  const converted = await convertDeckToManuscript({
+    item: {
+      id: "deck-single-section-19p",
+      ref: "archive:deck-single-section-19p",
+      pool: "archive",
+      kind: "deck",
+      title: "Power_Naps_Daytime_Recovery",
+      deckPages: 19,
+    },
+    matchedDraft: {
+      id: "archive:deck-single-section-19p",
+      format: "article",
+      title: "Power_Naps_Daytime_Recovery",
+      lead: "",
+      plainText: paragraphs.join("\n\n"),
+      mediaCount: 1,
+      updatedAt: Date.now(),
+      deckSections: [
+        {
+          slide: 1,
+          timeMs: 0,
+          text: paragraphs.join("\n\n"),
+          paragraphs,
+        },
+      ],
+    },
+    openedDeck: fakeDeck,
+    cityHost: "zuchiangmai.com",
+  });
+
+  assert.ok(converted.coverMedia);
+  assert.ok(converted.attachedMedia.length >= 16, `expected >=16 slides, got ${converted.attachedMedia.length}`);
+  assert.ok(renderedCalls.length >= 16);
+  const inlineImgMatches = converted.bodyHtml.match(/<img\b/gi) ?? [];
+  assert.ok(inlineImgMatches.length >= 15, `expected >=15 inline images in bodyHtml, got ${inlineImgMatches.length}`);
 });
