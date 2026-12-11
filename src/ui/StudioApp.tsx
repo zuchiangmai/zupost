@@ -796,8 +796,23 @@ export function StudioApp(): ReactNode {
         );
         setVideoMedia(null);
         setOverrides({});
+        setLightbox(null);
         openDraftRecord(fresh, true);
         showToast(t(targetFormat === "short" ? "studio.deckToThreadLoaded" : "studio.deckLoaded"));
+        for (const m of converted.attachedMedia) {
+          if (m.previewUrl.startsWith("http://") || m.previewUrl.startsWith("https://")) {
+            void fetchCityThumbnail(m.asset.cid, m.asset.mime, 1280).then((blobUrl) => {
+              if (!blobUrl) return;
+              setAttachedMedia((prev) =>
+                prev.map((x) => (x.asset.cid === m.asset.cid ? { ...x, previewUrl: blobUrl } : x)),
+              );
+              setCoverMedia((prev) =>
+                prev && prev.asset.cid === m.asset.cid ? { ...prev, previewUrl: blobUrl } : prev,
+              );
+              setBodyHtml((prevHtml) => prevHtml.replaceAll(m.previewUrl, blobUrl));
+            });
+          }
+        }
         return;
       }
 
@@ -857,6 +872,7 @@ export function StudioApp(): ReactNode {
       setAttachedMedia([]);
       setVideoMedia(null);
       setOverrides({});
+      setLightbox(null);
       openDraftRecord(fresh);
       if (item.asset && item.kind === "image") {
         await attachMaterialAsset(item, true);
@@ -1029,6 +1045,7 @@ export function StudioApp(): ReactNode {
       setAttachedMedia([]);
       setVideoMedia(null);
       setOverrides({});
+      setLightbox(null);
       openDraftRecord(fresh);
       let coverAssigned = false;
       for (const item of items) {

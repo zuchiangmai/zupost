@@ -55,3 +55,52 @@ test("buildResolvedDeckChapters and convertDeckToManuscript produce multi-chapte
   assert.ok(converted.bodyHtml.includes('data-slide="4"'));
   assert.ok(converted.shortSegments.length >= 3);
 });
+
+test("20-page PDF deck with pre-extracted chapters converts in under 350ms without blocking on full PDF download", async () => {
+  const sections = Array.from({ length: 20 }, (_, idx) => ({
+    slide: idx + 1,
+    t: idx * 60_000,
+    timeMs: idx * 60_000,
+    text: `Chapter ${idx + 1}: Sleep and neural plasticity findings.`,
+    paragraphs: [`Chapter ${idx + 1}: Sleep and neural plasticity findings.`],
+    imageCid: `bafkreislide${String(idx + 1).padStart(2, "0")}`,
+    imageMime: "image/jpeg",
+  }));
+
+  const startMs = Date.now();
+  const converted = await convertDeckToManuscript({
+    item: {
+      id: "sleep-deck-20p",
+      ref: "archive:sleep-deck-20p",
+      pool: "archive",
+      kind: "deck",
+      title: "Sleep & Cognitive Performance | Sleep Week",
+      deckPages: 20,
+      asset: {
+        cid: "bafybeihuge30mbpdf",
+        name: "sleep-week.pdf",
+        mime: "application/pdf",
+        size: 32_000_000,
+        origin: "archive",
+        source: { kind: "url", url: "/.well-known/pol-social/media/bafybeihuge30mbpdf.pdf" },
+      },
+    },
+    matchedDraft: {
+      id: "archive:sleep-deck-20p",
+      format: "article",
+      title: "Sleep & Cognitive Performance | Sleep Week",
+      lead: "Memory, focus, and decision-making",
+      plainText: "Sleep and neural plasticity findings.",
+      mediaCount: 20,
+      updatedAt: Date.now(),
+      deckSections: sections,
+    },
+    cityHost: "zuchiangmai.com",
+  });
+  const elapsedMs = Date.now() - startMs;
+
+  assert.ok(elapsedMs < 350, `expected <350ms conversion, got ${elapsedMs}ms`);
+  assert.ok(converted.coverMedia);
+  assert.equal(converted.attachedMedia.length, 12);
+  assert.ok(converted.bodyHtml.includes('data-cid="bafkreislide02"'));
+});

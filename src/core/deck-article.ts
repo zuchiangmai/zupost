@@ -377,11 +377,27 @@ export function buildResolvedDeckChapters(input: {
   ];
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
 export async function resolveSlideVisualUrl(
   page: number,
   slideImages: ReadonlyMap<number, AssetRef>,
   cityHost = "zuchiangmai.com",
   maxDim = 960,
+  timeoutMs = 1800,
 ): Promise<string | null> {
   const asset = slideImages.get(page);
   if (!asset) return null;
@@ -390,12 +406,11 @@ export async function resolveSlideVisualUrl(
       return asset.source.url;
     }
   }
-  const thumb = await fetchCityThumbnail(asset.cid, asset.mime, maxDim);
+  const directFallback =
+    asset.source.kind === "url" ? normalizeCityAssetUrl(asset.source.url, cityHost) : null;
+  const thumb = await withTimeout(fetchCityThumbnail(asset.cid, asset.mime, maxDim), timeoutMs, null);
   if (thumb) return thumb;
-  if (asset.source.kind === "url") {
-    return normalizeCityAssetUrl(asset.source.url, cityHost);
-  }
-  return null;
+  return directFallback;
 }
 
 export async function convertDeckToManuscript(input: {
@@ -412,12 +427,20 @@ export async function convertDeckToManuscript(input: {
 
   let activeDeck = input.openedDeck;
   let ownsDeck = false;
+  const slideImages = collectDeckSlideImageMap(item, matchedDraft);
+  const hasPreExtractedChapters =
+    (input.preloadedChapters?.length ?? 0) > 1 || (matchedDraft?.deckSections?.length ?? 0) > 0;
+  const needsRawDocumentParse = !activeDeck && slideImages.size < 2 && !hasPreExtractedChapters;
 
   try {
-    if (!activeDeck) {
+    if (needsRawDocumentParse) {
       const docRef = resolveDeckSlideFileRef(item, matchedDraft);
       if (docRef) {
-        const bytes = await fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost);
+        const bytes = await withTimeout(
+          fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost),
+          3500,
+          undefined,
+        );
         if (bytes) {
           activeDeck = await openDeckSlides(bytes, docRef.mime);
           ownsDeck = Boolean(activeDeck);
@@ -425,7 +448,6 @@ export async function convertDeckToManuscript(input: {
       }
     }
 
-    const slideImages = collectDeckSlideImageMap(item, matchedDraft);
     const totalPages = Math.max(
       1,
       activeDeck?.count ?? 0,
@@ -451,41 +473,57 @@ export async function convertDeckToManuscript(input: {
       if (wantedPages.length >= 12) break;
     }
 
+    const pageEntries = await Promise.all(
+      wantedPages.map(async (page): Promise<ConvertedDeckMedia | undefined> => {
+        const existingAsset = slideImages.get(page);
+        if (existingAsset && !activeDeck) {
+          const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+          if (previewUrl) {
+            return {
+              page,
+              asset: { ...existingAsset, fromRef: item.ref },
+              previewUrl,
+            };
+          }
+        }
+
+        if (activeDeck) {
+          const rendered = await activeDeck.renderSlideJpeg(page, 1440).catch(() => undefined);
+          if (rendered) {
+            const cid = `deck-slide-${item.id}-p${page}`;
+            const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
+            const asset: AssetRef = {
+              cid,
+              name: `${cleanTitle} - P${page}.jpg`,
+              mime: "image/jpeg",
+              size: rendered.bytes.byteLength,
+              width: rendered.width,
+              height: rendered.height,
+              origin: "local",
+              fromRef: item.ref,
+              source: { kind: "url", url: localMediaCacheUrl(cid) },
+            };
+            return { page, asset, previewUrl };
+          }
+        }
+
+        if (existingAsset) {
+          const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+          if (previewUrl) {
+            return {
+              page,
+              asset: { ...existingAsset, fromRef: item.ref },
+              previewUrl,
+            };
+          }
+        }
+        return undefined;
+      }),
+    );
+
     const renderedByPage = new Map<number, ConvertedDeckMedia>();
-
-    for (const page of wantedPages) {
-      if (activeDeck) {
-        const rendered = await activeDeck.renderSlideJpeg(page, 1600).catch(() => undefined);
-        if (rendered) {
-          const cid = `deck-slide-${item.id}-p${page}`;
-          const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
-          const asset: AssetRef = {
-            cid,
-            name: `${cleanTitle} - P${page}.jpg`,
-            mime: "image/jpeg",
-            size: rendered.bytes.byteLength,
-            width: rendered.width,
-            height: rendered.height,
-            origin: "local",
-            fromRef: item.ref,
-            source: { kind: "url", url: localMediaCacheUrl(cid) },
-          };
-          renderedByPage.set(page, { page, asset, previewUrl });
-          continue;
-        }
-      }
-
-      const existingAsset = slideImages.get(page);
-      if (existingAsset) {
-        const previewUrl = await resolveSlideVisualUrl(page, slideImages, cityHost, 1280);
-        if (previewUrl) {
-          renderedByPage.set(page, {
-            page,
-            asset: { ...existingAsset, fromRef: item.ref },
-            previewUrl,
-          });
-        }
-      }
+    for (const entry of pageEntries) {
+      if (entry) renderedByPage.set(entry.page, entry);
     }
 
     const coverMedia = renderedByPage.get(1) ?? [...renderedByPage.values()][0] ?? null;

@@ -131,6 +131,11 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
       setLoadingSlides(false);
       return;
     }
+    if (slideImages.size >= 2) {
+      setOpenedDeck(undefined);
+      setLoadingSlides(false);
+      return;
+    }
     const docRef = resolveDeckSlideFileRef(item, matchedDraft);
     if (!docRef) {
       setOpenedDeck(undefined);
@@ -160,7 +165,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
       cancelled = true;
       loadedDeck?.close();
     };
-  }, [cityHost, isDeck, item, matchedDraft]);
+  }, [cityHost, isDeck, item, matchedDraft, slideImages.size]);
 
   const chapters = useMemo(
     () =>
