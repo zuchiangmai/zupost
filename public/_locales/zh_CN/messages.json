@@ -1,0 +1,14 @@
+{
+  "appName": {
+    "message": "ZuPost"
+  },
+  "appDesc": {
+    "message": "连接城邦身份与档案馆素材库的多平台长文与短帖创作分发扩展。"
+  },
+  "actionTitle": {
+    "message": "打开 ZuPost 侧边栏"
+  },
+  "contextSaveClip": {
+    "message": "保存到 ZuPost 草稿"
+  }
+}

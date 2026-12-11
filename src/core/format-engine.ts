@@ -207,7 +207,7 @@ function deduplicateAssets(assets: readonly AssetRef[], excluded?: ReadonlySet<s
 }
 
 export function isIllustratedDeckDraft(draft: CityDraftSummary): boolean {
-  return Boolean((draft.deckSections && draft.deckSections.length > 0) || draft.format === "short");
+  return Boolean(draft.deckSections && draft.deckSections.length > 0);
 }
 
 export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): readonly VenueDraftPair[] {

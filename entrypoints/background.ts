@@ -107,6 +107,13 @@ function normalizeMaterialUrls(
         source: { kind: "url", url: `${origin}${nextAsset.source.url}` },
       };
     }
+    let nextDocAsset = item.docAsset;
+    if (nextDocAsset && nextDocAsset.source.kind === "url" && nextDocAsset.source.url.startsWith("/")) {
+      nextDocAsset = {
+        ...nextDocAsset,
+        source: { kind: "url", url: `${origin}${nextDocAsset.source.url}` },
+      };
+    }
     const inferredThumbCid =
       item.thumbCid ??
       (nextAsset && (nextAsset.mime.startsWith("image/") || item.kind === "image") ? nextAsset.cid : undefined);
@@ -116,6 +123,7 @@ function normalizeMaterialUrls(
     return {
       ...item,
       ...(nextAsset ? { asset: nextAsset } : {}),
+      ...(nextDocAsset ? { docAsset: nextDocAsset } : {}),
       ...(inferredThumbCid ? { thumbCid: inferredThumbCid } : {}),
       ...(inferredThumbMime ? { thumbMime: inferredThumbMime } : {}),
     };
@@ -236,14 +244,24 @@ async function fetchBlobFromCityHttp(
   const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
   const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
   const origin = cityOriginFromHost(cached?.session.cityHost);
-  const exts = mime?.includes("png") ? ["png", "jpg"] : ["jpg", "png"];
+  const lowMime = (mime ?? "").toLowerCase();
+  const isPdf = lowMime.includes("pdf");
+  const isPptx = lowMime.includes("presentation") || lowMime.includes("powerpoint") || lowMime.endsWith("pptx");
+  const exts = isPdf ? ["pdf"] : isPptx ? ["pptx", "pdf"] : lowMime.includes("png") ? ["png", "jpg"] : ["jpg", "png"];
   for (const ext of exts) {
     try {
       const url = `${origin}/.well-known/pol-social/media/${encodeURIComponent(cid)}.${ext}`;
       const res = await fetch(url);
       if (!res.ok) continue;
       const contentType = res.headers.get("content-type") ?? mime ?? "image/jpeg";
-      if (!contentType.startsWith("image/") && !contentType.startsWith("video/")) continue;
+      const okType =
+        contentType.startsWith("image/") ||
+        contentType.startsWith("video/") ||
+        contentType.includes("pdf") ||
+        contentType.includes("presentation") ||
+        contentType.includes("powerpoint") ||
+        ((isPdf || isPptx) && contentType.startsWith("application/octet-stream"));
+      if (!okType) continue;
       const buf = await res.arrayBuffer();
       if (buf.byteLength > 0) {
         return { bytes: new Uint8Array(buf), mime: contentType };
@@ -375,11 +393,14 @@ export default defineBackground(() => {
 
   chrome.runtime.onInstalled.addListener(() => {
     chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
-    const isZh = chrome.i18n?.getUILanguage?.().toLowerCase().startsWith("zh") ?? true;
+    const isZh = chrome.i18n?.getUILanguage?.().toLowerCase().startsWith("zh") ?? false;
+    const menuTitle =
+      chrome.i18n?.getMessage?.("contextSaveClip") ||
+      (isZh ? "保存到 ZuPost 草稿" : "Save to ZuPost Draft");
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: "zupost-clip-selection",
-        title: isZh ? "保存到 ZuPost 草稿" : "Save to ZuPost Draft",
+        title: menuTitle,
         contexts: ["selection"],
       });
     });

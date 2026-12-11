@@ -329,6 +329,7 @@ export class SequentialRunner {
       channel,
       publishedUrl,
       ...(activeHandle ? { activeHandle } : {}),
+      ...(job.entityId ? { entityId: job.entityId } : {}),
       owner: resolveEntityOwner(job.entityId),
       ...(job.eventId ? { eventId: job.eventId } : {}),
       ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),

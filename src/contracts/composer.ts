@@ -35,7 +35,7 @@ export type ExtensionSurface = "studio" | "side-panel" | "web-bridge";
 
 export type MaterialPool = "archive" | "private";
 
-export type MaterialCategory = "image" | "deck" | "audio" | "text" | "video";
+export type MaterialCategory = "image" | "deck" | "audio" | "video" | "text" | "link" | "file";
 
 export interface CityEntityOption {
   readonly id: string;
@@ -69,6 +69,9 @@ export interface CityDraftSummary {
   readonly title: string;
   readonly lead: string;
   readonly plainText: string;
+  readonly entityId?: string;
+  readonly owner?: "me" | "city" | "delegated";
+  readonly origin?: "draft" | "archive-deck";
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
   readonly deckSections?: readonly CityDeckSection[];
@@ -86,14 +89,33 @@ export interface CityPostedReceipt {
   readonly owner?: "me" | "city" | "delegated";
 }
 
+export interface CityEchoPlatformMetric {
+  readonly platform: ChannelId;
+  readonly url?: string;
+  readonly handle?: string;
+  readonly views: number;
+  readonly eng: number;
+  readonly replies: number;
+}
+
+export interface CityEchoMetrics {
+  readonly totalViews: number;
+  readonly totalEng: number;
+  readonly replyCount: number;
+  readonly consensus?: string;
+  readonly platforms: readonly CityEchoPlatformMetric[];
+}
+
 export interface CityPostedNote {
   readonly key: string;
   readonly at: number;
   readonly title: string;
   readonly excerpt: string;
+  readonly entityId?: string;
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
   readonly receipts: readonly CityPostedReceipt[];
+  readonly echo?: CityEchoMetrics;
 }
 
 export interface CityIdentitySession {
@@ -148,6 +170,7 @@ export interface CityMaterialItem {
   readonly thumbCid?: string;
   readonly thumbMime?: string;
   readonly asset?: AssetRef;
+  readonly docAsset?: AssetRef;
   readonly deckPages?: number;
   readonly inlineQuotes?: readonly TapeQuoteItem[];
   readonly excerpt?: string;
@@ -324,6 +347,7 @@ export interface UpsertReceiptRequest {
   readonly channel: ChannelId;
   readonly publishedUrl: string;
   readonly activeHandle?: string;
+  readonly entityId?: string;
   readonly owner: "me" | "city" | "delegated";
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];

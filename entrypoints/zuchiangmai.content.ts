@@ -27,10 +27,11 @@ export default defineContentScript({
     const callCityRpc = (type: string, extra: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> =>
       new Promise((resolve) => {
         const reqId = `zupost-rpc-${Date.now()}-${++seq}`;
+        const timeoutMs = type === "ZUPOST_READ_BLOB" ? 45_000 : 15_000;
         const timer = setTimeout(() => {
           pendingRpc.delete(reqId);
           resolve({ ok: false, error: "City bridge timed out." });
-        }, 12_000);
+        }, timeoutMs);
         pendingRpc.set(reqId, { resolve, timer });
         window.postMessage(
           {

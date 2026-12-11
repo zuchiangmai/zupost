@@ -111,6 +111,20 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
     ],
   },
   {
+    id: "threads",
+    name: "Threads",
+    group: "social",
+    defaultChannel: "threads",
+    formats: [
+      {
+        channel: "threads",
+        isLongForm: false,
+        labelZh: "短帖与串推",
+        labelEn: "Post & Thread",
+      },
+    ],
+  },
+  {
     id: "instagram",
     name: "Instagram",
     group: "social",

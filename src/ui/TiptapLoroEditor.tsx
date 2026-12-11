@@ -43,6 +43,7 @@ export interface TiptapLoroEditorProps {
   readonly dismissLabel: string;
   readonly suggestions: readonly StoredSuggestion[];
   readonly onEditorReady?: (editor: Editor) => void;
+  readonly onStateTick?: () => void;
   readonly onUpdateContent: (html: string, plainText: string) => void;
   readonly onResolveSuggestion: (id: string, accept: boolean) => void;
 }
@@ -56,6 +57,7 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
     dismissLabel,
     suggestions,
     onEditorReady,
+    onStateTick,
     onUpdateContent,
     onResolveSuggestion,
   } = props;
@@ -91,8 +93,12 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
       collabExtension,
     ],
     content: "",
+    onSelectionUpdate() {
+      onStateTick?.();
+    },
     onUpdate({ editor: active }) {
       onUpdateContent(active.getHTML(), active.getText());
+      onStateTick?.();
     },
   });
 
@@ -102,7 +108,11 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
     if (!seededRef.current && initialHtml) {
       seededRef.current = true;
       queueMicrotask(() => {
-        if (!editor.isDestroyed && editor.getText().trim().length === 0) {
+        if (
+          !editor.isDestroyed &&
+          editor.getText().trim().length === 0 &&
+          !editor.getHTML().includes("<img")
+        ) {
           editor.commands.setContent(initialHtml);
         }
       });

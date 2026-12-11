@@ -437,3 +437,59 @@ export async function openDeckSlides(bytes: Uint8Array, mime: string): Promise<O
   }
   return undefined;
 }
+
+const MAX_CACHED_OPENED_DECKS = 6;
+const openedDeckLru = new Map<string, OpenedDeckSlides>();
+const inflightDeckOpens = new Map<string, Promise<OpenedDeckSlides | undefined>>();
+
+export function peekCachedDeckSlides(cid: string): OpenedDeckSlides | undefined {
+  if (!cid) return undefined;
+  const hit = openedDeckLru.get(cid);
+  if (!hit) return undefined;
+  openedDeckLru.delete(cid);
+  openedDeckLru.set(cid, hit);
+  return hit;
+}
+
+export function evictCachedDeckSlides(cid: string): void {
+  const hit = openedDeckLru.get(cid);
+  if (hit) {
+    openedDeckLru.delete(cid);
+    hit.close();
+  }
+}
+
+export async function acquireCachedDeckSlides(
+  cid: string,
+  mime: string,
+  loadBytes: () => Promise<Uint8Array | undefined>,
+): Promise<OpenedDeckSlides | undefined> {
+  if (!cid) return undefined;
+  const cached = peekCachedDeckSlides(cid);
+  if (cached) return cached;
+  const pending = inflightDeckOpens.get(cid);
+  if (pending) return pending;
+
+  const task = (async (): Promise<OpenedDeckSlides | undefined> => {
+    const bytes = await loadBytes().catch(() => undefined);
+    if (!bytes || bytes.byteLength === 0) return undefined;
+    const opened = await openDeckSlides(bytes, mime);
+    if (!opened) return undefined;
+    openedDeckLru.set(cid, opened);
+    while (openedDeckLru.size > MAX_CACHED_OPENED_DECKS) {
+      const oldestKey = openedDeckLru.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = openedDeckLru.get(oldestKey);
+      openedDeckLru.delete(oldestKey);
+      oldest?.close();
+    }
+    return opened;
+  })();
+
+  inflightDeckOpens.set(cid, task);
+  try {
+    return await task;
+  } finally {
+    inflightDeckOpens.delete(cid);
+  }
+}

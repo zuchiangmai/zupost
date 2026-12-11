@@ -133,7 +133,170 @@ function hasChromeRuntime(): boolean {
   return typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
 }
 
+let demoActiveRun: ActiveDeliveryRun | null = null;
+const demoExtraPosted: Array<CityBridgeBundle["posted"][number]> = [];
+
+function resolveDemoOwner(entityId: string): "me" | "city" | "delegated" {
+  if (entityId.startsWith("delegated:")) return "delegated";
+  if (entityId.startsWith("entity:") || entityId.startsWith("city:")) return "city";
+  return "me";
+}
+
+function advanceDemoWave(run: ActiveDeliveryRun): ActiveDeliveryRun {
+  const nextStates = { ...run.states };
+  const readySet = new Set<string>();
+  const canonical = run.job.canonicalSourceChannel;
+  const canonicalDone =
+    !canonical ||
+    nextStates[canonical]?.state === "published" ||
+    nextStates[canonical]?.state === "skipped";
+
+  for (const ch of run.job.targets) {
+    const cur = nextStates[ch];
+    if (!cur) continue;
+    if (cur.state === "idle" || (cur.state === "awaiting-canonical" && canonicalDone)) {
+      nextStates[ch] = {
+        state: "draft-ready",
+        draftUrl: `https://example.com/draft/${encodeURIComponent(ch)}`,
+        tabId: 1,
+        activeHandle: run.job.expectedHandles?.[ch] ?? "zuchiangmai",
+      };
+      readySet.add(ch);
+    }
+  }
+  if (readySet.size === 0) return run;
+  return {
+    ...run,
+    states: nextStates,
+  };
+}
+
+function handleDemoExtensionRequest(req: ExtensionRequest): ExtensionResponse | null {
+  if (!isDemoPreviewMode() || hasChromeRuntime()) return null;
+  if (req.type === "START_DELIVERY") {
+    const initialStates: Record<string, ActiveDeliveryRun["states"][string]> = {};
+    const canonical = req.job.canonicalSourceChannel;
+    for (const ch of req.job.targets) {
+      if (canonical && ch !== canonical) {
+        initialStates[ch] = { state: "awaiting-canonical", waitingOn: canonical };
+      } else {
+        initialStates[ch] = {
+          state: "draft-ready",
+          draftUrl: `https://example.com/draft/${encodeURIComponent(ch)}`,
+          tabId: 1,
+          activeHandle: req.job.expectedHandles?.[ch] ?? "zuchiangmai",
+        };
+      }
+    }
+    demoActiveRun = {
+      job: req.job,
+      startedAt: Date.now(),
+      states: initialStates,
+      noteKey: `demo-note-${Date.now()}`,
+      receiptCount: 0,
+    };
+    return { ok: true, run: demoActiveRun };
+  }
+  if (req.type === "GET_DELIVERY_STATE") {
+    return { ok: true, run: demoActiveRun };
+  }
+  if (req.type === "FOCUS_CHANNEL_TAB") {
+    return { ok: true, openedTabId: 1 };
+  }
+  if (req.type === "SKIP_CHANNEL" && demoActiveRun) {
+    const nextStates = {
+      ...demoActiveRun.states,
+      [req.channel]: { state: "skipped" as const },
+    };
+    demoActiveRun = advanceDemoWave({
+      ...demoActiveRun,
+      states: nextStates,
+    });
+    return { ok: true, run: demoActiveRun };
+  }
+  if (req.type === "RETRY_CHANNEL" && demoActiveRun) {
+    const nextStates = {
+      ...demoActiveRun.states,
+      [req.channel]: {
+        state: "draft-ready" as const,
+        draftUrl: `https://example.com/draft/${encodeURIComponent(req.channel)}`,
+        tabId: 1,
+      },
+    };
+    demoActiveRun = {
+      ...demoActiveRun,
+      states: nextStates,
+    };
+    return { ok: true, run: demoActiveRun };
+  }
+  if (req.type === "CONFIRM_CHANNEL_PUBLISHED" && demoActiveRun) {
+    const job = demoActiveRun.job;
+    const pubUrl =
+      req.publishedUrl ?? `https://${req.channel}.example.com/zuchiangmai/${Date.now().toString(36)}`;
+    const activeHandle = job.expectedHandles?.[req.channel]?.replace(/^@/, "") ?? "zuchiangmai";
+    const noteKey = demoActiveRun.noteKey ?? `demo-note-${job.draftId}`;
+    const nextStates = {
+      ...demoActiveRun.states,
+      [req.channel]: {
+        state: "published" as const,
+        publishedUrl: pubUrl,
+        noteKey,
+        activeHandle,
+      },
+    };
+    const title =
+      job.work.kind === "article"
+        ? job.work.title
+        : job.work.kind === "short"
+          ? job.work.title ?? (job.work.segments[0]?.text.slice(0, 60) || "Published Post")
+          : job.work.title;
+    const excerpt =
+      job.work.kind === "article"
+        ? job.work.lead ?? job.work.plainText.slice(0, 180)
+        : job.work.kind === "short"
+          ? job.work.segments.map((s) => s.text).join(" ").slice(0, 180)
+          : "";
+    const existingIdx = demoExtraPosted.findIndex((p) => p.key === noteKey);
+    const receipt = {
+      platform: req.channel,
+      url: pubUrl,
+      handle: activeHandle,
+      owner: resolveDemoOwner(job.entityId),
+    };
+    if (existingIdx >= 0) {
+      const prev = demoExtraPosted[existingIdx];
+      if (prev) {
+        demoExtraPosted[existingIdx] = {
+          ...prev,
+          receipts: [...prev.receipts, receipt],
+        };
+      }
+    } else {
+      demoExtraPosted.unshift({
+        key: noteKey,
+        at: Date.now(),
+        title,
+        excerpt,
+        entityId: job.entityId,
+        ...(job.eventId ? { eventId: job.eventId } : {}),
+        ...(job.sourceRefs ? { fromRefs: job.sourceRefs } : {}),
+        receipts: [receipt],
+      });
+    }
+    demoActiveRun = advanceDemoWave({
+      ...demoActiveRun,
+      ...(req.channel === job.canonicalSourceChannel ? { canonicalUrl: pubUrl } : {}),
+      states: nextStates,
+      receiptCount: demoActiveRun.receiptCount + 1,
+    });
+    return { ok: true, run: demoActiveRun };
+  }
+  return null;
+}
+
 export async function sendExtensionRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
+  const demoResp = handleDemoExtensionRequest(req);
+  if (demoResp) return demoResp;
   if (!hasChromeRuntime()) {
     return { ok: false, error: "Extension runtime unavailable in standalone preview." };
   }
@@ -175,7 +338,15 @@ export async function fetchCityBridgeState(): Promise<{
   readonly handoff: StudioHandoffState | null;
 }> {
   if (isDemoPreviewMode()) {
-    return { bundle: buildDemoCityBundle(), connected: true, handoff: null };
+    const base = buildDemoCityBundle();
+    return {
+      bundle: {
+        ...base,
+        posted: [...demoExtraPosted, ...base.posted],
+      },
+      connected: true,
+      handoff: null,
+    };
   }
   const res = await sendExtensionRequest({ type: "GET_CACHED_CITY" });
   if (res.ok && "session" in res && (res.session || res.drafts.length > 0)) {
@@ -216,7 +387,16 @@ export async function refreshCityBridgeState(): Promise<{
   readonly handoff: StudioHandoffState | null;
 }> {
   if (isDemoPreviewMode()) {
-    return { bundle: buildDemoCityBundle(), connected: true, runtimeAvailable: true, handoff: null };
+    const base = buildDemoCityBundle();
+    return {
+      bundle: {
+        ...base,
+        posted: [...demoExtraPosted, ...base.posted],
+      },
+      connected: true,
+      runtimeAvailable: true,
+      handoff: null,
+    };
   }
   if (!hasChromeRuntime()) {
     return {

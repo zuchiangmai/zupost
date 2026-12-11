@@ -1,8 +1,24 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
-import { cleanMaterialTitle } from "../core/material-usage.ts";
+import { platformToFamilyId } from "../core/entity-scope.ts";
+import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
+import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import type { MessageKey } from "./i18n.ts";
+
+export function formatCompactCount(n: number): string {
+  if (n >= 10_000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+function resolvePlatformLabel(platform: string): string {
+  const famId = platformToFamilyId(platform);
+  return (
+    PLATFORM_FAMILIES.find((f) => f.id === famId)?.name ??
+    (famId === "fb" ? "Facebook" : platform)
+  );
+}
 
 export function MaterialThumbChip(props: {
   readonly item: CityMaterialItem;
@@ -37,15 +53,99 @@ export function MaterialThumbChip(props: {
           onError={() => setThumb(null)}
         />
       ) : (
-        <span className="zp-mini-swatch" aria-hidden="true" />
+        <span className={`zp-mini-swatch kind-${item.kind}`} aria-hidden="true">
+          {item.kind === "deck" ? "P1" : item.kind === "audio" ? "♪" : "•"}
+        </span>
       )}
       <span>{label}</span>
     </button>
   );
 }
 
+function ModalMaterialRowCard(props: {
+  readonly item: CityMaterialItem;
+  readonly cityHost: string;
+  readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
+  readonly onClick: () => void;
+}): ReactNode {
+  const { item, cityHost, t, onClick } = props;
+  const [thumb, setThumb] = useState<string | null>(null);
+  const title = cleanMaterialTitle(item.title, t("studio.untitled"));
+
+  useEffect(() => {
+    let active = true;
+    setThumb(null);
+    void resolveMaterialPreviewUrl(item, 320, cityHost).then((url) => {
+      if (active && url) setThumb(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [cityHost, item]);
+
+  const kindLabel =
+    item.kind === "deck"
+      ? item.deckPages
+        ? `${t("kind.deck")} · ${item.deckPages}p`
+        : t("kind.deck")
+      : item.kind === "audio"
+        ? t("kind.audio")
+        : item.kind === "video"
+          ? t("kind.video")
+          : item.kind === "image"
+            ? t("hub.catPhotos")
+            : t("kind.text");
+
+  const dateText = item.at
+    ? `${String(new Date(item.at).getMonth() + 1).padStart(2, "0")}/${String(new Date(item.at).getDate()).padStart(2, "0")}`
+    : "";
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="zp-pub-mat-card"
+      onClick={onClick}
+      onKeyDown={(ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          onClick();
+        }
+      }}
+    >
+      <div className="zp-pub-mat-thumb">
+        {thumb ? (
+          <img
+            className="zp-tile-img"
+            src={thumb}
+            alt={title}
+            loading="lazy"
+            onError={() => setThumb(null)}
+          />
+        ) : (
+          <div className={`zp-pub-mat-glyph kind-${item.kind}`}>
+            {item.kind === "deck" ? "SLIDES" : item.kind === "audio" ? "AUDIO" : "NOTE"}
+          </div>
+        )}
+      </div>
+      <div className="zp-pub-mat-info">
+        <div className="zp-pub-mat-title">{title}</div>
+        <div className="zp-pub-mat-meta">
+          {[kindLabel, item.eventTitle, dateText].filter(Boolean).join(" · ")}
+        </div>
+        {item.inlineQuotes?.[0]?.text ? (
+          <div className="zp-pub-mat-quote">“{item.inlineQuotes[0].text.slice(0, 72)}”</div>
+        ) : item.excerpt ? (
+          <div className="zp-pub-mat-quote">{item.excerpt.slice(0, 72)}</div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export interface PublishedDetailModalProps {
   readonly note: CityPostedNote;
+  readonly cityHost?: string;
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onClose: () => void;
@@ -64,7 +164,16 @@ function formatFullDate(ts: number): string {
 }
 
 export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNode {
-  const { note, usedMaterials, t, onClose, onInspectMaterial, onRepost, onCopyLinks } = props;
+  const {
+    note,
+    cityHost = "zuchiangmai.com",
+    usedMaterials,
+    t,
+    onClose,
+    onInspectMaterial,
+    onRepost,
+    onCopyLinks,
+  } = props;
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
@@ -73,6 +182,8 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const echo = note.echo;
 
   return (
     <div className="zp-modal-scrim" onClick={onClose}>
@@ -84,58 +195,115 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
         onClick={(ev) => ev.stopPropagation()}
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-          <div>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ok)", marginBottom: 4 }}>
               {t("pub.modalKicker")} · {formatFullDate(note.at)}
             </div>
-            <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 24, fontWeight: 700, margin: 0, lineHeight: 1.32 }}>
+            <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 23, fontWeight: 700, margin: 0, lineHeight: 1.32 }}>
               {note.title || t("studio.untitled")}
             </h2>
           </div>
-          <button type="button" className="zp-ghost" onClick={onClose} aria-label="Close">
+          <button type="button" className="zp-connect-close" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
 
         {note.excerpt ? (
-          <p style={{ fontSize: 15, lineHeight: 1.75, color: "var(--zp-ink-2)", margin: "14px 0 0" }}>
+          <p style={{ fontSize: 15, lineHeight: 1.72, color: "var(--zp-ink-2)", margin: "12px 0 0" }}>
             {note.excerpt}
           </p>
         ) : null}
 
-        <div style={{ marginTop: 18 }}>
-          <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ink-3)", marginBottom: 8 }}>
-            {t("pub.platformsHead")}
+        <div className="zp-echo-panel">
+          <div className="zp-echo-head">
+            <span>{t("pub.echoHead")}</span>
+            <span>{t("hub.platformsCount", { count: note.receipts.length })}</span>
           </div>
-          <div className="zp-pub-links" style={{ marginTop: 0 }}>
-            {note.receipts.map((r) => (
-              <a
-                key={`${note.key}-${r.platform}-${r.url}`}
-                className="zp-ext-tag"
-                href={r.url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {r.platform} ↗
-              </a>
-            ))}
+
+          {echo ? (
+            <>
+              <div className="zp-echo-kpis">
+                <div className="zp-echo-kpi">
+                  <span className="zp-echo-kpi-val">{formatCompactCount(echo.totalViews)}</span>
+                  <span className="zp-echo-kpi-lbl">{t("pub.echoViews")}</span>
+                </div>
+                <div className="zp-echo-kpi">
+                  <span className="zp-echo-kpi-val">{formatCompactCount(echo.totalEng)}</span>
+                  <span className="zp-echo-kpi-lbl">{t("pub.echoEng")}</span>
+                </div>
+                <div className="zp-echo-kpi">
+                  <span className="zp-echo-kpi-val">{formatCompactCount(echo.replyCount)}</span>
+                  <span className="zp-echo-kpi-lbl">{t("pub.echoReplies")}</span>
+                </div>
+              </div>
+
+              {echo.consensus ? (
+                <div className="zp-echo-consensus">
+                  <span className="zp-echo-consensus-tag">{t("pub.echoConsensus")}</span>
+                  <span>{echo.consensus}</span>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="zp-echo-pending">{t("pub.echoPending")}</div>
+          )}
+
+          <div className="zp-echo-plat-list">
+            {note.receipts.map((r) => {
+              const pStat = echo?.platforms.find(
+                (p) => p.platform === r.platform || platformToFamilyId(p.platform) === platformToFamilyId(r.platform),
+              );
+              const label = resolvePlatformLabel(r.platform);
+              const handleText = r.handle
+                ? r.handle.startsWith("@") || r.handle.includes(".")
+                  ? r.handle
+                  : `@${r.handle}`
+                : pStat?.handle ?? "";
+              return (
+                <a
+                  key={`${note.key}-${r.platform}-${r.url}`}
+                  className="zp-echo-plat-row"
+                  href={r.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <ChannelBrandIcon familyOrChannel={r.platform} size="sm" />
+                    <div style={{ minWidth: 0 }}>
+                      <div className="zp-echo-plat-name">{label}</div>
+                      {handleText ? <div className="zp-echo-plat-sub">{handleText}</div> : null}
+                    </div>
+                  </div>
+                  <div className="zp-echo-plat-stats">
+                    {pStat ? (
+                      <>
+                        <span>{formatCompactCount(pStat.views)} {t("pub.echoViews")}</span>
+                        <span>·</span>
+                        <span>{formatCompactCount(pStat.eng)} {t("pub.echoEng")}</span>
+                      </>
+                    ) : null}
+                    <span className="zp-echo-plat-arrow">↗</span>
+                  </div>
+                </a>
+              );
+            })}
           </div>
         </div>
 
-        <div className="zp-used-strip" style={{ marginTop: 18 }}>
-          <div className="zp-used-head">
+        <div style={{ marginTop: 18 }}>
+          <div className="zp-echo-head" style={{ marginBottom: 10 }}>
             <span>{t("pub.materialsHead", { count: usedMaterials.length })}</span>
-            {usedMaterials.length > 0 ? <span>{t("hub.usedStripHint")}</span> : null}
           </div>
           {usedMaterials.length === 0 ? (
             <div style={{ fontSize: 13, color: "var(--zp-ink-3)" }}>{t("pub.noMaterials")}</div>
           ) : (
-            <div className="zp-used-thumbs">
+            <div className="zp-pub-mat-grid">
               {usedMaterials.map((item) => (
-                <MaterialThumbChip
+                <ModalMaterialRowCard
                   key={item.id}
                   item={item}
-                  fallbackTitle={t("studio.untitled")}
+                  cityHost={cityHost}
+                  t={t}
                   onClick={() => onInspectMaterial(item, usedMaterials)}
                 />
               ))}
@@ -143,7 +311,7 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
           )}
         </div>
 
-        <div className="zp-modal-actions" style={{ marginTop: 20 }}>
+        <div className="zp-modal-actions" style={{ marginTop: 22 }}>
           <button
             type="button"
             className="zp-link-btn accent"

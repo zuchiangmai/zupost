@@ -21,6 +21,7 @@ import {
   type PlatformFamily,
   type PlatformFormatOption,
 } from "../core/material-usage.ts";
+import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
@@ -50,6 +51,8 @@ export interface DistributeStudioProps {
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onBackToEditor: () => void;
   readonly onBackToHub: (tab?: "drafts" | "published" | "assets" | "channels") => void;
+  readonly onToggleLocale?: () => void;
+  readonly onOpenChannelsModal?: (mode?: "manage" | "add") => void;
   readonly onToggleFamily: (familyId: string) => void;
   readonly onChangeFormat: (familyId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
@@ -106,6 +109,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     t,
     onBackToEditor,
     onBackToHub,
+    onToggleLocale,
+    onOpenChannelsModal,
     onToggleFamily,
     onChangeFormat,
     onUpdateOverride,
@@ -126,11 +131,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const [focusFamilyId, setFocusFamilyId] = useState<string>("x");
 
   const visibleFamilies = useMemo(() => {
-    const filtered = PLATFORM_FAMILIES.filter(
-      (f) => enabledFamilies.includes(f.id) || selectedFamilies.includes(f.id),
-    );
-    return filtered.length > 0 ? filtered : PLATFORM_FAMILIES.slice(0, 4);
-  }, [enabledFamilies, selectedFamilies]);
+    const filtered = PLATFORM_FAMILIES.filter((f) => enabledFamilies.includes(f.id));
+    return filtered.length > 0 ? filtered : PLATFORM_FAMILIES.slice(0, 3);
+  }, [enabledFamilies]);
 
   const selectedChannels = useMemo(() => {
     return visibleFamilies.filter((f) => selectedFamilies.includes(f.id)).map(
@@ -294,7 +297,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         )}
         <div className="zp-ch-meta">
           <div className="zp-ch-top">
-            <span className="zp-ch-name">{family.name}</span>
+            <span className="zp-ch-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+              <ChannelBrandIcon familyOrChannel={family.id} size="sm" />
+              <span>{family.name}</span>
+            </span>
             <span className="zp-ch-fmt">{formatLabel(fmt, locale)}</span>
           </div>
           <div className={`zp-ch-status ${statusCls}`}>{subText}</div>
@@ -551,11 +557,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       );
       return (
         <div className="zp-dist-stage">
-          <div style={{ marginBottom: 14 }}>
+          <div style={{ marginBottom: 12 }}>
             <h2 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>
               {t("dist.previewTitle", { name: focusFamily.name, format: formatLabel(focusFormat, locale) })}
             </h2>
-            <div style={{ fontSize: 13, color: "var(--zp-ink-3)", marginTop: 2 }}>{t("dist.longSub")}</div>
           </div>
           {fmtBar}
 
@@ -702,11 +707,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
     return (
       <div className="zp-dist-stage">
-        <div style={{ marginBottom: 14 }}>
+        <div style={{ marginBottom: 12 }}>
           <h2 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>
             {t("dist.previewTitle", { name: focusFamily.name, format: formatLabel(focusFormat, locale) })}
           </h2>
-          <div style={{ fontSize: 13, color: "var(--zp-ink-3)", marginTop: 2 }}>{t("dist.shortSub")}</div>
         </div>
         {fmtBar}
 
@@ -836,7 +840,24 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </span>
         </div>
         <div className="zp-bar-side">
-          <button type="button" className="zp-ghost" onClick={() => onBackToHub("channels")}>
+          {onToggleLocale ? (
+            <button
+              type="button"
+              className="zp-ghost"
+              aria-label={t("lang.aria")}
+              onClick={onToggleLocale}
+            >
+              {t("lang.toggle")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="zp-ghost"
+            onClick={() => {
+              if (onOpenChannelsModal) onOpenChannelsModal("manage");
+              else onBackToHub("channels");
+            }}
+          >
             {t("dist.openChannels")}
           </button>
           <button type="button" className="zp-ghost" onClick={() => onBackToHub("drafts")}>
@@ -859,25 +880,30 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
             <div className="zp-dist-sec-head">
               <span>{primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
-              {!isRunningView ? <span>{t("dist.clickHint")}</span> : null}
             </div>
             {visibleFamilies.filter((f) => f.group === "social").map(renderChannelRow)}
+            {!isRunningView && onOpenChannelsModal ? (
+              <button
+                type="button"
+                className="zp-dist-add-ch"
+                onClick={() => onOpenChannelsModal("add")}
+              >
+                {t("ch.connectNewBtn")}
+              </button>
+            ) : null}
           </div>
 
           <div className="zp-dist-cta-box">
             {!isRunningView ? (
-              <>
-                <button
-                  type="button"
-                  className="zp-cta"
-                  style={{ width: "100%" }}
-                  disabled={selectedChannels.length === 0}
-                  onClick={() => onStartDelivery(selectedChannels)}
-                >
-                  {t("dist.fillQueue", { count: selectedChannels.length })}
-                </button>
-                <div className="zp-safe-note">{t("dist.safeNote")}</div>
-              </>
+              <button
+                type="button"
+                className="zp-cta"
+                style={{ width: "100%" }}
+                disabled={selectedChannels.length === 0}
+                onClick={() => onStartDelivery(selectedChannels)}
+              >
+                {t("dist.fillQueue", { count: selectedChannels.length })}
+              </button>
             ) : allPublished ? (
               <button
                 type="button"

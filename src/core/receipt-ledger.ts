@@ -35,6 +35,7 @@ export function mergeLocalReceiptsIntoPosted(
         at: rec.publishedAt,
         title: rec.title || "Published Post",
         excerpt: rec.excerpt || "",
+        ...(rec.entityId ? { entityId: rec.entityId } : {}),
         ...(rec.eventId ? { eventId: rec.eventId } : {}),
         ...(rec.sourceRefs && rec.sourceRefs.length > 0 ? { fromRefs: rec.sourceRefs } : {}),
         receipts: [receiptEntry],
@@ -55,6 +56,7 @@ export function mergeLocalReceiptsIntoPosted(
       at: Math.max(existing.at, rec.publishedAt),
       title: existing.title || rec.title || "Published Post",
       excerpt: existing.excerpt || rec.excerpt || "",
+      ...(existing.entityId || rec.entityId ? { entityId: existing.entityId ?? rec.entityId } : {}),
       ...(mergedRefs.size > 0 ? { fromRefs: [...mergedRefs] } : {}),
       receipts: hasReceipt ? existing.receipts : [...existing.receipts, receiptEntry],
     });

@@ -35,12 +35,7 @@ import {
 } from "../core/deck-article.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
-  groupVenueDraftPairs,
-  hydrateVenueDraftPair,
   manuscriptToCleanHtml,
-  resolveVenueDraftPair,
-  type VenueDraftPair,
-  type VenueDraftVariant,
 } from "../core/format-engine.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
@@ -68,11 +63,14 @@ import {
   subscribeStudioHandoffUpdates,
 } from "../core/pol-bridge.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
-import { AssetGrid } from "./AssetGrid.tsx";
+import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
+import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
+import { ChannelsModal } from "./ChannelsSettingsView.tsx";
 import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
 import { writeRichClipboard } from "../core/rich-clipboard.ts";
 import { useLocale } from "./i18n.ts";
+import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
 import { type HubTab, type LocalDraftListItem, WorkspaceHub } from "./WorkspaceHub.tsx";
 
@@ -83,6 +81,8 @@ type ComposerFormat = "article" | "short" | "carousel" | "video";
 
 interface LocalDraftRecord {
   readonly id: string;
+  readonly entityId?: string;
+  readonly eventId?: string;
   readonly format: ComposerFormat;
   readonly title: string;
   readonly lead: string;
@@ -111,10 +111,11 @@ function plainToHtml(plain: string): string {
   return blocks.map((b) => `<p>${escapeHtml(b)}</p>`).join("");
 }
 
-function makeBlankDraft(clipText?: string): LocalDraftRecord {
+function makeBlankDraft(clipText?: string, entityId?: string): LocalDraftRecord {
   const cleanClip = clipText?.trim() ?? "";
   return {
     id: `draft-${Date.now()}`,
+    ...(entityId ? { entityId } : {}),
     format: "article",
     title: "",
     lead: "",
@@ -160,15 +161,20 @@ export function StudioApp(): ReactNode {
   const initialDraftQuery = initialQuery.get("draft") ?? undefined;
   const initialTabQuery = initialQuery.get("tab") ?? undefined;
   const initialCatQuery = initialQuery.get("cat");
-  const initialAssetCategory: "photos" | "decks" | "audio" | undefined =
-    initialCatQuery === "photos" || initialCatQuery === "decks" || initialCatQuery === "audio"
+  const initialAssetCategory: ArchiveAssetTab | undefined =
+    initialCatQuery === "all" ||
+    initialCatQuery === "photos" ||
+    initialCatQuery === "decks" ||
+    initialCatQuery === "audio" ||
+    initialCatQuery === "notes"
       ? initialCatQuery
       : undefined;
   const initialOpenId = initialQuery.get("open") ?? undefined;
   const initialConvertId = initialQuery.get("convert") ?? undefined;
+  const initialPanelQuery = initialQuery.get("panel");
 
   const [screen, setScreen] = useState<StudioScreen>(() => {
-    if (initialQuery.get("clip")) return "editor";
+    if (initialQuery.get("clip") || initialQuery.get("screen") === "editor") return "editor";
     return "hub";
   });
   const [hubTab, setHubTab] = useState<HubTab>(() => {
@@ -177,9 +183,18 @@ export function StudioApp(): ReactNode {
     if (initialTabQuery === "published") return "published";
     return "drafts";
   });
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerAssetTab, setDrawerAssetTab] = useState<"photos" | "decks" | "audio">("photos");
+  const [rightPanel, setRightPanel] = useState<"media" | "settings" | null>(() => {
+    if (initialPanelQuery === "settings") return "settings";
+    if (initialPanelQuery === "media") return "media";
+    return null;
+  });
+  const [drawerAssetTab, setDrawerAssetTab] = useState<ArchiveAssetTab>("all");
   const [drawerQuery, setDrawerQuery] = useState("");
+  const [drawerEventFilter, setDrawerEventFilter] = useState<string>("all");
+  const [drawerDatePreset, setDrawerDatePreset] = useState<DatePreset>("all");
+  const [drawerSelectedDate, setDrawerSelectedDate] = useState<string>("all");
+  const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(0);
+  const [studioChannelsModal, setStudioChannelsModal] = useState<"manage" | "add" | null>(null);
 
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
   const [cityConnected, setCityConnected] = useState(false);
@@ -209,13 +224,13 @@ export function StudioApp(): ReactNode {
 
   const initialDraft = localDrafts[0] ?? makeBlankDraft();
   const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft.id);
+  const [activeDraftEntityId, setActiveDraftEntityId] = useState<string | undefined>(initialDraft.entityId);
   const [activeCityDraftId, setActiveCityDraftId] = useState<string | null>(null);
   const [activeEventId, setActiveEventId] = useState<string>(initialEventQuery ?? "");
-  const [activeVenuePairKey, setActiveVenuePairKey] = useState<string>("");
-  const [venueVariant, setVenueVariant] = useState<VenueDraftVariant>("article");
   const [activeDeckSections, setActiveDeckSections] = useState<readonly CityDeckSection[]>([]);
   const [segmentMedia, setSegmentMedia] = useState<readonly (readonly AssetRef[])[]>([]);
   const [editorMountKey, setEditorMountKey] = useState<number>(1);
+  const [, setToolbarTick] = useState<number>(0);
   const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
   const [title, setTitle] = useState<string>(initialDraft.title);
   const [lead, setLead] = useState<string>(initialDraft.lead);
@@ -236,6 +251,7 @@ export function StudioApp(): ReactNode {
     x: "x-article",
     linkedin: "linkedin",
     bsky: "bsky",
+    threads: "threads",
     instagram: "instagram",
     reddit: "reddit",
     medium: "medium",
@@ -251,6 +267,9 @@ export function StudioApp(): ReactNode {
   const [toast, setToast] = useState<string | null>(null);
 
   const editorRef = useRef<Editor | null>(null);
+  const rightFloatRef = useRef<HTMLElement | null>(null);
+  const topRightBtnsRef = useRef<HTMLDivElement | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -293,103 +312,6 @@ export function StudioApp(): ReactNode {
     for (const s of probed) map[s.channel] = s;
     setSessions(map);
   }, []);
-
-  const hydrateVenuePair = useCallback(
-    (pair: VenueDraftPair, preferredVariant?: VenueDraftVariant) => {
-      const variant = preferredVariant ?? pair.activeVariant;
-      const hydrated = hydrateVenueDraftPair({ ...pair, activeVariant: variant });
-      const mediaViews: AttachedMediaItem[] = hydrated.curatedAssets.map((asset) => {
-        const directUrl =
-          asset.source.kind === "url" &&
-          (asset.source.url.startsWith("https://") ||
-            asset.source.url.startsWith("http://") ||
-            asset.source.url.startsWith("data:") ||
-            asset.source.url.startsWith("blob:"))
-            ? asset.source.url
-            : undefined;
-        return {
-          asset,
-          ...(directUrl ? { previewUrl: directUrl } : {}),
-        };
-      });
-
-      const nextFormat: ComposerFormat = variant === "deck" ? "short" : "article";
-      const segTexts =
-        hydrated.shortSegments.length > 0
-          ? hydrated.shortSegments.map((s) => s.text)
-          : [hydrated.plainText];
-      const importedId = `local-city-${hydrated.draftId}`;
-      const imported: LocalDraftRecord = {
-        id: importedId,
-        format: nextFormat,
-        title: hydrated.title,
-        lead: hydrated.lead,
-        bodyHtml: hydrated.cleanHtml,
-        plainText: hydrated.plainText,
-        shortSegments: segTexts,
-        sourceRefs: [...hydrated.sourceRefs],
-        ...(mediaViews[0]?.asset.fromRef ? { coverRef: mediaViews[0].asset.fromRef } : {}),
-        updatedAt: Date.now(),
-      };
-
-      setLocalDrafts((prev) => {
-        const idx = prev.findIndex((x) => x.id === importedId);
-        const next =
-          idx >= 0
-            ? prev.map((item, i) => (i === idx ? imported : item))
-            : [imported, ...prev];
-        saveLocalDrafts(next);
-        return next;
-      });
-
-      setActiveVenuePairKey(pair.pairKey);
-      setVenueVariant(variant);
-      setActiveDraftId(importedId);
-      setActiveCityDraftId(hydrated.draftId);
-      if (hydrated.eventId) {
-        setActiveEventId(hydrated.eventId);
-      }
-      setActiveDeckSections(hydrated.deckSections);
-      setComposerFormat(nextFormat);
-      setTitle(hydrated.title);
-      setLead(hydrated.lead);
-      setBodyHtml(hydrated.cleanHtml);
-      setPlainText(hydrated.plainText);
-      setShortSegments(segTexts);
-      setSegmentMedia(hydrated.shortSegments.map((s) => s.media));
-      setCoverMedia(mediaViews[0] ?? null);
-      setAttachedMedia(mediaViews);
-      setSourceRefs([...hydrated.sourceRefs]);
-      setOverrides({});
-      setEditorMountKey((k) => k + 1);
-      setDrawerOpen(false);
-      setScreen("editor");
-
-      setSelectedFamilies((prev) => {
-        const merged = new Set<string>([...prev, "substack", "x", "linkedin"]);
-        if (mediaViews.length > 0) merged.add("instagram");
-        else merged.delete("instagram");
-        return [...merged];
-      });
-
-      showToast(t("venue.hydratedNotice"));
-
-      for (const asset of hydrated.curatedAssets) {
-        if (asset.origin === "archive" || asset.origin === "pod") {
-          void fetchCityThumbnail(asset.cid, asset.mime, 320).then((dataUrl) => {
-            if (!dataUrl) return;
-            setAttachedMedia((prev) =>
-              prev.map((m) => (m.asset.cid === asset.cid && !m.previewUrl ? { ...m, previewUrl: dataUrl } : m)),
-            );
-            setCoverMedia((prev) =>
-              prev && prev.asset.cid === asset.cid && !prev.previewUrl ? { ...prev, previewUrl: dataUrl } : prev,
-            );
-          });
-        }
-      }
-    },
-    [showToast, t],
-  );
 
   useEffect(() => {
     void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
@@ -452,30 +374,42 @@ export function StudioApp(): ReactNode {
   }, [applyCityBundle, refreshSessions]);
 
   useEffect(() => {
-    const target = pendingHandoffRef.current;
-    if (!target || cityDrafts.length === 0) return;
-    if (target.draftId && !cityDrafts.some((d) => d.id === target.draftId)) {
-      return;
-    }
-    const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
-    if (!pair) return;
-    if (!target.draftId && target.eventId && pair.eventId !== target.eventId) {
-      return;
-    }
-    pendingHandoffRef.current = null;
-    deepLinkOpenedRef.current = true;
-    hydrateVenuePair(pair, pair.activeVariant);
-  }, [cityDrafts, hydrateVenuePair]);
+    if (!rightPanel) return;
+    const onDocMouseDown = (ev: MouseEvent): void => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (rightFloatRef.current?.contains(target)) return;
+      if (topRightBtnsRef.current?.contains(target)) return;
+      if (target.closest(".zp-modal-scrim") || target.closest("[data-keep-panel]")) return;
+      setRightPanel(null);
+    };
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") setRightPanel(null);
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [rightPanel]);
 
   useEffect(() => {
     if (screen !== "editor" && screen !== "distribute") return;
+    const effectiveEntityId = activeDraftEntityId ?? activeEntityId;
+    const effectivePlain =
+      composerFormat === "short"
+        ? shortSegments.map((s) => s.trim()).filter(Boolean).join("\n\n")
+        : plainText;
     const record: LocalDraftRecord = {
       id: activeDraftId,
+      ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
+      ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
-      title,
-      lead,
+      title: composerFormat === "short" ? "" : title,
+      lead: composerFormat === "short" ? "" : lead,
       bodyHtml,
-      plainText,
+      plainText: effectivePlain,
       shortSegments,
       sourceRefs,
       ...(coverMedia?.asset.fromRef ? { coverRef: coverMedia.asset.fromRef } : {}),
@@ -488,13 +422,30 @@ export function StudioApp(): ReactNode {
       saveLocalDrafts(next);
       return next;
     });
-  }, [activeDraftId, bodyHtml, composerFormat, coverMedia, lead, plainText, screen, shortSegments, sourceRefs, title]);
+  }, [
+    activeDraftEntityId,
+    activeDraftId,
+    activeEntityId,
+    bodyHtml,
+    composerFormat,
+    coverMedia,
+    lead,
+    plainText,
+    screen,
+    shortSegments,
+    sourceRefs,
+    title,
+  ]);
 
   const activeEntity = useMemo(
     () => entities.find((e) => e.id === activeEntityId),
     [activeEntityId, entities],
   );
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
+  const activeEntityKindSuffix =
+    (activeEntity?.kind ?? citySession.activeEntityKind) === "me"
+      ? t("city.personalSuffix")
+      : t("city.citySuffix");
   const rawExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
   const activeChannelPreset = useMemo(
     () => resolveEntityChannelPreset(entityPresets, activeEntityId, rawExpectedHandles),
@@ -531,13 +482,6 @@ export function StudioApp(): ReactNode {
       return valid.length > 0 ? valid : [...activeChannelPreset.enabledFamilies.slice(0, 3)];
     });
   }, [activeEntityId]);
-
-  const venuePairs = useMemo(() => groupVenueDraftPairs(cityDrafts), [cityDrafts]);
-
-  const selectedVenuePair = useMemo(() => {
-    if (venuePairs.length === 0) return null;
-    return venuePairs.find((p) => p.pairKey === activeVenuePairKey) ?? venuePairs[0] ?? null;
-  }, [activeVenuePairKey, venuePairs]);
 
   const rehydrateInlineHtmlImages = useCallback(
     async (
@@ -639,32 +583,36 @@ export function StudioApp(): ReactNode {
   const openDraftRecord = useCallback(
     (rec: LocalDraftRecord, skipRehydrate = false): void => {
       setActiveDraftId(rec.id);
-      setComposerFormat(rec.format);
+      setActiveDraftEntityId(rec.entityId ?? activeEntityId);
+      setActiveEventId(rec.eventId ?? "");
+      setComposerFormat(rec.format === "short" ? "short" : "article");
       setTitle(rec.title);
       setLead(rec.lead);
       setBodyHtml(rec.bodyHtml);
       setPlainText(rec.plainText);
       setShortSegments(rec.shortSegments.length > 0 ? [...rec.shortSegments] : [""]);
       setSourceRefs([...rec.sourceRefs]);
+      setActiveSegmentIdx(0);
       setEditorMountKey((k) => k + 1);
-      setDrawerOpen(false);
+      if (initialPanelQuery === null) {
+        setRightPanel(null);
+      }
       setScreen("editor");
       if (!skipRehydrate) {
         void rehydrateMediaFromRefs(rec.sourceRefs, rec.coverRef, rec.bodyHtml);
       }
     },
-    [rehydrateMediaFromRefs],
+    [activeEntityId, rehydrateMediaFromRefs],
   );
 
   const handleNewDraft = useCallback((): void => {
-    const fresh = makeBlankDraft();
+    const fresh = makeBlankDraft(undefined, activeEntityId);
     setLocalDrafts((prev) => {
       const next = [fresh, ...prev];
       saveLocalDrafts(next);
       return next;
     });
     setActiveCityDraftId(null);
-    setActiveVenuePairKey("");
     setActiveDeckSections([]);
     setSegmentMedia([]);
     setCoverMedia(null);
@@ -672,11 +620,14 @@ export function StudioApp(): ReactNode {
     setVideoMedia(null);
     setOverrides({});
     openDraftRecord(fresh);
-  }, [openDraftRecord]);
+  }, [activeEntityId, openDraftRecord]);
 
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
+      if (item.eventId) {
+        setActiveEventId((prev) => prev || item.eventId || "");
+      }
       if (item.kind === "image" && item.asset) {
         const preview =
           (await resolveMaterialPreviewUrl(item, 640, citySession.cityHost)) ?? undefined;
@@ -691,6 +642,11 @@ export function StudioApp(): ReactNode {
           setAttachedMedia((prev) =>
             prev.some((m) => m.asset.cid === item.asset?.cid) ? prev : [...prev, entry],
           );
+          if (composerFormat === "article" && preview) {
+            const imgHtml = `<img src="${escapeHtml(preview)}" alt="${escapeHtml(item.asset.name)}" data-cid="${escapeHtml(item.asset.cid)}" /><p></p>`;
+            editorRef.current?.chain().focus().insertContent(imgHtml).run();
+            setBodyHtml((prev) => `${prev}${imgHtml}`);
+          }
           showToast(t("studio.photoAdded"));
         }
         return;
@@ -705,14 +661,14 @@ export function StudioApp(): ReactNode {
       } else {
         setShortSegments((prev) => {
           const next = [...prev];
-          const last = next.length - 1;
-          next[last] = `${next[last] ? `${next[last]}\n\n` : ""}${text}`;
+          const targetIdx = Math.min(Math.max(0, activeSegmentIdx), next.length - 1);
+          next[targetIdx] = `${next[targetIdx] ? `${next[targetIdx]}\n\n` : ""}${text}`;
           return next;
         });
       }
       showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.chapterClipped"));
     },
-    [citySession.cityHost, composerFormat, showToast, t],
+    [activeSegmentIdx, citySession.cityHost, composerFormat, showToast, t],
   );
 
   const handleMakeQuoteCard = useCallback(
@@ -768,8 +724,11 @@ export function StudioApp(): ReactNode {
           untitledFallback: t("studio.untitled"),
         });
 
+        const resolvedEventId = item.eventId ?? matchedDraft?.eventId;
         const fresh: LocalDraftRecord = {
           id: `draft-${Date.now()}`,
+          entityId: activeEntityId,
+          ...(resolvedEventId ? { eventId: resolvedEventId } : {}),
           format: targetFormat,
           title: converted.title,
           lead: converted.lead,
@@ -852,8 +811,11 @@ export function StudioApp(): ReactNode {
       }
       const html = `${sections.join("")}<p></p>`;
       const plain = plainParts.join("\n\n");
+      const fallbackEventId = item.eventId ?? matchedDraft?.eventId;
       const fresh: LocalDraftRecord = {
         id: `draft-${Date.now()}`,
+        entityId: activeEntityId,
+        ...(fallbackEventId ? { eventId: fallbackEventId } : {}),
         format: targetFormat,
         title: cleanTitle,
         lead: matchedDraft?.lead || item.eventTitle || "",
@@ -879,7 +841,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.deckLoaded"));
     },
-    [attachMaterialAsset, cityDrafts, citySession.cityHost, openDraftRecord, showToast, t],
+    [activeEntityId, attachMaterialAsset, cityDrafts, citySession.cityHost, openDraftRecord, showToast, t],
   );
 
   const handleOpenCityDraft = useCallback(
@@ -904,8 +866,11 @@ export function StudioApp(): ReactNode {
         return;
       }
 
+      const targetEntityId = draft.entityId ?? activeEntityId;
       const rec: LocalDraftRecord = {
         id: draft.id,
+        ...(targetEntityId ? { entityId: targetEntityId } : {}),
+        ...(draft.eventId ? { eventId: draft.eventId } : {}),
         format: draft.format === "short" ? "short" : "article",
         title: draft.title,
         lead: draft.lead,
@@ -915,10 +880,26 @@ export function StudioApp(): ReactNode {
         sourceRefs: [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
         updatedAt: draft.updatedAt,
       };
+      setActiveCityDraftId(draft.id);
+      if (draft.eventId) setActiveEventId(draft.eventId);
       openDraftRecord(rec);
     },
-    [handleConvertToArticle, materials, openDraftRecord],
+    [activeEntityId, handleConvertToArticle, materials, openDraftRecord],
   );
+
+  useEffect(() => {
+    const target = pendingHandoffRef.current;
+    if (!target || cityDrafts.length === 0) return;
+    const hit = target.draftId
+      ? cityDrafts.find((d) => d.id === target.draftId || `city:${d.id}` === target.draftId)
+      : target.eventId
+        ? cityDrafts.find((d) => d.eventId === target.eventId)
+        : undefined;
+    if (!hit) return;
+    pendingHandoffRef.current = null;
+    deepLinkOpenedRef.current = true;
+    handleOpenCityDraft(hit);
+  }, [cityDrafts, handleOpenCityDraft]);
 
   const deepLinkOpenedRef = useRef(false);
   useEffect(() => {
@@ -975,6 +956,7 @@ export function StudioApp(): ReactNode {
       if (screen !== "editor") {
         const fresh: LocalDraftRecord = {
           id: `draft-${Date.now()}`,
+          entityId: activeEntityId,
           format: "article",
           title: cleanMaterialTitle(item.title, ""),
           lead: item.eventTitle ?? "",
@@ -1010,7 +992,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.chapterClipped"));
     },
-    [composerFormat, openDraftRecord, screen, showToast, t],
+    [activeEntityId, composerFormat, openDraftRecord, screen, showToast, t],
   );
 
   const handleInsertRenderedSlide = useCallback(
@@ -1035,7 +1017,7 @@ export function StudioApp(): ReactNode {
 
   const handleWriteWithItems = useCallback(
     async (items: readonly CityMaterialItem[]): Promise<void> => {
-      const fresh = makeBlankDraft();
+      const fresh = makeBlankDraft(undefined, activeEntityId);
       setLocalDrafts((prev) => {
         const next = [fresh, ...prev];
         saveLocalDrafts(next);
@@ -1057,11 +1039,11 @@ export function StudioApp(): ReactNode {
       }
       setPickedIds([]);
     },
-    [attachMaterialAsset, openDraftRecord],
+    [activeEntityId, attachMaterialAsset, openDraftRecord],
   );
 
   const handleLocalImageUpload = useCallback(
-    async (files: FileList | null): Promise<void> => {
+    async (files: FileList | null, asCoverOnly = false): Promise<void> => {
       if (!files || files.length === 0) return;
       const added: AttachedMediaItem[] = [];
       for (const file of Array.from(files)) {
@@ -1080,10 +1062,28 @@ export function StudioApp(): ReactNode {
         added.push({ asset, previewUrl });
       }
       setAttachedMedia((prev) => [...prev, ...added]);
+      if (asCoverOnly && added[0]) {
+        setCoverMedia(added[0]);
+        showToast(t("studio.coverUpdated"));
+        return;
+      }
       if (!coverMedia && added[0]) setCoverMedia(added[0]);
+      if (screen === "editor" && composerFormat === "article") {
+        const inlineHtml = added
+          .filter((item) => Boolean(item.previewUrl))
+          .map(
+            (item) =>
+              `<img src="${escapeHtml(item.previewUrl ?? "")}" alt="${escapeHtml(item.asset.name)}" data-cid="${escapeHtml(item.asset.cid)}" /><p></p>`,
+          )
+          .join("");
+        if (inlineHtml) {
+          editorRef.current?.chain().focus().insertContent(inlineHtml).run();
+          setBodyHtml((prev) => `${prev}${inlineHtml}`);
+        }
+      }
       showToast(t("studio.photoAdded"));
     },
-    [coverMedia, showToast, t],
+    [composerFormat, coverMedia, screen, showToast, t],
   );
 
   const handleLocalVideoUpload = useCallback(async (files: FileList | null): Promise<void> => {
@@ -1285,16 +1285,29 @@ export function StudioApp(): ReactNode {
     );
   }, []);
 
-  const drawerMaterials = useMemo(() => {
+  const drawerCategoryMaterials = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
     return materials.filter((item) => {
       if (drawerAssetTab === "photos" && item.kind !== "image") return false;
-      if (drawerAssetTab === "decks" && item.kind !== "deck" && item.kind !== "text") return false;
+      if (drawerAssetTab === "decks" && item.kind !== "deck") return false;
       if (drawerAssetTab === "audio" && item.kind !== "audio" && item.kind !== "video") return false;
+      if (drawerAssetTab === "notes" && item.kind !== "text" && item.kind !== "link" && item.kind !== "file") {
+        return false;
+      }
       if (!q) return true;
       return `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase().includes(q);
     });
   }, [drawerAssetTab, drawerQuery, materials]);
+
+  const drawerMaterials = useMemo(() => {
+    return [...drawerCategoryMaterials]
+      .filter((item) => {
+        if (drawerEventFilter !== "all" && item.eventId !== drawerEventFilter) return false;
+        if (!matchMaterialDateFilter(item.at, drawerSelectedDate, drawerDatePreset)) return false;
+        return true;
+      })
+      .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  }, [drawerCategoryMaterials, drawerDatePreset, drawerEventFilter, drawerSelectedDate]);
 
   const usedMaterialsForCurrent = useMemo(() => {
     const refSet = new Set(sourceRefs);
@@ -1305,10 +1318,13 @@ export function StudioApp(): ReactNode {
     () =>
       localDrafts.map((d) => ({
         id: d.id,
+        ...(d.entityId ? { entityId: d.entityId } : {}),
+        ...(d.eventId ? { eventId: d.eventId } : {}),
         format: d.format,
         title: d.title,
         lead: d.lead,
         plainText: d.plainText,
+        segmentCount: d.shortSegments.filter((s) => s.trim().length > 0).length || 1,
         fromRefs: d.sourceRefs,
         updatedAt: d.updatedAt,
       })),
@@ -1320,13 +1336,23 @@ export function StudioApp(): ReactNode {
   return (
     <div>
       <input
+        ref={coverInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: "none" }}
+        onChange={(ev) => {
+          void handleLocalImageUpload(ev.target.files, true);
+          ev.target.value = "";
+        }}
+      />
+      <input
         ref={imageInputRef}
         type="file"
         accept="image/*"
         multiple
         style={{ display: "none" }}
         onChange={(ev) => {
-          void handleLocalImageUpload(ev.target.files);
+          void handleLocalImageUpload(ev.target.files, false);
           ev.target.value = "";
         }}
       />
@@ -1380,6 +1406,7 @@ export function StudioApp(): ReactNode {
           onRepostPublished={(note) => {
             const rec: LocalDraftRecord = {
               id: `repost-${Date.now()}`,
+              entityId: activeEntityId,
               format: "article",
               title: note.title,
               lead: note.excerpt,
@@ -1440,6 +1467,8 @@ export function StudioApp(): ReactNode {
             if (tab) setHubTab(tab);
             setScreen("hub");
           }}
+          onToggleLocale={toggleLocale}
+          onOpenChannelsModal={(mode) => setStudioChannelsModal(mode ?? "manage")}
           onToggleFamily={(fid) =>
             setSelectedFamilies((prev) =>
               prev.includes(fid) ? prev.filter((id) => id !== fid) : [...prev, fid],
@@ -1495,26 +1524,151 @@ export function StudioApp(): ReactNode {
         />
       ) : (
         <div>
-          <header className="zp-bar">
+          <header className="zp-bar zp-sub-bar">
             <div className="zp-bar-side">
               <button type="button" className="zp-ghost" onClick={() => setScreen("hub")}>
                 {t("studio.backHub")}
               </button>
-              <span className="zp-bar-sep" aria-hidden="true" />
+              <div className="zp-seg" role="group">
+                {(
+                  [
+                    ["article", t("studio.typeArticle")],
+                    ["short", t("studio.typeShort")],
+                  ] as const
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    className={`zp-seg-btn ${composerFormat === fmt ? "on" : ""}`}
+                    onClick={() => setComposerFormat(fmt)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="zp-saved-hint">{t("studio.savedStatus")}</span>
+            </div>
+
+            {composerFormat === "article" ? (
+              <div className="zp-sub-toolbar" role="toolbar" aria-label="Formatting">
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("heading", { level: 2 }) ? "on" : ""}`}
+                  onClick={() => editorRef.current?.chain().focus().toggleHeading({ level: 2 }).run()}
+                >
+                  H2
+                </button>
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("heading", { level: 3 }) ? "on" : ""}`}
+                  onClick={() => editorRef.current?.chain().focus().toggleHeading({ level: 3 }).run()}
+                >
+                  H3
+                </button>
+                <span className="zp-sub-tool-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`zp-sub-tool bold ${editorRef.current?.isActive("bold") ? "on" : ""}`}
+                  aria-label={t("studio.toolBold")}
+                  onClick={() => editorRef.current?.chain().focus().toggleBold().run()}
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  className={`zp-sub-tool italic ${editorRef.current?.isActive("italic") ? "on" : ""}`}
+                  aria-label={t("studio.toolItalic")}
+                  onClick={() => editorRef.current?.chain().focus().toggleItalic().run()}
+                >
+                  I
+                </button>
+                <span className="zp-sub-tool-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("blockquote") ? "on" : ""}`}
+                  onClick={() => editorRef.current?.chain().focus().toggleBlockquote().run()}
+                >
+                  {t("studio.toolQuote")}
+                </button>
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("bulletList") ? "on" : ""}`}
+                  onClick={() => editorRef.current?.chain().focus().toggleBulletList().run()}
+                >
+                  {t("studio.toolList")}
+                </button>
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("orderedList") ? "on" : ""}`}
+                  onClick={() => editorRef.current?.chain().focus().toggleOrderedList().run()}
+                >
+                  {t("studio.toolOrdered")}
+                </button>
+                <button
+                  type="button"
+                  className="zp-sub-tool"
+                  onClick={() => editorRef.current?.chain().focus().setHorizontalRule().run()}
+                >
+                  {t("studio.toolDivider")}
+                </button>
+                <span className="zp-sub-tool-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`zp-sub-tool ${editorRef.current?.isActive("link") ? "on" : ""}`}
+                  onClick={() => {
+                    if (editorRef.current?.isActive("link")) {
+                      editorRef.current.chain().focus().unsetLink().run();
+                      return;
+                    }
+                    const url = window.prompt(t("studio.toolLinkPrompt"));
+                    if (url) editorRef.current?.chain().focus().setLink({ href: url }).run();
+                  }}
+                >
+                  {t("studio.toolLink")}
+                </button>
+                <button
+                  type="button"
+                  className="zp-sub-tool"
+                  onClick={() => imageInputRef.current?.click()}
+                >
+                  {t("studio.toolImage")}
+                </button>
+              </div>
+            ) : (
+              <div />
+            )}
+
+            <div ref={topRightBtnsRef} className="zp-bar-side">
               <button
                 type="button"
-                className={`zp-ghost ${drawerOpen ? "on" : ""}`}
-                onClick={() => setDrawerOpen((v) => !v)}
+                className="zp-ghost"
+                aria-label={t("lang.aria")}
+                onClick={toggleLocale}
               >
-                {t("studio.insertAsset")}
+                {t("lang.toggle")}
               </button>
-            </div>
-            <div className="zp-bar-side">
-              <span className="zp-saved-hint">
-                {sourceRefs.length > 0
-                  ? t("studio.savedWithRefs", { count: sourceRefs.length })
-                  : t("studio.savedStatus")}
-              </span>
+              <button
+                type="button"
+                className={`zp-ghost ${rightPanel === "media" ? "on" : ""}`}
+                onClick={() => setRightPanel((p) => (p === "media" ? null : "media"))}
+              >
+                {t("studio.mediaDrawer")}
+              </button>
+              {composerFormat === "article" ? (
+                <button
+                  type="button"
+                  className={`zp-ghost ${rightPanel === "settings" ? "on" : ""}`}
+                  onClick={() => setRightPanel((p) => (p === "settings" ? null : "settings"))}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <path d="M2 4h12M2 8h12M2 12h12" />
+                    <circle cx="5.5" cy="4" r="1.6" fill="var(--zp-bg)" />
+                    <circle cx="10.5" cy="8" r="1.6" fill="var(--zp-bg)" />
+                    <circle cx="6.5" cy="12" r="1.6" fill="var(--zp-bg)" />
+                  </svg>
+                  <span>{t("studio.postSettings")}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="zp-cta"
@@ -1529,192 +1683,43 @@ export function StudioApp(): ReactNode {
             </div>
           </header>
 
-          <div className={`zp-editor-shell ${drawerOpen ? "left-on" : ""}`}>
-            {drawerOpen ? (
-              <aside className="zp-drawer-l">
-                <input
-                  className="zp-search full"
-                  type="search"
-                  value={drawerQuery}
-                  onChange={(ev) => setDrawerQuery(ev.target.value)}
-                  placeholder={t("hub.searchAssets", { count: materials.length })}
-                />
-                <div className="zp-uline-tabs" style={{ width: "100%", marginBottom: 6 }}>
-                  <button
-                    type="button"
-                    className={`zp-uline-tab ${drawerAssetTab === "photos" ? "on" : ""}`}
-                    onClick={() => setDrawerAssetTab("photos")}
-                  >
-                    {t("hub.catPhotos")}
-                  </button>
-                  <button
-                    type="button"
-                    className={`zp-uline-tab ${drawerAssetTab === "decks" ? "on" : ""}`}
-                    onClick={() => setDrawerAssetTab("decks")}
-                  >
-                    {t("hub.catDecks")}
-                  </button>
-                  <button
-                    type="button"
-                    className={`zp-uline-tab ${drawerAssetTab === "audio" ? "on" : ""}`}
-                    onClick={() => setDrawerAssetTab("audio")}
-                  >
-                    {t("hub.catAudio")}
-                  </button>
-                </div>
-                <div className="zp-drawer-hint">{t("studio.drawerHint")}</div>
-
-                <AssetGrid
-                  items={drawerMaterials}
-                  cityDrafts={cityDrafts}
-                  cityHost={citySession.cityHost}
-                  compact={true}
-                  assetTab={drawerAssetTab}
-                  groupBy="event"
-                  pickedIds={pickedIds}
-                  t={t}
-                  onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
-                  onTogglePick={(item) => void attachMaterialAsset(item, false)}
-                  onQuickConvertToArticle={(item) => void handleConvertToArticle(item)}
-                />
-              </aside>
-            ) : null}
-
+          <div className="zp-editor-shell">
             <main className="zp-stage">
               <article className="zp-doc">
-                {selectedVenuePair ? (
-                  <div className="zp-venue-bar">
-                    <div className="zp-venue-group">
-                      <span className="zp-venue-label">{t("venue.eventDrafts")}</span>
-                      {venuePairs.length > 1 ? (
-                        <select
-                          aria-label={t("venue.eventDrafts")}
-                          className="zp-select zp-select-sm"
-                          value={selectedVenuePair.pairKey}
-                          onChange={(e) => {
-                            const nextPair = venuePairs.find((p) => p.pairKey === e.target.value);
-                            if (nextPair) {
-                              hydrateVenuePair(nextPair, venueVariant);
-                            }
-                          }}
-                        >
-                          {venuePairs.map((pair) => (
-                            <option key={pair.pairKey} value={pair.pairKey}>
-                              {pair.primary.title || t("studio.untitled")}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <button
-                          type="button"
-                          className="zp-ghost"
-                          style={{ minHeight: 32, padding: "0 10px", fontSize: 12.5 }}
-                          onClick={() => hydrateVenuePair(selectedVenuePair, venueVariant)}
-                        >
-                          {selectedVenuePair.primary.title || t("studio.untitled")}
-                        </button>
-                      )}
-                      {selectedVenuePair.deckDraft?.deckSections &&
-                      selectedVenuePair.deckDraft.deckSections.length > 0 ? (
-                        <span className="zp-badge zp-badge-soft">
-                          {t("venue.slidesCount", {
-                            count: selectedVenuePair.deckDraft.deckSections.length,
-                          })}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="zp-seg" role="tablist" aria-label={t("venue.eventDrafts")}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={
-                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "article"
-                        }
-                        className={`zp-seg-btn${
-                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "article"
-                            ? " on"
-                            : ""
-                        }`}
-                        onClick={() => hydrateVenuePair(selectedVenuePair, "article")}
-                      >
-                        {t("venue.articlePill")}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={
-                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "deck"
-                        }
-                        className={`zp-seg-btn${
-                          activeVenuePairKey === selectedVenuePair.pairKey && venueVariant === "deck"
-                            ? " on"
-                            : ""
-                        }`}
-                        onClick={() => hydrateVenuePair(selectedVenuePair, "deck")}
-                      >
-                        {t("venue.deckPill")}
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="zp-doc-meta">
-                  <div className="zp-uline-tabs" style={{ border: 0 }}>
-                    {(
-                      [
-                        ["article", t("studio.typeArticle")],
-                        ["short", t("studio.typeShort")],
-                        ["carousel", t("studio.typeCarousel")],
-                        ["video", t("studio.typeVideo")],
-                      ] as const
-                    ).map(([fmt, label]) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        className={`zp-uline-tab ${composerFormat === fmt ? "on" : ""}`}
-                        onClick={() => setComposerFormat(fmt)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <button
-                      type="button"
-                      className="zp-link-btn"
-                      onClick={() => imageInputRef.current?.click()}
-                    >
-                      {t("studio.uploadLocal")}
-                    </button>
-                    <span>{t("studio.readMinutes", { min: readMinutes })}</span>
-                  </div>
-                </div>
-
-                {coverMedia ? (
-                  <div className="zp-cover-box">
-                    {coverMedia.previewUrl ? (
-                      <img
-                        className="zp-cover-img"
-                        src={coverMedia.previewUrl}
-                        alt={cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
-                        onError={(ev) => {
-                          ev.currentTarget.style.display = "none";
-                        }}
-                      />
-                    ) : null}
-                    <button
-                      type="button"
-                      className="zp-cover-rm"
-                      onClick={() => setCoverMedia(null)}
-                    >
-                      {t("studio.removeCover")}
-                    </button>
-                  </div>
-                ) : null}
-
                 {composerFormat === "article" ? (
                   <>
+                    {coverMedia ? (
+                      <div className="zp-cover-box">
+                        {coverMedia.previewUrl ? (
+                          <img
+                            className="zp-cover-img"
+                            src={coverMedia.previewUrl}
+                            alt={cleanMaterialTitle(coverMedia.asset.name, "") || t("studio.coverLabel")}
+                            onError={(ev) => {
+                              ev.currentTarget.style.display = "none";
+                            }}
+                          />
+                        ) : null}
+                        <div className="zp-cover-actions">
+                          <button
+                            type="button"
+                            data-keep-panel="1"
+                            className="zp-cover-rm"
+                            onClick={() => setRightPanel("settings")}
+                          >
+                            {t("studio.postSettings")}
+                          </button>
+                          <button
+                            type="button"
+                            className="zp-cover-rm"
+                            onClick={() => setCoverMedia(null)}
+                          >
+                            {t("studio.removeCover")}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
                     <input
                       className="zp-title-input"
                       type="text"
@@ -1729,39 +1734,37 @@ export function StudioApp(): ReactNode {
                       onChange={(ev) => setLead(ev.target.value)}
                       placeholder={t("studio.leadPlaceholder")}
                     />
-                    <div className="zp-quiet-tools">
-                      <button
-                        type="button"
-                        className="zp-ghost"
-                        onClick={() => editorRef.current?.chain().focus().toggleHeading({ level: 2 }).run()}
-                      >
-                        {t("studio.toolH2")}
-                      </button>
-                      <button
-                        type="button"
-                        className="zp-ghost"
-                        onClick={() => editorRef.current?.chain().focus().toggleBold().run()}
-                      >
-                        {t("studio.toolBold")}
-                      </button>
-                      <button
-                        type="button"
-                        className="zp-ghost"
-                        onClick={() => editorRef.current?.chain().focus().toggleBlockquote().run()}
-                      >
-                        {t("studio.toolQuote")}
-                      </button>
-                      <button
-                        type="button"
-                        className="zp-ghost"
-                        onClick={() => {
-                          const url = window.prompt(t("studio.toolLinkPrompt"));
-                          if (url) editorRef.current?.chain().focus().setLink({ href: url }).run();
-                        }}
-                      >
-                        {t("studio.toolLink")}
-                      </button>
+
+                    <div className="zp-sub-byline">
+                      <div className="zp-sub-author">
+                        <span className="zp-av sm">{activeEntityName.slice(0, 2).toUpperCase() || "ZC"}</span>
+                        <span className="zp-sub-author-name">{activeEntityName}</span>
+                        <span className="zp-sub-author-meta">· {t("studio.readMinutes", { min: readMinutes })}</span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {usedMaterialsForCurrent.length > 0 ? (
+                          <button
+                            type="button"
+                            data-keep-panel="1"
+                            className="zp-sub-meta-pill"
+                            onClick={() => setRightPanel("settings")}
+                          >
+                            {t("hub.refsCount", { count: usedMaterialsForCurrent.length })}
+                          </button>
+                        ) : null}
+                        {!coverMedia ? (
+                          <button
+                            type="button"
+                            data-keep-panel="1"
+                            className="zp-sub-meta-pill"
+                            onClick={() => setRightPanel("settings")}
+                          >
+                            {t("studio.addCover")}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
+
                     <TiptapLoroEditor
                       key={editorMountKey}
                       loroDoc={editorLoroDoc}
@@ -1773,6 +1776,7 @@ export function StudioApp(): ReactNode {
                       onEditorReady={(ed) => {
                         editorRef.current = ed;
                       }}
+                      onStateTick={() => setToolbarTick((n) => n + 1)}
                       onUpdateContent={(html, txt) => {
                         setBodyHtml(html);
                         setPlainText(txt);
@@ -1783,119 +1787,396 @@ export function StudioApp(): ReactNode {
                       }}
                     />
                   </>
-                ) : composerFormat === "video" ? (
-                  <div>
-                    <input
-                      className="zp-title-input"
-                      type="text"
-                      value={title}
-                      onChange={(ev) => setTitle(ev.target.value)}
-                      placeholder={t("studio.titlePlaceholder")}
-                    />
-                    <textarea
-                      className="zp-lead-input"
-                      rows={3}
-                      value={lead}
-                      onChange={(ev) => setLead(ev.target.value)}
-                      placeholder={t("studio.leadPlaceholder")}
-                    />
-                    <button
-                      type="button"
-                      className="zp-cta"
-                      onClick={() => videoInputRef.current?.click()}
-                    >
-                      {t("studio.uploadVideo")}
-                    </button>
-                    <p style={{ fontSize: 13, color: "var(--zp-ink-3)", marginTop: 12 }}>
-                      {videoMedia ? `${videoMedia.asset.name}` : t("studio.videoV2Hint")}
-                    </p>
-                  </div>
                 ) : (
-                  <div>
-                    {shortSegments.map((seg, idx) => (
-                      <div key={idx} className="zp-seg-editor">
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                          <span style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)" }}>
-                            {t("studio.segmentLabel", { n: idx + 1 })}
-                          </span>
-                          {shortSegments.length > 1 ? (
-                            <button
-                              type="button"
-                              className="zp-link-btn"
-                              onClick={() => setShortSegments((prev) => prev.filter((_, i) => i !== idx))}
-                            >
-                              {t("studio.removeSegment")}
-                            </button>
-                          ) : null}
-                        </div>
-                        <textarea
-                          className="zp-seg-textarea"
-                          value={seg}
-                          placeholder={t("studio.shortPlaceholder")}
-                          onChange={(ev) =>
-                            setShortSegments((prev) =>
-                              prev.map((v, i) => (i === idx ? ev.target.value : v)),
-                            )
-                          }
-                        />
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      className="zp-ghost"
-                      style={{ marginTop: 12 }}
-                      onClick={() => setShortSegments((prev) => [...prev, ""])}
-                    >
-                      {t("studio.addSegment")}
-                    </button>
+                  <div className="zp-thread-composer">
+                    <div className="zp-thread-list">
+                      {shortSegments.map((seg, idx) => {
+                        const charLen = seg.trim().length;
+                        const overLimit = charLen > 280;
+                        const isFocused = activeSegmentIdx === idx;
+                        return (
+                          <div
+                            key={idx}
+                            className={`zp-thread-card ${isFocused ? "focused" : ""}`}
+                            onClick={() => setActiveSegmentIdx(idx)}
+                          >
+                            <div className="zp-thread-gutter">
+                              <span className="zp-av">{activeEntityName.slice(0, 2).toUpperCase() || "ZC"}</span>
+                              {idx < shortSegments.length - 1 ? <span className="zp-thread-spine" /> : null}
+                            </div>
+
+                            <div className="zp-thread-main">
+                              <div className="zp-thread-head">
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                  <span className="zp-thread-author">{activeEntityName}</span>
+                                  <span className="zp-thread-step">
+                                    {idx + 1}/{shortSegments.length}
+                                  </span>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                  <span className={`zp-thread-chars ${overLimit ? "over" : ""}`}>
+                                    {charLen} / 280
+                                  </span>
+                                  {shortSegments.length > 1 ? (
+                                    <button
+                                      type="button"
+                                      className="zp-draft-del"
+                                      aria-label={t("studio.removeSegment")}
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        setShortSegments((prev) => prev.filter((_, i) => i !== idx));
+                                        setActiveSegmentIdx((cur) => Math.max(0, Math.min(cur, shortSegments.length - 2)));
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              <textarea
+                                className="zp-seg-textarea"
+                                value={seg}
+                                onFocus={() => setActiveSegmentIdx(idx)}
+                                placeholder={t("studio.shortPlaceholder")}
+                                onChange={(ev) =>
+                                  setShortSegments((prev) =>
+                                    prev.map((v, i) => (i === idx ? ev.target.value : v)),
+                                  )
+                                }
+                              />
+
+                              {idx === 0 && attachedMedia.length > 0 ? (
+                                <div className="zp-attach-row" style={{ padding: 0, marginTop: 8 }}>
+                                  {attachedMedia.map((m) => (
+                                    <div key={m.asset.cid} style={{ position: "relative" }}>
+                                      <button
+                                        type="button"
+                                        className="zp-attach-thumb"
+                                        onClick={() => setCoverMedia(m)}
+                                      >
+                                        {m.previewUrl ? (
+                                          <img
+                                            className="zp-tile-img"
+                                            src={m.previewUrl}
+                                            alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                                            onError={(ev) => {
+                                              ev.currentTarget.style.display = "none";
+                                            }}
+                                          />
+                                        ) : null}
+                                        <span className="zp-tile-scrim minimal" aria-hidden="true" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="zp-attach-rm"
+                                        aria-label="Remove"
+                                        onClick={() =>
+                                          setAttachedMedia((prev) => prev.filter((item) => item.asset.cid !== m.asset.cid))
+                                        }
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : null}
+
+                              <div className="zp-thread-tools">
+                                <button
+                                  type="button"
+                                  className="zp-thread-tool-btn"
+                                  onClick={() => imageInputRef.current?.click()}
+                                >
+                                  {t("dist.addPhoto")}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-keep-panel="1"
+                                  className="zp-thread-tool-btn"
+                                  onClick={() => setRightPanel((p) => (p === "media" ? null : "media"))}
+                                >
+                                  + {t("studio.mediaDrawer")}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="zp-thread-add-row">
+                      <button
+                        type="button"
+                        className="zp-ghost on"
+                        onClick={() => {
+                          setShortSegments((prev) => [...prev, ""]);
+                          setActiveSegmentIdx(shortSegments.length);
+                        }}
+                      >
+                        {t("studio.addSegment")}
+                      </button>
+                    </div>
                   </div>
                 )}
-
-                {attachedMedia.length > 0 ? (
-                  <div className="zp-attached-box">
-                    <div style={{ fontSize: 12.5, fontWeight: 620, color: "var(--zp-ink-3)", marginBottom: 10 }}>
-                      {t("studio.attachedMedia", { count: attachedMedia.length })}
-                    </div>
-                    <div className="zp-attach-row" style={{ padding: 0, marginTop: 0 }}>
-                      {attachedMedia.map((m) => (
-                        <div key={m.asset.cid} style={{ position: "relative" }}>
-                          <button
-                            type="button"
-                            className="zp-attach-thumb"
-                            onClick={() => setCoverMedia(m)}
-                          >
-                            {m.previewUrl ? (
-                              <img
-                                className="zp-tile-img"
-                                src={m.previewUrl}
-                                alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
-                                onError={(ev) => {
-                                  ev.currentTarget.style.display = "none";
-                                }}
-                              />
-                            ) : null}
-                            <span className="zp-tile-scrim minimal" aria-hidden="true" />
-                            <span className="zp-tile-text">
-                              {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="zp-attach-rm"
-                            aria-label="Remove"
-                            onClick={() =>
-                              setAttachedMedia((prev) => prev.filter((item) => item.asset.cid !== m.asset.cid))
-                            }
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
               </article>
             </main>
+
+            {rightPanel === "media" ? (
+              <aside ref={rightFloatRef} className="zp-right-popover">
+                <div className="zp-drawer-r-head">
+                  <span className="zp-drawer-r-title">{t("studio.mediaDrawer")}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <CalendarEventFilter
+                      locale={locale}
+                      compact={true}
+                      materials={drawerCategoryMaterials}
+                      events={events}
+                      datePreset={drawerDatePreset}
+                      selectedDate={drawerSelectedDate}
+                      selectedEventId={drawerEventFilter}
+                      t={t}
+                      onChangeDatePreset={setDrawerDatePreset}
+                      onSelectDate={setDrawerSelectedDate}
+                      onSelectEvent={setDrawerEventFilter}
+                    />
+                    <button
+                      type="button"
+                      className="zp-connect-close"
+                      aria-label="Close"
+                      onClick={() => setRightPanel(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                <div className="zp-drawer-search-row">
+                  <input
+                    className="zp-search full"
+                    style={{ marginBottom: 0 }}
+                    type="search"
+                    value={drawerQuery}
+                    onChange={(ev) => setDrawerQuery(ev.target.value)}
+                    placeholder={t("hub.searchAssets", { count: materials.length })}
+                  />
+                </div>
+
+                <div className="zp-drawer-tabs-row">
+                  <div className="zp-uline-tabs" style={{ flex: 1 }}>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "all" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("all")}
+                    >
+                      {t("hub.catAll")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "photos" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("photos")}
+                    >
+                      {t("hub.catPhotos")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "decks" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("decks")}
+                    >
+                      {t("hub.catDecks")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "audio" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("audio")}
+                    >
+                      {t("kind.audio")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "notes" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("notes")}
+                    >
+                      {t("kind.text")}
+                    </button>
+                  </div>
+                </div>
+
+                <AssetGrid
+                  items={drawerMaterials}
+                  cityDrafts={cityDrafts}
+                  cityHost={citySession.cityHost}
+                  compact={true}
+                  editorInsertMode={true}
+                  assetTab={drawerAssetTab}
+                  pickedIds={pickedIds}
+                  t={t}
+                  onOpenLightbox={(item, siblings) => setLightbox({ item, siblings })}
+                  onTogglePick={(item) => void attachMaterialAsset(item, false)}
+                  onDirectInsert={(item) => void attachMaterialAsset(item, false)}
+                  onQuickConvertToArticle={(item) => void handleConvertToArticle(item)}
+                />
+              </aside>
+            ) : rightPanel === "settings" ? (
+              <aside ref={rightFloatRef} className="zp-right-popover zp-settings-drawer">
+                <div className="zp-drawer-r-head">
+                  <span className="zp-drawer-r-title">{t("studio.settingsTitle")}</span>
+                  <button
+                    type="button"
+                    className="zp-connect-close"
+                    aria-label="Close"
+                    onClick={() => setRightPanel(null)}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="zp-pset-section">
+                  <div className="zp-pset-label">{t("studio.settingsCoverHead")}</div>
+                  {coverMedia?.previewUrl ? (
+                    <div className="zp-pset-cover-preview">
+                      <img
+                        className="zp-tile-img"
+                        src={coverMedia.previewUrl}
+                        alt={t("studio.coverLabel")}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="zp-pset-cover-empty"
+                      onClick={() => coverInputRef.current?.click()}
+                    >
+                      <span>{t("studio.addCover")}</span>
+                    </button>
+                  )}
+                  <div className="zp-pset-btn-row">
+                    <button
+                      type="button"
+                      className="zp-chset-action-btn"
+                      onClick={() => coverInputRef.current?.click()}
+                    >
+                      {t("studio.uploadLocal")}
+                    </button>
+                    <button
+                      type="button"
+                      className="zp-chset-action-btn"
+                      onClick={() => {
+                        setDrawerAssetTab("photos");
+                        setRightPanel("media");
+                      }}
+                    >
+                      {t("studio.settingsPickFromMedia")}
+                    </button>
+                    {coverMedia ? (
+                      <button
+                        type="button"
+                        className="zp-link-btn clay"
+                        style={{ minHeight: 34, padding: "0 6px" }}
+                        onClick={() => setCoverMedia(null)}
+                      >
+                        {t("studio.removeCover")}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="zp-pset-section">
+                  <div className="zp-pset-label">{t("studio.settingsSummaryHead")}</div>
+                  <textarea
+                    className="zp-pset-textarea"
+                    rows={3}
+                    value={lead}
+                    onChange={(ev) => setLead(ev.target.value)}
+                    placeholder={t("studio.leadPlaceholder")}
+                  />
+                </div>
+
+                <div className="zp-pset-section">
+                  <div className="zp-pset-label">{t("studio.settingsSocialPreview")}</div>
+                  <div className="zp-social-card-preview">
+                    <div className="zp-social-card-thumb">
+                      {coverMedia?.previewUrl ? (
+                        <img
+                          className="zp-tile-img"
+                          src={coverMedia.previewUrl}
+                          alt={title || t("studio.untitled")}
+                        />
+                      ) : (
+                        <div className="zp-social-card-fallback">
+                          {activeEntityName}
+                        </div>
+                      )}
+                    </div>
+                    <div className="zp-social-card-body">
+                      <div className="zp-social-card-host">{activeEntityName}</div>
+                      <div className="zp-social-card-title">{title || t("studio.untitled")}</div>
+                      <div className="zp-social-card-desc">
+                        {(lead || plainText).replace(/\s+/g, " ").trim().slice(0, 86) || t("studio.leadPlaceholder")}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="zp-pset-section">
+                  <div className="zp-pset-label">{t("studio.settingsEventHead")}</div>
+                  <select
+                    className="zp-pset-select"
+                    value={activeEventId}
+                    onChange={(ev) => setActiveEventId(ev.target.value)}
+                  >
+                    <option value="">{t("studio.settingsEventNone")}</option>
+                    {events.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="zp-pset-section">
+                  <div className="zp-pset-label">
+                    {t("studio.settingsRefsHead")} ({usedMaterialsForCurrent.length})
+                  </div>
+                  {usedMaterialsForCurrent.length === 0 ? (
+                    <button
+                      type="button"
+                      className="zp-chset-action-btn"
+                      onClick={() => setRightPanel("media")}
+                    >
+                      + {t("studio.mediaDrawer")}
+                    </button>
+                  ) : (
+                    <div className="zp-draft-mat-list">
+                      {usedMaterialsForCurrent.map((item) => (
+                        <MaterialThumbChip
+                          key={item.id}
+                          item={item}
+                          fallbackTitle={t("studio.untitled")}
+                          cityHost={citySession.cityHost}
+                          onClick={() => setLightbox({ item, siblings: usedMaterialsForCurrent })}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="zp-pset-foot">
+                  <button
+                    type="button"
+                    className="zp-cta"
+                    style={{ width: "100%" }}
+                    onClick={() => {
+                      setActiveRun(null);
+                      void refreshSessions();
+                      setScreen("distribute");
+                    }}
+                  >
+                    {t("studio.goDistribute")}
+                  </button>
+                </div>
+              </aside>
+            ) : null}
           </div>
         </div>
       )}
@@ -1920,10 +2201,6 @@ export function StudioApp(): ReactNode {
             await handleConvertToArticle(item, preloaded, "article");
             setLightbox(null);
           }}
-          onConvertToThread={async (item, preloaded) => {
-            await handleConvertToArticle(item, preloaded, "short");
-            setLightbox(null);
-          }}
           onSetCover={(item) => {
             setLightbox(null);
             void attachMaterialAsset(item, true);
@@ -1942,6 +2219,25 @@ export function StudioApp(): ReactNode {
             setLightbox(null);
             void handleMakeQuoteCard(item);
           }}
+        />
+      ) : null}
+
+      {studioChannelsModal ? (
+        <ChannelsModal
+          locale={locale}
+          initialMode={studioChannelsModal}
+          activeEntityName={activeEntityName}
+          activeEntityKindSuffix={activeEntityKindSuffix}
+          preset={activeChannelPreset}
+          mergedExpectedHandles={activeExpectedHandles}
+          sessions={sessions}
+          t={t}
+          onClose={() => setStudioChannelsModal(null)}
+          onUpdatePreset={handleUpdateChannelPreset}
+          onRefreshSessions={() => {
+            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
+          }}
+          onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : null}
 

@@ -9,11 +9,17 @@ import {
   resolveDeckSlideFileRef,
   resolveSlideVisualUrl,
 } from "../core/deck-article.ts";
-import { openDeckSlides, type OpenedDeckSlides } from "../core/deck-slides.ts";
+import {
+  acquireCachedDeckSlides,
+  evictCachedDeckSlides,
+  type OpenedDeckSlides,
+  peekCachedDeckSlides,
+} from "../core/deck-slides.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
 import {
   fetchCityBlobBytes,
   localMediaCacheUrl,
+  refreshCityBridgeState,
   resolveMaterialPreviewUrl,
   storeLocalMediaBytes,
 } from "../core/pol-bridge.ts";
@@ -37,7 +43,6 @@ export interface AssetLightboxProps {
   readonly onTogglePick: (item: CityMaterialItem) => void;
   readonly onWriteWith: (item: CityMaterialItem) => void;
   readonly onConvertToArticle: (item: CityMaterialItem, preloaded?: PreloadedDeckContext) => Promise<void> | void;
-  readonly onConvertToThread?: (item: CityMaterialItem, preloaded?: PreloadedDeckContext) => Promise<void> | void;
   readonly onSetCover?: (item: CityMaterialItem) => void;
   readonly onInsertBody?: (item: CityMaterialItem) => void;
   readonly onClipText?: (text: string, item: CityMaterialItem) => void;
@@ -68,7 +73,6 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     onTogglePick,
     onWriteWith,
     onConvertToArticle,
-    onConvertToThread,
     onSetCover,
     onInsertBody,
     onClipText,
@@ -85,12 +89,23 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     () => collectDeckSlideImageMap(item, matchedDraft),
     [item, matchedDraft],
   );
+  const docRef = useMemo(
+    () => (isDeck ? resolveDeckSlideFileRef(item, matchedDraft) : undefined),
+    [isDeck, item, matchedDraft],
+  );
+  const docCid = docRef?.cid ?? "";
+  const docMime = docRef?.mime ?? "";
+  const hasMultiSlideImages = slideImages.size >= 2;
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [slidePage, setSlidePage] = useState<number>(1);
   const [slideImageUrl, setSlideImageUrl] = useState<string | null>(null);
-  const [openedDeck, setOpenedDeck] = useState<OpenedDeckSlides | undefined>(undefined);
+  const [openedDeck, setOpenedDeck] = useState<OpenedDeckSlides | undefined>(() =>
+    docCid ? peekCachedDeckSlides(docCid) : undefined,
+  );
   const [loadingSlides, setLoadingSlides] = useState<boolean>(false);
+  const [slideLoadFailed, setSlideLoadFailed] = useState<boolean>(false);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [converting, setConverting] = useState<boolean>(false);
 
   const slideCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -110,6 +125,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
   useEffect(() => {
     setSlidePage(1);
     setSlideImageUrl(null);
+    setSlideLoadFailed(false);
     setConverting(false);
   }, [item.id]);
 
@@ -123,39 +139,38 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     return () => {
       active = false;
     };
-  }, [cityHost, isDeck, item]);
+  }, [cityHost, isDeck, item.id]);
 
   useEffect(() => {
-    if (!isDeck) {
+    if (!isDeck || hasMultiSlideImages || !docCid) {
       setOpenedDeck(undefined);
       setLoadingSlides(false);
+      setSlideLoadFailed(false);
       return;
     }
-    if (slideImages.size >= 2) {
-      setOpenedDeck(undefined);
+    const cached = peekCachedDeckSlides(docCid);
+    if (cached) {
+      setOpenedDeck(cached);
       setLoadingSlides(false);
-      return;
-    }
-    const docRef = resolveDeckSlideFileRef(item, matchedDraft);
-    if (!docRef) {
-      setOpenedDeck(undefined);
-      setLoadingSlides(false);
+      setSlideLoadFailed(false);
       return;
     }
     let cancelled = false;
-    let loadedDeck: OpenedDeckSlides | undefined;
     setOpenedDeck(undefined);
     setLoadingSlides(true);
+    setSlideLoadFailed(false);
 
-    void fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost)
-      .then(async (bytes) => {
-        if (!bytes || cancelled) return;
-        loadedDeck = await openDeckSlides(bytes, docRef.mime);
-        if (cancelled) {
-          loadedDeck?.close();
-          return;
+    void acquireCachedDeckSlides(docCid, docMime || "application/pdf", () =>
+      fetchCityBlobBytes(docCid, docMime || undefined, cityHost),
+    )
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded) {
+          setOpenedDeck(loaded);
+          setSlideLoadFailed(false);
+        } else {
+          setSlideLoadFailed(true);
         }
-        setOpenedDeck(loadedDeck);
       })
       .finally(() => {
         if (!cancelled) setLoadingSlides(false);
@@ -163,9 +178,8 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
 
     return () => {
       cancelled = true;
-      loadedDeck?.close();
     };
-  }, [cityHost, isDeck, item, matchedDraft, slideImages.size]);
+  }, [cityHost, docCid, docMime, hasMultiSlideImages, isDeck, reloadNonce]);
 
   const chapters = useMemo(
     () =>
@@ -191,20 +205,21 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     void openedDeck.drawToCanvas(slidePage, slideCanvasRef.current, 920).catch(() => {});
   }, [isDeck, openedDeck, slidePage]);
 
+  const currentSlideImageCid = slideImages.get(slidePage)?.cid ?? "";
+
   useEffect(() => {
     if (!isDeck || openedDeck) return;
     let active = true;
     setSlideImageUrl(null);
-    const targetPage = slideImages.has(slidePage) ? slidePage : 1;
-    if (slideImages.has(targetPage)) {
-      void resolveSlideVisualUrl(targetPage, slideImages, cityHost, 1280).then((url) => {
+    if (currentSlideImageCid && slideImages.has(slidePage)) {
+      void resolveSlideVisualUrl(slidePage, slideImages, cityHost, 1280).then((url) => {
         if (active && url) setSlideImageUrl(url);
       });
     }
     return () => {
       active = false;
     };
-  }, [cityHost, isDeck, openedDeck, slideImages, slidePage]);
+  }, [cityHost, currentSlideImageCid, isDeck, openedDeck, slideImages, slidePage]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
@@ -262,18 +277,14 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     }
   };
 
-  const runDeckConvert = async (target: "article" | "thread"): Promise<void> => {
+  const runDeckConvert = async (): Promise<void> => {
     setConverting(true);
     try {
       const ctx: PreloadedDeckContext = {
         chapters,
         ...(openedDeck ? { openedDeck } : {}),
       };
-      if (target === "thread" && onConvertToThread) {
-        await onConvertToThread(item, ctx);
-      } else {
-        await onConvertToArticle(item, ctx);
-      }
+      await onConvertToArticle(item, ctx);
     } finally {
       setConverting(false);
     }
@@ -314,6 +325,22 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                   {activeChapterForSlide?.paragraphs[0] ? (
                     <div className="zp-deck-fallback-body">
                       {activeChapterForSlide.paragraphs[0].slice(0, 180)}
+                    </div>
+                  ) : null}
+                  {slideLoadFailed && docCid ? (
+                    <div style={{ marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className="zp-ghost on"
+                        onClick={() => {
+                          evictCachedDeckSlides(docCid);
+                          void refreshCityBridgeState().finally(() => {
+                            setReloadNonce((n) => n + 1);
+                          });
+                        }}
+                      >
+                        {t("sp.retry")}
+                      </button>
                     </div>
                   ) : null}
                 </div>
@@ -458,22 +485,12 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                     {picked ? t("modal.removePick") : t("modal.addPick")}
                   </button>
                 ) : null}
-                {onConvertToThread ? (
-                  <button
-                    type="button"
-                    className="zp-ghost"
-                    disabled={converting}
-                    onClick={() => void runDeckConvert("thread")}
-                  >
-                    {t("modal.toThread")}
-                  </button>
-                ) : null}
               </div>
               <button
                 type="button"
                 className="zp-cta"
                 disabled={converting}
-                onClick={() => void runDeckConvert("article")}
+                onClick={() => void runDeckConvert()}
               >
                 {converting ? t("modal.converting") : t("modal.toArticle")}
               </button>
@@ -594,11 +611,13 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
             <div className="zp-usage-box">
               <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ink-3)" }}>{t("modal.sourceTitle")}</div>
               <div style={{ fontSize: 13, color: "var(--zp-ink)" }}>
-                {t("modal.eventLabel")}：{item.eventTitle ?? item.collectionTitle ?? "zuchiangmai.com"}
+                {t("modal.eventLine", {
+                  value: item.eventTitle ?? item.collectionTitle ?? t("hub.archiveGroup"),
+                })}
               </div>
               {item.at ? (
                 <div style={{ fontSize: 13, color: "var(--zp-ink-2)" }}>
-                  {t("modal.dateLabel")}：{formatDate(item.at)}
+                  {t("modal.dateLine", { value: formatDate(item.at) })}
                 </div>
               ) : null}
             </div>

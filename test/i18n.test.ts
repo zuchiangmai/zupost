@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
-import { formatMessage, MESSAGES, type MessageKey } from "../src/ui/i18n.ts";
+import { detectInitialLocale, formatMessage, MESSAGES, type MessageKey } from "../src/ui/i18n.ts";
 
 const BANNED_ZH_TERMS = ["负责人", "句柄", "赋能", "抓手", "单一事实源", "Tiptap", "Loro"];
 
@@ -23,4 +25,19 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
 test("formatMessage interpolates variables across zh-Hans and en", () => {
   assert.equal(formatMessage("zh-Hans", "studio.prepareDrafts", { count: 4 }), "备好 4 个草稿");
   assert.equal(formatMessage("en", "studio.prepareDrafts", { count: 4 }), "Prepare 4 Drafts");
+});
+
+test("detectInitialLocale supports both Chinese and English browser environments and Chrome _locales", () => {
+  assert.equal(detectInitialLocale(["en-US", "en"], ""), "en");
+  assert.equal(detectInitialLocale(["zh-CN", "en"], ""), "zh-Hans");
+  assert.equal(detectInitialLocale(["zh-TW"], ""), "zh-Hans");
+  assert.equal(detectInitialLocale(["zh-CN"], "?lang=en"), "en");
+  assert.equal(detectInitialLocale(["en-US"], "?lang=zh"), "zh-Hans");
+
+  const enLocalePath = path.resolve(import.meta.dirname, "../public/_locales/en/messages.json");
+  const zhLocalePath = path.resolve(import.meta.dirname, "../public/_locales/zh_CN/messages.json");
+  const enLocale = JSON.parse(fs.readFileSync(enLocalePath, "utf8")) as Record<string, { message: string }>;
+  const zhLocale = JSON.parse(fs.readFileSync(zhLocalePath, "utf8")) as Record<string, { message: string }>;
+  assert.deepEqual(Object.keys(enLocale).sort(), Object.keys(zhLocale).sort());
+  assert.ok(enLocale.appDesc?.message && zhLocale.appDesc?.message);
 });

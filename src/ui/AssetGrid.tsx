@@ -1,22 +1,48 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { CityDraftSummary, CityMaterialItem } from "../contracts/composer.ts";
-import { collectDeckSlideImageMap, findMatchingCityDraftForDeck, resolveSlideVisualUrl } from "../core/deck-article.ts";
+import {
+  collectDeckSlideImageMap,
+  findMatchingCityDraftForDeck,
+  resolveDeckSlideFileRef,
+  resolveSlideVisualUrl,
+} from "../core/deck-article.ts";
+import { acquireCachedDeckSlides } from "../core/deck-slides.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
-import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
+import {
+  fetchCityBlobBytes,
+  resolveMaterialPreviewUrl,
+  storeLocalMediaBytes,
+} from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
+
+export type ArchiveAssetTab = "all" | "photos" | "decks" | "audio" | "notes";
 
 export interface AssetGridProps {
   readonly items: readonly CityMaterialItem[];
   readonly cityDrafts?: readonly CityDraftSummary[];
   readonly cityHost?: string;
   readonly compact: boolean;
-  readonly assetTab: "photos" | "decks" | "audio";
-  readonly groupBy: "event" | "calendar";
+  readonly editorInsertMode?: boolean;
+  readonly assetTab: ArchiveAssetTab;
   readonly pickedIds: readonly string[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onOpenLightbox: (item: CityMaterialItem, siblings: readonly CityMaterialItem[]) => void;
   readonly onTogglePick: (item: CityMaterialItem) => void;
+  readonly onDirectInsert?: (item: CityMaterialItem) => void;
   readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
+}
+
+function localizedKindLabel(
+  kind: CityMaterialItem["kind"],
+  t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string,
+): string {
+  if (kind === "deck") return t("kind.deck");
+  if (kind === "audio") return t("kind.audio");
+  if (kind === "video") return t("kind.video");
+  if (kind === "link") return t("kind.link");
+  if (kind === "file") return t("kind.file");
+  if (kind === "image") return t("hub.catPhotos");
+  return t("kind.text");
 }
 
 export function toDateKey(ts: number | undefined): string {
@@ -43,129 +69,144 @@ export function formatCalendarHeading(dateKey: string): string {
   return `${parts[0]}/${parts[1]}/${parts[2]}`;
 }
 
-function PhotoTile(props: {
-  readonly item: CityMaterialItem;
-  readonly cityHost: string;
-  readonly groupBy: "event" | "calendar";
-  readonly pickNumber: number;
-  readonly fallbackAlt: string;
-  readonly onOpen: () => void;
-  readonly onTogglePick: () => void;
-}): ReactNode {
-  const { item, cityHost, groupBy, pickNumber, fallbackAlt, onOpen, onTogglePick } = props;
-  const [thumb, setThumb] = useState<string | null>(null);
-  const caption = cleanMaterialTitle(item.title, "");
-  const subLine =
-    groupBy === "calendar"
-      ? (item.eventTitle ?? item.collectionTitle ?? formatShortDate(item.at))
-      : [formatShortDate(item.at), item.authorName].filter(Boolean).join(" · ");
-  const ariaTitle = caption || item.eventTitle || fallbackAlt;
-
-  useEffect(() => {
-    let active = true;
-    setThumb(null);
-    void resolveMaterialPreviewUrl(item, 380, cityHost).then((url) => {
-      if (active && url) setThumb(url);
-    });
-    return () => {
-      active = false;
-    };
-  }, [cityHost, item]);
-
-  return (
-    <div className="zp-tile-wrap">
-      <button
-        type="button"
-        className={`zp-album-tile ${pickNumber > 0 ? "picked" : ""}`}
-        onClick={onOpen}
-      >
-        {thumb ? (
-          <img
-            className="zp-tile-img"
-            src={thumb}
-            alt={ariaTitle}
-            loading="lazy"
-            onError={() => setThumb(null)}
-          />
-        ) : null}
-        <span className={`zp-tile-scrim ${thumb && !caption ? "minimal" : ""}`} aria-hidden="true" />
-        {caption ? <span className="zp-tile-text">{caption}</span> : null}
-        {subLine ? <span className="zp-tile-sub">{subLine}</span> : null}
-      </button>
-      <button
-        type="button"
-        className="zp-pick-hit"
-        aria-label={ariaTitle}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          onTogglePick();
-        }}
-      >
-        <span className={`zp-pick-dot ${pickNumber > 0 ? "on" : ""}`}>{pickNumber > 0 ? pickNumber : ""}</span>
-      </button>
-    </div>
-  );
+function synthWaveBars(seed: string, count = 20): readonly number[] {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const bars: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    hash ^= i + 97;
+    hash = Math.imul(hash, 16777619);
+    const unit = ((hash >>> 0) % 1000) / 1000;
+    const arch = 0.56 + 0.44 * Math.sin(((i + 0.5) / count) * Math.PI);
+    bars.push(Math.max(5, Math.min(22, Math.round(5 + unit * 17 * arch))));
+  }
+  return bars;
 }
 
-function DocMaterialCard(props: {
+function MaterialBlockTile(props: {
   readonly item: CityMaterialItem;
   readonly matchedDraft: CityDraftSummary | undefined;
   readonly cityHost: string;
   readonly compact: boolean;
+  readonly editorInsertMode: boolean;
+  readonly pickNumber: number;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onOpen: () => void;
+  readonly onTogglePick: () => void;
+  readonly onDirectInsert?: () => void;
   readonly onQuickConvert?: () => void;
 }): ReactNode {
-  const { item, matchedDraft, cityHost, compact, t, onOpen, onQuickConvert } = props;
+  const {
+    item,
+    matchedDraft,
+    cityHost,
+    compact,
+    editorInsertMode,
+    pickNumber,
+    t,
+    onOpen,
+    onTogglePick,
+    onDirectInsert,
+    onQuickConvert,
+  } = props;
+
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
 
-  const slideImages = useMemo(() => collectDeckSlideImageMap(item, matchedDraft), [item, matchedDraft]);
+  const slideImages = useMemo(
+    () => (item.kind === "deck" ? collectDeckSlideImageMap(item, matchedDraft) : new Map()),
+    [item, matchedDraft],
+  );
+  const docRef = useMemo(
+    () => (item.kind === "deck" ? resolveDeckSlideFileRef(item, matchedDraft) : undefined),
+    [item, matchedDraft],
+  );
 
   useEffect(() => {
     let active = true;
     setThumb(null);
-    if (slideImages.size > 0) {
-      void resolveSlideVisualUrl(1, slideImages, cityHost, 420).then((url) => {
+    if (item.kind === "image" || item.kind === "video") {
+      void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
         if (active && url) setThumb(url);
       });
+    } else if (item.kind === "deck") {
+      if (slideImages.size > 0) {
+        void resolveSlideVisualUrl(1, slideImages, cityHost, 420).then((url) => {
+          if (active && url) setThumb(url);
+        });
+      } else if (item.thumbCid) {
+        void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
+          if (active && url) setThumb(url);
+        });
+      } else if (docRef?.cid) {
+        const cacheCid = `deck-thumb-${docRef.cid}-p1`;
+        void acquireCachedDeckSlides(docRef.cid, docRef.mime || "application/pdf", () =>
+          fetchCityBlobBytes(docRef.cid, docRef.mime || undefined, cityHost),
+        ).then(async (opened) => {
+          if (!active || !opened) return;
+          const rendered = await opened.renderSlideJpeg(1, 480).catch(() => undefined);
+          if (!active || !rendered) return;
+          const url = await storeLocalMediaBytes(cacheCid, rendered.bytes, "image/jpeg");
+          if (active) setThumb(url);
+        });
+      }
     } else if (item.thumbCid) {
-      void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
+      void resolveMaterialPreviewUrl(item, 360, cityHost).then((url) => {
         if (active && url) setThumb(url);
       });
     }
     return () => {
       active = false;
     };
-  }, [cityHost, item, slideImages]);
+  }, [cityHost, docRef?.cid, docRef?.mime, item, slideImages]);
+
+  const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
+  const kindBadgeText =
+    item.kind === "deck" && pages
+      ? `${localizedKindLabel(item.kind, t)} · ${pages}p`
+      : localizedKindLabel(item.kind, t);
 
   const rawSnippet =
+    item.inlineQuotes?.[0]?.text ||
     matchedDraft?.lead ||
     matchedDraft?.deckSections?.[0]?.paragraphs?.[0] ||
-    matchedDraft?.deckSections?.[0]?.text ||
-    item.inlineQuotes?.[0]?.text ||
     item.excerpt ||
     matchedDraft?.plainText ||
     "";
-  const snippet = rawSnippet.replace(/\s+/g, " ").trim().slice(0, 150);
-  const sectionCount = matchedDraft?.deckSections?.length ?? 0;
-  const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
+  const snippet = rawSnippet.replace(/\s+/g, " ").trim().slice(0, 68);
+  const waveBars = useMemo(
+    () => (item.kind === "audio" ? synthWaveBars(item.id, 18) : []),
+    [item.id, item.kind],
+  );
+
+  const handleTileClick = (): void => {
+    if (editorInsertMode && item.kind !== "deck" && onDirectInsert) {
+      onDirectInsert();
+      return;
+    }
+    onOpen();
+  };
+
+  const metaParts = [item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
 
   return (
     <div
-      className="zp-asset-doc-card"
+      className={`zp-mat-tile kind-${item.kind} ${pickNumber > 0 ? "picked" : ""} ${compact ? "compact" : ""}`}
       role="button"
       tabIndex={0}
-      onClick={onOpen}
+      onClick={handleTileClick}
       onKeyDown={(ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          onOpen();
+          handleTileClick();
         }
       }}
     >
-      {thumb && !compact ? (
-        <div className="zp-adc-cover">
+      <div className="zp-mat-visual">
+        {thumb ? (
           <img
             className="zp-tile-img"
             src={thumb}
@@ -173,37 +214,84 @@ function DocMaterialCard(props: {
             loading="lazy"
             onError={() => setThumb(null)}
           />
-          {pages ? <span className="zp-adc-badge">{pages}p</span> : null}
-        </div>
-      ) : null}
-      <div className="zp-adc-top">
-        <span className="zp-adc-kicker">{item.eventTitle ?? item.collectionTitle ?? item.kind}</span>
-        {item.at ? <span className="zp-adc-meta">{formatShortDate(item.at)}</span> : null}
-      </div>
-      <span className="zp-adc-title">{title}</span>
-      {snippet ? <span className="zp-adc-body">{snippet}</span> : null}
-      <div className="zp-adc-foot">
-        <span className="zp-adc-meta">
-          {[
-            item.authorName,
-            pages ? `${pages}p` : undefined,
-            sectionCount > 0 ? `${sectionCount} ch` : undefined,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-        {onQuickConvert && (item.kind === "deck" || item.kind === "audio" || item.kind === "text") ? (
+        ) : item.kind === "deck" ? (
+          <div className="zp-mat-mini-slide">
+            <span className="zp-mat-mini-bar" />
+            <span className="zp-mat-mini-h">{title.slice(0, 32)}</span>
+            {snippet ? <span className="zp-mat-mini-p">{snippet.slice(0, 42)}</span> : null}
+          </div>
+        ) : item.kind === "audio" ? (
+          <div className="zp-mat-mini-audio">
+            <svg className="zp-mat-wave" viewBox={`0 0 ${waveBars.length * 8} 26`} aria-hidden="true">
+              {waveBars.map((h, step) => (
+                <rect
+                  key={`${item.id}-b-${step}`}
+                  x={step * 8}
+                  y={24 - h}
+                  width="4.5"
+                  height={h}
+                  rx="2.2"
+                  fill={step < 7 ? "var(--zp-clay)" : "color-mix(in srgb, var(--zp-ink) 22%, transparent)"}
+                />
+              ))}
+            </svg>
+            {snippet ? <span className="zp-mat-audio-q">“{snippet.slice(0, 38)}”</span> : null}
+          </div>
+        ) : (
+          <div className="zp-mat-mini-note">
+            <span className="zp-mat-note-lines">{snippet || title}</span>
+          </div>
+        )}
+
+        <span className={`zp-mat-type-pill kind-${item.kind}`}>{kindBadgeText}</span>
+
+        {editorInsertMode ? (
           <button
             type="button"
-            className="zp-adc-convert"
+            className="zp-tile-zoom-btn"
+            aria-label={t("studio.previewBtn")}
+            title={t("studio.previewBtn")}
             onClick={(ev) => {
               ev.stopPropagation();
-              onQuickConvert();
+              onOpen();
             }}
           >
-            {t("modal.toArticle")}
+            ⤢
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="zp-pick-hit"
+            aria-label={title}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onTogglePick();
+            }}
+          >
+            <span className={`zp-pick-dot ${pickNumber > 0 ? "on" : ""}`}>
+              {pickNumber > 0 ? pickNumber : ""}
+            </span>
+          </button>
+        )}
+      </div>
+
+      <div className="zp-mat-caption">
+        <div className="zp-mat-title">{title}</div>
+        <div className="zp-mat-foot">
+          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(item.kind, t)}</span>
+          {!compact && item.kind === "deck" && onQuickConvert ? (
+            <button
+              type="button"
+              className="zp-mat-quick-btn"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onQuickConvert();
+              }}
+            >
+              {t("modal.toArticle")}
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -215,102 +303,84 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
     cityDrafts = [],
     cityHost = "zuchiangmai.com",
     compact,
+    editorInsertMode = false,
     assetTab,
-    groupBy,
     pickedIds,
     t,
     onOpenLightbox,
     onTogglePick,
+    onDirectInsert,
     onQuickConvertToArticle,
   } = props;
-  const [visibleLimit, setVisibleLimit] = useState(compact ? 24 : 48);
+  const [visibleLimit, setVisibleLimit] = useState(compact ? 32 : 60);
 
   useEffect(() => {
-    setVisibleLimit(compact ? 24 : 48);
-  }, [assetTab, compact, groupBy, items.length]);
+    setVisibleLimit(compact ? 32 : 60);
+  }, [assetTab, compact, items.length]);
 
-  if (items.length === 0) {
+  const sortedItems = useMemo(
+    () => [...items].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)),
+    [items],
+  );
+
+  if (sortedItems.length === 0) {
     return (
-      <div style={{ padding: "36px 12px", textAlign: "center", color: "var(--zp-ink-3)", fontSize: 13.5 }}>
+      <div style={{ padding: "32px 12px", textAlign: "center", color: "var(--zp-ink-3)", fontSize: 13 }}>
         {t("hub.emptyAssets")}
       </div>
     );
   }
 
-  const sliced = items.slice(0, visibleLimit);
+  const sliced = sortedItems.slice(0, visibleLimit);
 
-  if (assetTab !== "photos") {
-    return (
-      <div>
-        <div className={`zp-doc-card-list ${compact ? "single" : ""}`}>
-          {sliced.map((item) => {
-            const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
-            return (
-              <DocMaterialCard
-                key={item.id}
-                item={item}
-                matchedDraft={matchedDraft}
-                cityHost={cityHost}
-                compact={compact}
-                t={t}
-                onOpen={() => onOpenLightbox(item, items)}
-                {...(onQuickConvertToArticle ? { onQuickConvert: () => onQuickConvertToArticle(item) } : {})}
-              />
-            );
-          })}
-        </div>
-        {items.length > visibleLimit ? (
-          <div style={{ textAlign: "center", marginTop: 16 }}>
-            <button type="button" className="zp-ghost" onClick={() => setVisibleLimit((n) => n + 36)}>
-              +{items.length - visibleLimit}
-            </button>
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
-  const groups = new Map<string, CityMaterialItem[]>();
-  for (const item of sliced) {
-    const label =
-      groupBy === "calendar"
-        ? formatCalendarHeading(toDateKey(item.at))
-        : item.eventTitle ?? item.collectionTitle ?? t("hub.archiveGroup");
-    const bucket = groups.get(label) ?? [];
-    bucket.push(item);
-    groups.set(label, bucket);
-  }
+  const dateGroups = useMemo(() => {
+    const map = new Map<string, CityMaterialItem[]>();
+    for (const item of sliced) {
+      const key = formatCalendarHeading(toDateKey(item.at));
+      const bucket = map.get(key) ?? [];
+      bucket.push(item);
+      map.set(key, bucket);
+    }
+    return [...map.entries()];
+  }, [sliced]);
 
   return (
     <div>
-      {[...groups.entries()].map(([label, bucket]) => (
-        <div key={label}>
+      {dateGroups.map(([dateLabel, bucket]) => (
+        <section key={dateLabel} className="zp-time-section">
           <div className="zp-album-date">
-            {label} · {bucket.length}
+            <span>{dateLabel}</span>
+            <span className="zp-album-date-cnt">{bucket.length}</span>
           </div>
-          <div className={compact ? "zp-album-grid-2" : "zp-album-grid-4"}>
+          <div className={compact ? "zp-mat-grid-2" : "zp-mat-grid-4"}>
             {bucket.map((item) => {
               const idx = pickedIds.indexOf(item.id);
+              const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
               return (
-                <PhotoTile
+                <MaterialBlockTile
                   key={item.id}
                   item={item}
+                  matchedDraft={matchedDraft}
                   cityHost={cityHost}
-                  groupBy={groupBy}
+                  compact={compact}
+                  editorInsertMode={editorInsertMode}
                   pickNumber={idx === -1 ? 0 : idx + 1}
-                  fallbackAlt={t("hub.catPhotos")}
-                  onOpen={() => onOpenLightbox(item, items)}
+                  t={t}
+                  onOpen={() => onOpenLightbox(item, sortedItems)}
                   onTogglePick={() => onTogglePick(item)}
+                  {...(onDirectInsert ? { onDirectInsert: () => onDirectInsert(item) } : {})}
+                  {...(onQuickConvertToArticle ? { onQuickConvert: () => onQuickConvertToArticle(item) } : {})}
                 />
               );
             })}
           </div>
-        </div>
+        </section>
       ))}
-      {items.length > visibleLimit ? (
-        <div style={{ textAlign: "center", marginTop: 18 }}>
-          <button type="button" className="zp-ghost" onClick={() => setVisibleLimit((n) => n + 36)}>
-            +{items.length - visibleLimit}
+
+      {sortedItems.length > visibleLimit ? (
+        <div style={{ textAlign: "center", marginTop: 16 }}>
+          <button type="button" className="zp-ghost" onClick={() => setVisibleLimit((n) => n + 40)}>
+            +{sortedItems.length - visibleLimit}
           </button>
         </div>
       ) : null}

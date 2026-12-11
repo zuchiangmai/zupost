@@ -7,6 +7,7 @@ export type DatePreset = "all" | "7d" | "month";
 
 export interface CalendarEventFilterProps {
   readonly locale: Locale;
+  readonly compact?: boolean;
   readonly materials: readonly CityMaterialItem[];
   readonly events: readonly CityEventOption[];
   readonly datePreset: DatePreset;
@@ -52,6 +53,7 @@ export function matchMaterialDateFilter(
 export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode {
   const {
     locale,
+    compact = false,
     materials,
     events,
     datePreset,
@@ -68,24 +70,33 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
     for (const m of materials) {
       if (m.at && m.at > best) best = m.at;
     }
+    for (const ev of events) {
+      if (ev.at && ev.at > best) best = ev.at;
+    }
     return best || Date.now();
-  }, [materials]);
+  }, [events, materials]);
 
   const initialDate = useMemo(() => new Date(latestTs), [latestTs]);
-  const [openPop, setOpenPop] = useState<"calendar" | "event" | null>(null);
+  const [open, setOpen] = useState<boolean>(false);
   const [calYear, setCalYear] = useState<number>(() => initialDate.getFullYear());
   const [calMonth, setCalMonth] = useState<number>(() => initialDate.getMonth());
   const [eventSearch, setEventSearch] = useState<string>("");
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const d = new Date(latestTs);
+    setCalYear(d.getFullYear());
+    setCalMonth(d.getMonth());
+  }, [latestTs]);
+
+  useEffect(() => {
     const onDocClick = (ev: MouseEvent): void => {
       if (wrapRef.current && ev.target instanceof Node && !wrapRef.current.contains(ev.target)) {
-        setOpenPop(null);
+        setOpen(false);
       }
     };
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") setOpenPop(null);
+      if (ev.key === "Escape") setOpen(false);
     };
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKey);
@@ -101,8 +112,12 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
       const k = toDateKey(m.at);
       if (k !== "undated") map.set(k, (map.get(k) ?? 0) + 1);
     }
+    for (const ev of events) {
+      const k = toDateKey(ev.at);
+      if (k !== "undated" && !map.has(k)) map.set(k, 1);
+    }
     return map;
-  }, [materials]);
+  }, [events, materials]);
 
   const eventCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -117,64 +132,84 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
   const weekdays = locale === "zh-Hans" ? ["一", "二", "三", "四", "五", "六", "日"] : ["M", "T", "W", "T", "F", "S", "S"];
 
-  const dateActive = selectedDate !== "all" || datePreset !== "all";
-  const datePillText =
-    selectedDate !== "all"
-      ? selectedDate.slice(5).replace("-", "/")
-      : datePreset === "7d"
-        ? t("cal.last7d")
-        : datePreset === "month"
-          ? t("cal.thisMonth")
-          : t("hub.browseByCalendar");
-
   const activeEvent = events.find((e) => e.id === selectedEventId);
+  const hasAnyFilter = selectedDate !== "all" || datePreset !== "all" || Boolean(activeEvent);
+
+  const triggerLabel = useMemo(() => {
+    const datePart =
+      selectedDate !== "all"
+        ? selectedDate.slice(5).replace("-", "/")
+        : datePreset === "7d"
+          ? t("cal.last7d")
+          : datePreset === "month"
+            ? t("cal.thisMonth")
+            : "";
+    if (activeEvent && datePart) return `${datePart} · ${activeEvent.title}`;
+    if (activeEvent) return activeEvent.title;
+    if (datePart) return datePart;
+    return t("cal.unifiedBtn");
+  }, [activeEvent, datePreset, selectedDate, t]);
+
   const filteredEvents = useMemo(() => {
     const q = eventSearch.trim().toLowerCase();
-    if (!q) return events;
-    return events.filter((e) => `${e.title} ${e.place ?? ""}`.toLowerCase().includes(q));
-  }, [eventSearch, events]);
+    return events.filter((e) => {
+      if (selectedDate !== "all" && e.at > 0 && toDateKey(e.at) !== selectedDate) {
+        const hasMatOnDate = materials.some((m) => m.eventId === e.id && toDateKey(m.at) === selectedDate);
+        if (!hasMatOnDate) return false;
+      }
+      if (!q) return true;
+      return `${e.title} ${e.place ?? ""} ${formatEventDate(e.at)}`.toLowerCase().includes(q);
+    });
+  }, [eventSearch, events, materials, selectedDate]);
 
-  const selectedDateEvent = useMemo(() => {
-    if (selectedDate === "all") return undefined;
-    return events.find((e) => toDateKey(e.at) === selectedDate);
-  }, [events, selectedDate]);
+  const clearAll = (): void => {
+    onSelectDate("all");
+    onChangeDatePreset("all");
+    onSelectEvent("all");
+  };
 
   return (
-    <div ref={wrapRef} className="zp-filter-right">
-      <div className="zp-pop-anchor">
+    <div ref={wrapRef} className="zp-pop-anchor">
+      <div className="zp-cal-btn-group">
         <button
           type="button"
-          className={`zp-filter-pill ${dateActive || openPop === "calendar" ? "on" : ""}`}
-          onClick={() => setOpenPop((p) => (p === "calendar" ? null : "calendar"))}
+          className={`zp-filter-pill ${hasAnyFilter || open ? "on" : ""}`}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
         >
-          <span>{datePillText}</span>
-          {dateActive ? (
-            <span
-              className="zp-pill-x"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onSelectDate("all");
-                onChangeDatePreset("all");
-                setOpenPop(null);
-              }}
-            >
-              ×
-            </span>
-          ) : (
-            <span>▾</span>
-          )}
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="11" rx="2" />
+            <path d="M5 1.5v3M11 1.5v3M2 6.5h12" />
+          </svg>
+          <span className="zp-cal-pill-txt">{triggerLabel}</span>
+          <span>▾</span>
         </button>
+        {hasAnyFilter ? (
+          <button
+            type="button"
+            className="zp-cal-clear-btn"
+            aria-label={t("hub.clearPick")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              clearAll();
+              setOpen(false);
+            }}
+          >
+            ×
+          </button>
+        ) : null}
+      </div>
 
-        {openPop === "calendar" ? (
-          <div className="zp-popover">
+      {open ? (
+        <div className={`zp-cal-dual-pop ${compact ? "compact" : ""}`}>
+          <div className="zp-cal-pane">
             <div className="zp-pop-presets">
               <button
                 type="button"
-                className={`zp-preset-btn ${selectedDate === "all" && datePreset === "all" ? "on" : ""}`}
+                className={`zp-preset-btn ${selectedDate === "all" && datePreset === "all" && !activeEvent ? "on" : ""}`}
                 onClick={() => {
-                  onSelectDate("all");
-                  onChangeDatePreset("all");
-                  setOpenPop(null);
+                  clearAll();
+                  setOpen(false);
                 }}
               >
                 {t("cal.all")}
@@ -184,8 +219,9 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
                 className={`zp-preset-btn ${selectedDate === "all" && datePreset === "7d" ? "on" : ""}`}
                 onClick={() => {
                   onSelectDate("all");
+                  onSelectEvent("all");
                   onChangeDatePreset("7d");
-                  setOpenPop(null);
+                  setOpen(false);
                 }}
               >
                 {t("cal.last7d")}
@@ -195,8 +231,9 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
                 className={`zp-preset-btn ${selectedDate === "all" && datePreset === "month" ? "on" : ""}`}
                 onClick={() => {
                   onSelectDate("all");
+                  onSelectEvent("all");
                   onChangeDatePreset("month");
-                  setOpenPop(null);
+                  setOpen(false);
                 }}
               >
                 {t("cal.thisMonth")}
@@ -256,7 +293,7 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
                       onClick={() => {
                         onSelectDate(isSelected ? "all" : dk);
                         onChangeDatePreset("all");
-                        setOpenPop(null);
+                        if (selectedEventId !== "all") onSelectEvent("all");
                       }}
                     >
                       <span>{day}</span>
@@ -271,53 +308,9 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
                 );
               })}
             </div>
-
-            <div className="zp-cal-foot">
-              <span>{selectedDateEvent ? selectedDateEvent.title : t("cal.dotHint")}</span>
-              {dateActive ? (
-                <button
-                  type="button"
-                  className="zp-link-btn"
-                  style={{ minHeight: 32, padding: "0 4px" }}
-                  onClick={() => {
-                    onSelectDate("all");
-                    onChangeDatePreset("all");
-                    setOpenPop(null);
-                  }}
-                >
-                  {t("hub.clearPick")}
-                </button>
-              ) : null}
-            </div>
           </div>
-        ) : null}
-      </div>
 
-      <div className="zp-pop-anchor">
-        <button
-          type="button"
-          className={`zp-filter-pill ${activeEvent || openPop === "event" ? "on" : ""}`}
-          onClick={() => setOpenPop((p) => (p === "event" ? null : "event"))}
-        >
-          <span>{activeEvent ? activeEvent.title : t("hub.browseByEvent")}</span>
-          {activeEvent ? (
-            <span
-              className="zp-pill-x"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onSelectEvent("all");
-                setOpenPop(null);
-              }}
-            >
-              ×
-            </span>
-          ) : (
-            <span>▾</span>
-          )}
-        </button>
-
-        {openPop === "event" ? (
-          <div className="zp-popover">
+          <div className="zp-cal-evs">
             <input
               className="zp-ev-search"
               type="search"
@@ -328,41 +321,46 @@ export function CalendarEventFilter(props: CalendarEventFilterProps): ReactNode 
             <div className="zp-ev-list">
               <button
                 type="button"
-                className={`zp-ev-row ${selectedEventId === "all" ? "on" : ""}`}
+                className={`zp-ev-row ${selectedEventId === "all" && selectedDate === "all" ? "on" : ""}`}
                 onClick={() => {
-                  onSelectEvent("all");
-                  setOpenPop(null);
+                  clearAll();
+                  setOpen(false);
                 }}
               >
-                <div>
-                  <div className="zp-ev-name">{t("hub.allEvents")}</div>
-                  <div className="zp-ev-date">{t("cal.allEventsSub")}</div>
+                <div className="zp-ev-row-left">
+                  <span className="zp-ev-dt-pill">{t("cal.all")}</span>
+                  <span className="zp-ev-name">{t("hub.allEvents")}</span>
                 </div>
                 <span className="zp-ev-cnt">{materials.length}</span>
               </button>
-              {filteredEvents.map((ev) => (
-                <button
-                  key={ev.id}
-                  type="button"
-                  className={`zp-ev-row ${selectedEventId === ev.id ? "on" : ""}`}
-                  onClick={() => {
-                    onSelectEvent(ev.id);
-                    setOpenPop(null);
-                  }}
-                >
-                  <div>
-                    <div className="zp-ev-name">{ev.title}</div>
-                    <div className="zp-ev-date">
-                      {[formatEventDate(ev.at), ev.place].filter(Boolean).join(" · ")}
+
+              {filteredEvents.map((ev) => {
+                const active = selectedEventId === ev.id;
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    className={`zp-ev-row ${active ? "on" : ""}`}
+                    onClick={() => {
+                      onSelectEvent(active ? "all" : ev.id);
+                      setOpen(false);
+                    }}
+                  >
+                    <div className="zp-ev-row-left">
+                      {ev.at ? <span className="zp-ev-dt-pill">{formatEventDate(ev.at)}</span> : null}
+                      <div style={{ minWidth: 0 }}>
+                        <div className="zp-ev-name">{ev.title}</div>
+                        {ev.place ? <div className="zp-ev-date">{ev.place}</div> : null}
+                      </div>
                     </div>
-                  </div>
-                  <span className="zp-ev-cnt">{eventCounts.get(ev.id) ?? 0}</span>
-                </button>
-              ))}
+                    <span className="zp-ev-cnt">{eventCounts.get(ev.id) ?? 0}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }

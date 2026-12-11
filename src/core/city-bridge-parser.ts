@@ -5,6 +5,8 @@ import type {
   CityBridgeBundle,
   CityDeckSection,
   CityDraftSummary,
+  CityEchoMetrics,
+  CityEchoPlatformMetric,
   CityEntityOption,
   CityEventOption,
   CityIdentitySession,
@@ -247,6 +249,9 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     title: typeof raw.title === "string" ? raw.title : "",
     lead: typeof raw.lead === "string" ? raw.lead : "",
     plainText,
+    ...(typeof raw.entityId === "string" && raw.entityId.length > 0 ? { entityId: raw.entityId } : {}),
+    ...(raw.owner === "me" || raw.owner === "city" || raw.owner === "delegated" ? { owner: raw.owner } : {}),
+    ...(raw.origin === "draft" || raw.origin === "archive-deck" ? { origin: raw.origin } : {}),
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
     ...(deckSections && deckSections.length > 0 ? { deckSections } : {}),
@@ -255,6 +260,54 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(pairedDraftId ? { pairedDraftId } : {}),
     mediaCount: typeof raw.mediaCount === "number" && Number.isFinite(raw.mediaCount) ? raw.mediaCount : uniqueMediaCids.size,
     updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+  };
+}
+
+function parseEchoMetrics(raw: unknown): CityEchoMetrics | undefined {
+  if (!isRecord(raw)) return undefined;
+  const platforms: CityEchoPlatformMetric[] = Array.isArray(raw.platforms)
+    ? raw.platforms
+        .filter((p): p is Readonly<Record<string, unknown>> => isRecord(p) && typeof p.platform === "string")
+        .map((p) => ({
+          platform: String(p.platform),
+          ...(typeof p.url === "string" && p.url ? { url: p.url } : {}),
+          ...(typeof p.handle === "string" && p.handle ? { handle: p.handle } : {}),
+          views: typeof p.views === "number" && Number.isFinite(p.views) ? p.views : 0,
+          eng: typeof p.eng === "number" && Number.isFinite(p.eng) ? p.eng : 0,
+          replies: typeof p.replies === "number" && Number.isFinite(p.replies) ? p.replies : 0,
+        }))
+    : [];
+  const totalViews =
+    typeof raw.totalViews === "number" && Number.isFinite(raw.totalViews)
+      ? raw.totalViews
+      : typeof raw.ownViews === "number" && Number.isFinite(raw.ownViews)
+        ? raw.ownViews
+        : platforms.reduce((acc, p) => acc + p.views, 0);
+  const totalEng =
+    typeof raw.totalEng === "number" && Number.isFinite(raw.totalEng)
+      ? raw.totalEng
+      : typeof raw.ownEng === "number" && Number.isFinite(raw.ownEng)
+        ? raw.ownEng
+        : platforms.reduce((acc, p) => acc + p.eng, 0);
+  const replyCount =
+    typeof raw.replyCount === "number" && Number.isFinite(raw.replyCount)
+      ? raw.replyCount
+      : platforms.reduce((acc, p) => acc + p.replies, 0);
+  const consensus =
+    typeof raw.consensus === "string" && raw.consensus.trim()
+      ? raw.consensus.trim()
+      : isRecord(raw.liveSummary) && typeof raw.liveSummary.consensus === "string" && raw.liveSummary.consensus.trim()
+        ? raw.liveSummary.consensus.trim()
+        : undefined;
+  if (totalViews === 0 && totalEng === 0 && replyCount === 0 && platforms.length === 0 && !consensus) {
+    return undefined;
+  }
+  return {
+    totalViews,
+    totalEng,
+    replyCount,
+    ...(consensus ? { consensus } : {}),
+    platforms,
   };
 }
 
@@ -271,14 +324,17 @@ export function parsePosted(raw: unknown): CityPostedNote | null {
         }))
     : [];
   const fromRefs = Array.isArray(raw.fromRefs) ? raw.fromRefs.filter((x): x is string => typeof x === "string") : undefined;
+  const echo = parseEchoMetrics(raw.echo ?? raw.echoMetrics);
   return {
     key: raw.key,
     at: typeof raw.at === "number" ? raw.at : 0,
     title: typeof raw.title === "string" ? raw.title : "Published",
     excerpt: typeof raw.excerpt === "string" ? raw.excerpt : "",
+    ...(typeof raw.entityId === "string" && raw.entityId.length > 0 ? { entityId: raw.entityId } : {}),
     ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
     receipts,
+    ...(echo ? { echo } : {}),
   };
 }
 
@@ -288,10 +344,21 @@ export function parseMaterial(raw: unknown): CityMaterialItem | null {
     return null;
   }
   const pool = raw.pool === "private" ? "private" : "archive";
+  const hasDeckPages = typeof raw.deckPages === "number" && raw.deckPages > 0;
   const kind =
-    raw.kind === "deck" || raw.kind === "audio" || raw.kind === "image" || raw.kind === "video" || raw.kind === "text"
-      ? raw.kind
-      : "text";
+    raw.kind === "deck" ||
+    raw.kind === "audio" ||
+    raw.kind === "image" ||
+    raw.kind === "video" ||
+    raw.kind === "text" ||
+    raw.kind === "link" ||
+    raw.kind === "file"
+      ? raw.kind === "file" && hasDeckPages
+        ? "deck"
+        : raw.kind
+      : hasDeckPages
+        ? "deck"
+        : "text";
   const inlineQuotes = Array.isArray(raw.inlineQuotes)
     ? raw.inlineQuotes
         .filter((q): q is Readonly<Record<string, unknown>> => isRecord(q) && typeof q.text === "string" && typeof q.speaker === "string")
@@ -322,6 +389,7 @@ export function parseMaterial(raw: unknown): CityMaterialItem | null {
           },
         }
       : undefined);
+  const docAsset = parseAsset(raw.docAsset);
   const inferredThumbCid =
     typeof raw.thumbCid === "string" && raw.thumbCid
       ? raw.thumbCid
@@ -352,6 +420,7 @@ export function parseMaterial(raw: unknown): CityMaterialItem | null {
     ...(inferredThumbCid ? { thumbCid: inferredThumbCid } : {}),
     ...(inferredThumbMime ? { thumbMime: inferredThumbMime } : {}),
     ...(asset ? { asset } : {}),
+    ...(docAsset ? { docAsset } : {}),
     ...(inlineQuotes && inlineQuotes.length > 0 ? { inlineQuotes } : {}),
   };
 }

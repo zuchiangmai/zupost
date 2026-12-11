@@ -37,9 +37,10 @@ export default defineConfig({
       128: "icon/128.png",
     };
     return {
-      name: "ZuPost",
+      default_locale: "en",
+      name: "__MSG_appName__",
       short_name: "ZuPost",
-      description: "Multi-platform creator studio and draft composer bridged with zuchiangmai.com identity and Archive.",
+      description: "__MSG_appDesc__",
       key: OFFICIAL_EXTENSION_PUBLIC_KEY,
       icons: iconMap,
       permissions: [
@@ -76,7 +77,7 @@ export default defineConfig({
         ],
       },
       action: {
-        default_title: "Open ZuPost Side Panel",
+        default_title: "__MSG_actionTitle__",
         default_icon: iconMap,
       },
       side_panel: {

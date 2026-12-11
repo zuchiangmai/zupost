@@ -1,0 +1,14 @@
+{
+  "appName": {
+    "message": "ZuPost"
+  },
+  "appDesc": {
+    "message": "Multi-platform publishing studio and draft composer bridged with City Archive and identity."
+  },
+  "actionTitle": {
+    "message": "Open ZuPost Side Panel"
+  },
+  "contextSaveClip": {
+    "message": "Save to ZuPost Draft"
+  }
+}
