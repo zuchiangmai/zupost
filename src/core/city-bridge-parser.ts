@@ -214,6 +214,25 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
   const deckSections = Array.isArray(raw.deckSections)
     ? raw.deckSections.map(parseDeckSection).filter((s): s is CityDeckSection => s !== null)
     : undefined;
+  let deckArticles: Record<string, readonly CityDeckSection[]> | undefined;
+  if (isRecord(raw.deckArticles)) {
+    const parsedMap: Record<string, readonly CityDeckSection[]> = {};
+    for (const [langKey, val] of Object.entries(raw.deckArticles)) {
+      if (!Array.isArray(val)) continue;
+      const secs = val.map(parseDeckSection).filter((s): s is CityDeckSection => s !== null);
+      if (secs.length > 0) {
+        parsedMap[langKey.trim() || "original"] = secs;
+      }
+    }
+    if (Object.keys(parsedMap).length > 0) {
+      deckArticles = parsedMap;
+    }
+  }
+  const articleLangs = Array.isArray(raw.articleLangs)
+    ? raw.articleLangs.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : deckArticles
+      ? Object.keys(deckArticles)
+      : undefined;
   const assets = Array.isArray(raw.assets)
     ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
     : undefined;
@@ -255,6 +274,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
     ...(deckSections && deckSections.length > 0 ? { deckSections } : {}),
+    ...(deckArticles ? { deckArticles } : {}),
+    ...(articleLangs && articleLangs.length > 0 ? { articleLangs } : {}),
     ...(assetCids && assetCids.length > 0 ? { assetCids } : {}),
     ...(assets && assets.length > 0 ? { assets } : {}),
     ...(pairedDraftId ? { pairedDraftId } : {}),

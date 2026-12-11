@@ -807,6 +807,7 @@ export function StudioApp(): ReactNode {
             ? {
                 preloadedChapters: preloaded.chapters,
                 ...(preloaded.openedDeck ? { openedDeck: preloaded.openedDeck } : {}),
+                ...(preloaded.selectedLang ? { selectedLang: preloaded.selectedLang } : {}),
               }
             : {}),
           cityHost: citySession.cityHost,
@@ -2286,6 +2287,7 @@ export function StudioApp(): ReactNode {
 
       {lightbox ? (
         <AssetLightbox
+          locale={locale}
           item={lightbox.item}
           siblings={lightbox.siblings}
           cityDrafts={cityDrafts}

@@ -468,6 +468,59 @@ export function buildDemoCityBundle(): CityBridgeBundle {
             imageMime: "image/jpeg",
           },
         ],
+        articleLangs: ["zh-Hans", "en"],
+        deckArticles: {
+          "zh-Hans": [
+            {
+              slide: 1,
+              t: 0,
+              timeMs: 0,
+              text: "空腹指标为何滞后 3–5 年：年度体检空腹值看似正常，连续血糖已现餐后分化。",
+              paragraphs: [
+                "空腹指标为何滞后 3–5 年：年度体检空腹值看似正常，连续血糖已现餐后分化。",
+                "当胰岛素早期代偿加倍工作时，清晨空腹值看似稳定，真正的负荷隐藏在餐后 60 至 120 分钟的曲线面积里。",
+              ],
+              imageCid: "cid-deck1-s1",
+              imageMime: "image/jpeg",
+            },
+            {
+              slide: 2,
+              t: 135000,
+              timeMs: 135000,
+              text: "餐后两小时回落斜率对照：先摄入蔬菜纤维与优质蛋白、最后摄入碳水时，峰值显著变缓且回落更快。",
+              paragraphs: [
+                "餐后两小时回落斜率对照：先摄入蔬菜纤维与优质蛋白、最后摄入碳水时，峰值显著变缓且回落更快。",
+              ],
+              imageCid: "cid-deck1-s2",
+              imageMime: "image/jpeg",
+            },
+          ],
+          en: [
+            {
+              slide: 1,
+              t: 0,
+              timeMs: 0,
+              text: "Why Fasting Glucose Lags 3–5 Years: Annual fasting tests stay flat while post-meal CGM curves already diverge.",
+              paragraphs: [
+                "Why Fasting Glucose Lags 3–5 Years: Annual fasting tests stay flat while post-meal CGM curves already diverge.",
+                "Early insulin compensation keeps morning fasting readings calm while real metabolic load hides in the 60–120 minute post-meal slope.",
+              ],
+              imageCid: "cid-deck1-s1",
+              imageMime: "image/jpeg",
+            },
+            {
+              slide: 2,
+              t: 135000,
+              timeMs: 135000,
+              text: "Two-Hour Recovery Slope Comparison: Eating fiber and protein before starch flattens peaks and speeds recovery.",
+              paragraphs: [
+                "Two-Hour Recovery Slope Comparison: Eating fiber and protein before starch flattens peaks and speeds recovery.",
+              ],
+              imageCid: "cid-deck1-s2",
+              imageMime: "image/jpeg",
+            },
+          ],
+        },
       },
     ],
     posted: [

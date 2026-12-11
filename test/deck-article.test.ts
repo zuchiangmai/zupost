@@ -4,6 +4,9 @@ import {
   buildResolvedDeckChapters,
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
+  formatDeckLangLabel,
+  getDeckAvailableLangs,
+  pickDefaultDeckLang,
 } from "../src/core/deck-article.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { normalizeCityAssetUrl } from "../src/core/pol-bridge.ts";
@@ -103,4 +106,63 @@ test("20-page PDF deck with pre-extracted chapters converts in under 350ms witho
   assert.ok(converted.coverMedia);
   assert.equal(converted.attachedMedia.length, 12);
   assert.ok(converted.bodyHtml.includes('data-cid="bafkreislide02"'));
+});
+
+test("multi-language deck articles let ZuPost switch between original, zh-Hans, and en and convert in the chosen language", async () => {
+  const deckItem = {
+    id: "deck-multilang",
+    ref: "archive:deck-multilang",
+    pool: "archive" as const,
+    kind: "deck" as const,
+    title: "Sleep & Memory",
+    deckPages: 2,
+  };
+  const matchedDraft = {
+    id: "archive:deck-multilang",
+    format: "article" as const,
+    title: "Sleep & Memory",
+    lead: "",
+    plainText: "Original text",
+    mediaCount: 2,
+    updatedAt: Date.now(),
+    articleLangs: ["original", "zh-Hans", "en"],
+    deckArticles: {
+      original: [
+        { slide: 1, timeMs: 0, text: "Original bilingual opener.", paragraphs: ["Original bilingual opener."], imageCid: "cid-s1", imageMime: "image/jpeg" },
+        { slide: 2, timeMs: 30_000, text: "Original slide two.", paragraphs: ["Original slide two."], imageCid: "cid-s2", imageMime: "image/jpeg" },
+      ],
+      "zh-Hans": [
+        { slide: 1, timeMs: 0, text: "中文整理稿第一页：深度睡眠巩固记忆。", paragraphs: ["中文整理稿第一页：深度睡眠巩固记忆。"], imageCid: "cid-s1", imageMime: "image/jpeg" },
+        { slide: 2, timeMs: 30_000, text: "中文整理稿第二页：快速眼动提升专注。", paragraphs: ["中文整理稿第二页：快速眼动提升专注。"], imageCid: "cid-s2", imageMime: "image/jpeg" },
+      ],
+      en: [
+        { slide: 1, timeMs: 0, text: "English polished slide one: Deep sleep consolidates memory.", paragraphs: ["English polished slide one: Deep sleep consolidates memory."], imageCid: "cid-s1", imageMime: "image/jpeg" },
+        { slide: 2, timeMs: 30_000, text: "English polished slide two: REM boosts focus.", paragraphs: ["English polished slide two: REM boosts focus."], imageCid: "cid-s2", imageMime: "image/jpeg" },
+      ],
+    },
+  };
+
+  const langs = getDeckAvailableLangs(matchedDraft);
+  assert.deepEqual(langs, ["original", "zh-Hans", "en"]);
+  assert.equal(pickDefaultDeckLang(langs, "zh-Hans"), "zh-Hans");
+  assert.equal(pickDefaultDeckLang(langs, "en"), "en");
+  assert.equal(formatDeckLangLabel("original", "zh-Hans"), "原文");
+  assert.equal(formatDeckLangLabel("zh-Hans", "en"), "中文");
+  assert.equal(formatDeckLangLabel("en", "zh-Hans"), "English");
+
+  const zhEssay = await convertDeckToManuscript({
+    item: deckItem,
+    matchedDraft,
+    selectedLang: "zh-Hans",
+  });
+  assert.match(zhEssay.plainText, /中文整理稿第一页/);
+  assert.equal(zhEssay.plainText.includes("English polished"), false);
+
+  const enEssay = await convertDeckToManuscript({
+    item: deckItem,
+    matchedDraft,
+    selectedLang: "en",
+  });
+  assert.match(enEssay.plainText, /English polished slide one/);
+  assert.equal(enEssay.plainText.includes("中文整理稿"), false);
 });

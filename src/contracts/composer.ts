@@ -75,6 +75,8 @@ export interface CityDraftSummary {
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
   readonly deckSections?: readonly CityDeckSection[];
+  readonly deckArticles?: Readonly<Record<string, readonly CityDeckSection[]>>;
+  readonly articleLangs?: readonly string[];
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
   readonly pairedDraftId?: string;

@@ -1,5 +1,6 @@
 import type {
   AssetRef,
+  CityDeckSection,
   CityDraftSummary,
   CityMaterialItem,
 } from "../contracts/composer.ts";
@@ -237,13 +238,78 @@ export function collectDeckSlideImageMap(
   return map;
 }
 
+export function getDeckAvailableLangs(matchedDraft?: CityDraftSummary): readonly string[] {
+  const articles = matchedDraft?.deckArticles;
+  if (!articles) return [];
+  const keys = Object.keys(articles).filter((k) => (articles[k]?.length ?? 0) > 0);
+  if (keys.length === 0) return [];
+  const rank = (k: string): number => {
+    const low = k.toLowerCase();
+    if (low === "original") return 0;
+    if (low === "zh-hans" || low === "zh" || low === "zh-cn") return 1;
+    if (low === "en" || low.startsWith("en-")) return 2;
+    return 10;
+  };
+  return [...keys].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+export function pickDefaultDeckLang(
+  availableLangs: readonly string[],
+  uiLocale: "zh-Hans" | "en",
+): string {
+  if (availableLangs.length === 0) return "";
+  if (uiLocale === "zh-Hans") {
+    const zh = availableLangs.find((l) => l === "zh-Hans" || l === "zh" || l.toLowerCase() === "zh-cn");
+    if (zh) return zh;
+  } else {
+    const en = availableLangs.find((l) => l === "en" || l.toLowerCase().startsWith("en-"));
+    if (en) return en;
+  }
+  return availableLangs.includes("original") ? "original" : (availableLangs[0] ?? "");
+}
+
+export function formatDeckLangLabel(lang: string, uiLocale: "zh-Hans" | "en"): string {
+  const low = lang.trim().toLowerCase();
+  if (!low || low === "original") return uiLocale === "zh-Hans" ? "原文" : "Original";
+  if (low === "zh-hans" || low === "zh" || low === "zh-cn") return "中文";
+  if (low === "zh-hant" || low === "zh-tw") return "繁體中文";
+  if (low === "en" || low.startsWith("en-")) return "English";
+  if (low === "ja") return "日本語";
+  if (low === "ko") return "한국어";
+  if (low === "th") return "ไทย";
+  try {
+    return new Intl.DisplayNames([lang], { type: "language" }).of(lang) ?? lang;
+  } catch {
+    return lang;
+  }
+}
+
+export function resolveDeckSectionsForLang(
+  matchedDraft?: CityDraftSummary,
+  selectedLang?: string,
+): readonly CityDeckSection[] {
+  if (selectedLang && matchedDraft?.deckArticles?.[selectedLang]) {
+    return matchedDraft.deckArticles[selectedLang];
+  }
+  if (matchedDraft?.deckSections && matchedDraft.deckSections.length > 0) {
+    return matchedDraft.deckSections;
+  }
+  const available = getDeckAvailableLangs(matchedDraft);
+  const first = available[0];
+  if (first && matchedDraft?.deckArticles?.[first]) {
+    return matchedDraft.deckArticles[first];
+  }
+  return [];
+}
+
 export function buildResolvedDeckChapters(input: {
   readonly item: CityMaterialItem;
   readonly matchedDraft?: CityDraftSummary;
+  readonly selectedLang?: string;
   readonly slideTexts?: ReadonlyMap<number, string>;
   readonly totalPages?: number;
 }): readonly ResolvedDeckChapter[] {
-  const { item, matchedDraft, slideTexts } = input;
+  const { item, matchedDraft, selectedLang, slideTexts } = input;
   const imageAssetsCount = (matchedDraft?.assets ?? []).filter((a) => a.mime.toLowerCase().startsWith("image/")).length;
   const pages = Math.max(
     1,
@@ -253,7 +319,7 @@ export function buildResolvedDeckChapters(input: {
     slideTexts?.size ?? 0,
   );
 
-  const deckSections = (matchedDraft?.deckSections ?? []).filter(
+  const deckSections = resolveDeckSectionsForLang(matchedDraft, selectedLang).filter(
     (s) => (s.paragraphs ?? []).some((p) => p.trim().length > 0) || s.text.trim().length > 0,
   );
   if (deckSections.length > 0) {
@@ -437,20 +503,22 @@ export async function resolveSlideVisualUrl(
 export async function convertDeckToManuscript(input: {
   readonly item: CityMaterialItem;
   readonly matchedDraft?: CityDraftSummary;
+  readonly selectedLang?: string;
   readonly preloadedChapters?: readonly ResolvedDeckChapter[];
   readonly openedDeck?: OpenedDeckSlides;
   readonly cityHost?: string;
   readonly untitledFallback?: string;
 }): Promise<ConvertedDeckManuscript> {
-  const { item, matchedDraft, untitledFallback = "Untitled" } = input;
+  const { item, matchedDraft, selectedLang, untitledFallback = "Untitled" } = input;
   const cityHost = input.cityHost ?? "zuchiangmai.com";
   const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, untitledFallback);
 
   const docRef = resolveDeckSlideFileRef(item, matchedDraft);
   let activeDeck = input.openedDeck ?? (docRef ? peekCachedDeckSlides(docRef.cid) : undefined);
   const slideImages = collectDeckSlideImageMap(item, matchedDraft);
+  const resolvedSections = resolveDeckSectionsForLang(matchedDraft, selectedLang);
   const hasPreExtractedChapters =
-    (input.preloadedChapters?.length ?? 0) > 1 || (matchedDraft?.deckSections?.length ?? 0) > 0;
+    (input.preloadedChapters?.length ?? 0) > 1 || resolvedSections.length > 0;
   const needsRawDocumentParse = !activeDeck && slideImages.size < 2;
 
   if (needsRawDocumentParse && docRef) {
@@ -481,6 +549,7 @@ export async function convertDeckToManuscript(input: {
         : buildResolvedDeckChapters({
             item,
             ...(matchedDraft ? { matchedDraft } : {}),
+            ...(selectedLang ? { selectedLang } : {}),
             ...(resolvedSlideTexts ? { slideTexts: resolvedSlideTexts } : {}),
             totalPages,
           });

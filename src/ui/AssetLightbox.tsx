@@ -4,7 +4,10 @@ import {
   buildResolvedDeckChapters,
   collectDeckSlideImageMap,
   findMatchingCityDraftForDeck,
+  formatDeckLangLabel,
+  getDeckAvailableLangs,
   isDistinctChapterHeading,
+  pickDefaultDeckLang,
   type ResolvedDeckChapter,
   resolveDeckSlideFileRef,
   resolveSlideVisualUrl,
@@ -23,14 +26,16 @@ import {
   resolveMaterialPreviewUrl,
   storeLocalMediaBytes,
 } from "../core/pol-bridge.ts";
-import type { MessageKey } from "./i18n.ts";
+import type { Locale, MessageKey } from "./i18n.ts";
 
 export interface PreloadedDeckContext {
   readonly chapters: readonly ResolvedDeckChapter[];
   readonly openedDeck?: OpenedDeckSlides;
+  readonly selectedLang?: string;
 }
 
 export interface AssetLightboxProps {
+  readonly locale?: Locale;
   readonly item: CityMaterialItem;
   readonly siblings: readonly CityMaterialItem[];
   readonly cityDrafts?: readonly CityDraftSummary[];
@@ -61,6 +66,7 @@ function formatDate(ts: number | undefined): string {
 
 export function AssetLightbox(props: AssetLightboxProps): ReactNode {
   const {
+    locale = "zh-Hans",
     item,
     siblings,
     cityDrafts = [],
@@ -85,6 +91,19 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     () => findMatchingCityDraftForDeck(item, cityDrafts),
     [cityDrafts, item],
   );
+  const availableLangs = useMemo(
+    () => (isDeck ? getDeckAvailableLangs(matchedDraft) : []),
+    [isDeck, matchedDraft],
+  );
+  const [selectedLang, setSelectedLang] = useState<string>(() =>
+    pickDefaultDeckLang(availableLangs, locale),
+  );
+
+  useEffect(() => {
+    setSelectedLang((prev) =>
+      prev && availableLangs.includes(prev) ? prev : pickDefaultDeckLang(availableLangs, locale),
+    );
+  }, [availableLangs, item.id, locale]);
   const slideImages = useMemo(
     () => collectDeckSlideImageMap(item, matchedDraft),
     [item, matchedDraft],
@@ -187,11 +206,12 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
         ? buildResolvedDeckChapters({
             item,
             ...(matchedDraft ? { matchedDraft } : {}),
+            ...(selectedLang ? { selectedLang } : {}),
             ...(openedDeck ? { slideTexts: openedDeck.slideTexts } : {}),
             ...(openedDeck ? { totalPages: openedDeck.count } : {}),
           })
         : [],
-    [isDeck, item, matchedDraft, openedDeck],
+    [isDeck, item, matchedDraft, openedDeck, selectedLang],
   );
 
   const totalPages = useMemo(() => {
@@ -302,6 +322,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
       const ctx: PreloadedDeckContext = {
         chapters,
         ...(openedDeck ? { openedDeck } : {}),
+        ...(selectedLang ? { selectedLang } : {}),
       };
       await onConvertToArticle(item, ctx);
     } finally {
@@ -445,8 +466,33 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
             </div>
 
             <div className="zp-deck-chapters">
-              <div className="zp-deck-chapters-label">
-                {t("modal.chaptersHead", { count: chapters.length })}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginBottom: 8,
+                }}
+              >
+                <div className="zp-deck-chapters-label" style={{ margin: 0 }}>
+                  {t("modal.chaptersHead", { count: chapters.length })}
+                </div>
+                {availableLangs.length > 1 ? (
+                  <div className="zp-seg" role="group" aria-label={t("lang.aria")}>
+                    {availableLangs.map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        className={`zp-seg-btn ${selectedLang === code ? "on" : ""}`}
+                        onClick={() => setSelectedLang(code)}
+                      >
+                        {formatDeckLangLabel(code, locale)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
               {chapters.map((ch) => {
                 const synced = ch.slide === slidePage;
