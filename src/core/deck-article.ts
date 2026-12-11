@@ -526,7 +526,7 @@ export async function convertDeckToManuscript(input: {
       acquireCachedDeckSlides(docRef.cid, docRef.mime, () =>
         fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost),
       ),
-      6000,
+      18000,
       undefined,
     );
   }

@@ -317,6 +317,7 @@ test("X Articles inline image falls back to Chinese 插入 toolbar media input a
       );
       win.document.getElementById("cn-apply")?.addEventListener("click", () => {
         appliedCover = true;
+        win.document.querySelector('[role="dialog"]')?.remove();
       });
     }, 60);
   });
@@ -494,5 +495,64 @@ test("X Articles auto-switches to delegated or multi-login account when found in
   assert.equal(res.switchedAccount, true);
   assert.equal(res.reopenUrl, "https://x.com/compose/articles");
   assert.equal(clickedTarget, true);
+  await win.happyDOM.abort();
+});
+
+test("X Articles inline media intercepts 插入 -> 媒体 hidden file input even when paste preventDefault ignores files", async () => {
+  const win = new Window({ url: "https://x.com/compose/articles/edit/3" });
+  mountArticlesEditor(win, { withPaste: false });
+  const editorEl = win.document.querySelector(".public-DraftEditor-content");
+  if (!editorEl) throw new Error("Missing editor.");
+  editorEl.addEventListener("paste", (ev: object) => {
+    (ev as { preventDefault(): void }).preventDefault();
+  });
+  win.document.body.insertAdjacentHTML(
+    "afterbegin",
+    '<button type="button" id="cn-insert">插入</button><div id="layers"></div>',
+  );
+  const hiddenInput = win.document.createElement("input");
+  hiddenInput.type = "file";
+  hiddenInput.accept = "image/*";
+  hiddenInput.id = "detached-media-input";
+  hiddenInput.addEventListener("change", () => {
+    const layers = win.document.getElementById("layers");
+    if (layers) {
+      layers.innerHTML = '<div aria-modal="true"><button type="button" id="inline-apply">应用</button></div>';
+      win.document.getElementById("inline-apply")?.addEventListener("click", () => {
+        layers.innerHTML = "";
+        const img = win.document.createElement("img");
+        img.alt = "intercepted-slide";
+        editorEl.appendChild(img);
+      });
+    }
+  });
+  win.document.getElementById("cn-insert")?.addEventListener("click", () => {
+    const layers = win.document.getElementById("layers");
+    if (!layers) return;
+    layers.innerHTML = '<div role="menu"><div role="menuitem" id="cn-media-item">媒体</div></div>';
+    win.document.getElementById("cn-media-item")?.addEventListener("click", () => {
+      hiddenInput.click();
+    });
+  });
+
+  const file = { base64: TINY_PNG, mime: "image/png", name: "slide-3.png" };
+  const res = await runInPage(win, injectXArticleMediaMainWorld, { file, role: "inline", blockIndex: 0 });
+  assert.equal(res.ok, true);
+  assert.ok(editorEl.querySelector('img[alt="intercepted-slide"]'));
+  await win.happyDOM.abort();
+});
+
+test("X Articles inline media returns ok=false honestly when paste preventDefault adds no image", async () => {
+  const win = new Window({ url: "https://x.com/compose/articles/edit/4" });
+  mountArticlesEditor(win, { withPaste: false });
+  const editorEl = win.document.querySelector(".public-DraftEditor-content");
+  if (!editorEl) throw new Error("Missing editor.");
+  editorEl.addEventListener("paste", (ev: object) => {
+    (ev as { preventDefault(): void }).preventDefault();
+  });
+  const file = { base64: TINY_PNG, mime: "image/png", name: "slide-4.png" };
+  const res = await runInPage(win, injectXArticleMediaMainWorld, { file, role: "inline", blockIndex: 0 });
+  assert.equal(res.ok, false);
+  assert.match(res.detail ?? "", /inline image/i);
   await win.happyDOM.abort();
 });

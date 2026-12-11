@@ -162,10 +162,12 @@ export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult
     const busy = Boolean(document.querySelector('[role="progressbar"]'));
     const text = document.body?.innerText || document.body?.textContent || "";
     if (!busy && savedRe.test(text.slice(0, 600))) {
+      window.scrollTo?.({ top: 0, behavior: "instant" });
       return { ok: true, draftUrl: location.href };
     }
     await sleep(200);
   }
+  window.scrollTo?.({ top: 0, behavior: "instant" });
   return { ok: true, draftUrl: location.href };
 }
 
@@ -632,6 +634,13 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     return null;
   }
 
+  function isButtonEnabled(btn: HTMLElement): boolean {
+    if (btn instanceof HTMLButtonElement && btn.disabled) return false;
+    if (btn.hasAttribute("disabled")) return false;
+    if (btn.getAttribute("aria-disabled") === "true") return false;
+    return true;
+  }
+
   function findCoverApplyButton(): HTMLElement | null {
     const forbidden = /publish|post|delete|cancel|发布|发帖|删除|取消/i;
     const direct = document.querySelector('[data-testid="applyButton"]');
@@ -639,10 +648,13 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       const label = `${direct.getAttribute("aria-label") ?? ""} ${direct.textContent ?? ""}`;
       if (!forbidden.test(label)) return direct;
     }
-    const dialogButtons = document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="button"]');
+    const dialogButtons = document.querySelectorAll(
+      '[role="dialog"] button, [role="dialog"] [role="button"], [aria-modal="true"] button, [aria-modal="true"] [role="button"], [data-testid="sheetDialog"] button, [data-testid="sheetDialog"] [role="button"], #layers button, #layers [role="button"]',
+    );
     const okPattern = /^(?:apply|save|done|confirm|应用|保存|完成|确定)$/i;
     for (const btn of dialogButtons) {
       if (!(btn instanceof HTMLElement)) continue;
+      if (btn.closest('[data-testid="SideNav_AccountSwitcher_Button"]')) continue;
       const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
       const aria = (btn.getAttribute("aria-label") ?? "").trim();
       if (forbidden.test(text) || forbidden.test(aria)) continue;
@@ -651,10 +663,79 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     return null;
   }
 
+  async function confirmEditMediaModal(waitAppearMs: number): Promise<boolean> {
+    const appearDeadline = Date.now() + waitAppearMs;
+    let applyBtn: HTMLElement | null = null;
+    while (Date.now() < appearDeadline) {
+      const candidate = findCoverApplyButton();
+      if (candidate && isButtonEnabled(candidate)) {
+        applyBtn = candidate;
+        break;
+      }
+      await sleep(100);
+    }
+    if (!applyBtn) return false;
+
+    const modalRoot =
+      applyBtn.closest('[role="dialog"], [aria-modal="true"], [data-testid="sheetDialog"]') ??
+      document.querySelector('[role="dialog"], [aria-modal="true"], [data-testid="sheetDialog"]');
+    if (modalRoot) {
+      const imgDeadline = Date.now() + 1800;
+      while (Date.now() < imgDeadline) {
+        const imgs = Array.from(modalRoot.querySelectorAll("img"));
+        if (imgs.length === 0 || imgs.every((im) => im.complete)) break;
+        await sleep(80);
+      }
+    }
+    await sleep(220);
+
+    const liveBtn = findCoverApplyButton() ?? applyBtn;
+    if (liveBtn && isButtonEnabled(liveBtn)) {
+      liveBtn.click();
+    }
+
+    const closeDeadline = Date.now() + 4500;
+    let retried = false;
+    const retryAt = Date.now() + 1100;
+    while (Date.now() < closeDeadline) {
+      await sleep(120);
+      const stillThere = findCoverApplyButton();
+      if (!stillThere) {
+        await sleep(300);
+        return true;
+      }
+      if (!retried && Date.now() >= retryAt && isButtonEnabled(stillThere)) {
+        retried = true;
+        stillThere.click();
+      }
+    }
+    return !findCoverApplyButton();
+  }
+
+  async function waitUploadSettle(maxMs: number): Promise<void> {
+    const deadline = Date.now() + maxMs;
+    while (Date.now() < deadline) {
+      if (!document.querySelector('[role="progressbar"]')) return;
+      await sleep(150);
+    }
+  }
+
   function countBodyVisuals(root: Element): number {
     return root.querySelectorAll(
       'img, video, figure, [data-testid*="media" i], [data-testid*="image" i], [role="progressbar"]',
     ).length;
+  }
+
+  async function waitForVisualIncrease(root: Element, beforeCount: number, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (findCoverApplyButton()) {
+        await confirmEditMediaModal(500);
+      }
+      if (countBodyVisuals(root) > beforeCount) return true;
+      await sleep(100);
+    }
+    return countBodyVisuals(root) > beforeCount;
   }
 
   function placeCaretAtBlock(body: HTMLElement, block: Element | undefined): void {
@@ -681,13 +762,77 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     return null;
   }
 
-  function findInsertMediaFileInput(coverInput: Element | null): HTMLInputElement | null {
+  function findInsertMediaFileInput(coverInput: Element | null, exclude?: ReadonlySet<Element>): HTMLInputElement | null {
     const all = Array.from(document.querySelectorAll('input[type="file"]')).filter(
       (el): el is HTMLInputElement => el instanceof HTMLInputElement,
     );
-    const nonCover = all.find((el) => el !== coverInput && (el.accept === "" || el.accept.includes("image")));
+    const nonCover = all.find(
+      (el) =>
+        el !== coverInput &&
+        !exclude?.has(el) &&
+        (el.accept === "" || el.accept.includes("image") || el.accept.includes("video")),
+    );
     if (nonCover) return nonCover;
     return null;
+  }
+
+  function findMediaMenuItem(): HTMLElement | null {
+    const items = document.querySelectorAll(
+      '[role="menuitem"], [role="menu"] button, [role="menu"] [role="button"], #layers [role="menuitem"], #layers [role="button"], #layers button',
+    );
+    const mediaRe = /^(?:media|image|photo|add media|媒体|添加媒体|图片|照片|メディア|画像)$/i;
+    for (const item of items) {
+      if (!(item instanceof HTMLElement)) continue;
+      if (item.closest('[data-testid="SideNav_AccountSwitcher_Button"]')) continue;
+      const txt = (item.textContent ?? "").replace(/\s+/g, " ").trim();
+      const aria = (item.getAttribute("aria-label") ?? "").trim();
+      if (mediaRe.test(txt) || mediaRe.test(aria)) return item;
+    }
+    return null;
+  }
+
+  async function revealInlineMediaInput(coverInput: Element | null): Promise<HTMLInputElement | null> {
+    const beforeInputs = new Set<Element>(Array.from(document.querySelectorAll('input[type="file"]')));
+    let inlineInput = findInsertMediaFileInput(coverInput);
+    if (inlineInput) return inlineInput;
+
+    const insertBtn = findToolbarInsertButton();
+    if (!insertBtn) return null;
+    insertBtn.click();
+    await sleep(240);
+
+    inlineInput = findInsertMediaFileInput(coverInput, beforeInputs) ?? findInsertMediaFileInput(coverInput);
+    if (inlineInput) return inlineInput;
+
+    const mediaItem = findMediaMenuItem();
+    if (!mediaItem) return null;
+    const nested = mediaItem.querySelector('input[type="file"]');
+    if (nested instanceof HTMLInputElement) return nested;
+
+    let intercepted: HTMLInputElement | null = null;
+    const origClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function interceptedClick(this: HTMLInputElement): void {
+      if (this.type === "file") {
+        intercepted = this;
+        return;
+      }
+      origClick.call(this);
+    };
+    try {
+      mediaItem.click();
+      const waitDeadline = Date.now() + 900;
+      while (Date.now() < waitDeadline && !intercepted) {
+        const mounted = findInsertMediaFileInput(coverInput, beforeInputs);
+        if (mounted) {
+          intercepted = mounted;
+          break;
+        }
+        await sleep(80);
+      }
+    } finally {
+      HTMLInputElement.prototype.click = origClick;
+    }
+    return intercepted ?? findInsertMediaFileInput(coverInput, beforeInputs) ?? findInsertMediaFileInput(coverInput);
   }
 
   try {
@@ -704,21 +849,23 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       input.files = transfer.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      const applyDeadline = Date.now() + 2000;
-      let applied = false;
-      while (Date.now() < applyDeadline) {
-        const apply = findCoverApplyButton();
-        if (apply) {
-          apply.click();
-          applied = true;
-          break;
-        }
-        await sleep(100);
+
+      const hadModal = await confirmEditMediaModal(3200);
+      if (hadModal) {
+        await waitUploadSettle(3500);
       }
-      if (applied) {
-        await sleep(350);
+      if (findCoverApplyButton()) {
+        return {
+          ok: false,
+          draftUrl: location.href,
+          detail: "X’s Edit media dialog stayed open. Click Apply in X and retry.",
+        };
       }
       return { ok: true, draftUrl: location.href };
+    }
+
+    if (findCoverApplyButton()) {
+      await confirmEditMediaModal(1500);
     }
 
     const body = findBody();
@@ -734,81 +881,51 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
 
     const pasteTransfer = new DataTransfer();
     pasteTransfer.items.add(file);
-    const pasteConsumed = !body.dispatchEvent(
+    body.dispatchEvent(
       new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
         clipboardData: pasteTransfer,
       }),
     );
-    await sleep(320);
-    if (countBodyVisuals(root) > beforeCount) {
+    if (await waitForVisualIncrease(root, beforeCount, 700)) {
+      await waitUploadSettle(2500);
       return { ok: true, draftUrl: location.href };
     }
 
-    if (!pasteConsumed) {
-      placeCaretAtBlock(body, block);
-      const dropTransfer = new DataTransfer();
-      dropTransfer.items.add(file);
-      const dropTarget = block instanceof HTMLElement ? block : body;
-      const dropConsumed = !dropTarget.dispatchEvent(
-        new DragEvent("drop", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer: dropTransfer,
-        }),
-      );
-      await sleep(320);
-      if (dropConsumed || countBodyVisuals(root) > beforeCount) {
-        return { ok: true, draftUrl: location.href };
-      }
+    placeCaretAtBlock(body, block);
+    const dropTransfer = new DataTransfer();
+    dropTransfer.items.add(file);
+    const dropTarget = block instanceof HTMLElement ? block : body;
+    dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    if (await waitForVisualIncrease(root, beforeCount, 700)) {
+      await waitUploadSettle(2500);
+      return { ok: true, draftUrl: location.href };
     }
 
+    placeCaretAtBlock(body, block);
     const coverInput =
       document.querySelector('[data-testid="fileInput"]') ??
       document.querySelector('input[type="file"][accept*="image"]');
-    let inlineInput = findInsertMediaFileInput(coverInput);
-    if (!inlineInput) {
-      const insertBtn = findToolbarInsertButton();
-      if (insertBtn) {
-        insertBtn.click();
-        await sleep(220);
-        inlineInput = findInsertMediaFileInput(coverInput);
-        if (!inlineInput) {
-          const mediaMenuItems = document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="menu"] [role="button"]');
-          for (const item of mediaMenuItems) {
-            if (!(item instanceof HTMLElement)) continue;
-            const txt = (item.textContent ?? "").replace(/\s+/g, " ").trim();
-            if (/^(?:media|image|photo|媒体|图片|照片)$/i.test(txt)) {
-              const nestedInput = item.querySelector('input[type="file"]');
-              if (nestedInput instanceof HTMLInputElement) {
-                inlineInput = nestedInput;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
+    const inlineInput = await revealInlineMediaInput(coverInput);
     if (inlineInput) {
       const fileTransfer = new DataTransfer();
       fileTransfer.items.add(file);
       inlineInput.files = fileTransfer.files;
       inlineInput.dispatchEvent(new Event("change", { bubbles: true }));
       inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
-      await sleep(450);
-      if (countBodyVisuals(root) > beforeCount) {
+      if (await waitForVisualIncrease(root, beforeCount, 3000)) {
+        await waitUploadSettle(3000);
         return { ok: true, draftUrl: location.href };
       }
     }
 
-    if (pasteConsumed) {
-      return { ok: true, draftUrl: location.href };
-    }
     return {
       ok: false,
       draftUrl: location.href,
-      detail: "X didn’t accept the inline image. Paste it into the article body yourself.",
+      detail: "X didn’t accept the inline image. Paste or insert it from the Insert → Media menu.",
     };
   } catch (err) {
     return {

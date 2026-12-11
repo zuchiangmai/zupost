@@ -260,6 +260,22 @@ async function fetchBlobFromCityHttp(
   const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
   const cached = raw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
   const origin = cityOriginFromHost(cached?.session.cityHost);
+  try {
+    const raslRes = await fetch(`${origin}/.well-known/rasl/${encodeURIComponent(cid)}`);
+    if (raslRes.ok) {
+      const buf = await raslRes.arrayBuffer();
+      if (buf.byteLength > 0) {
+        const bytes = new Uint8Array(buf);
+        const agePrefix = "age-encryption.org/v1";
+        const isAge =
+          bytes.byteLength >= agePrefix.length &&
+          Array.from(agePrefix).every((ch, idx) => bytes[idx] === ch.charCodeAt(0));
+        if (!isAge) {
+          return { bytes, mime: mime ?? "application/octet-stream" };
+        }
+      }
+    }
+  } catch {}
   const lowMime = (mime ?? "").toLowerCase();
   const isPdf = lowMime.includes("pdf");
   const isPptx = lowMime.includes("presentation") || lowMime.includes("powerpoint") || lowMime.endsWith("pptx");

@@ -5,6 +5,7 @@ export interface OpenedDeckSlides {
   readonly ratio: number;
   readonly slideTexts: ReadonlyMap<number, string>;
   ensureSlideTexts?(maxPages?: number): Promise<ReadonlyMap<number, string>>;
+  prefetch?(pages: readonly number[], width?: number): void;
   drawToCanvas(page: number, canvas: HTMLCanvasElement, width: number): Promise<void>;
   renderSlideJpeg(
     page: number,
@@ -238,16 +239,60 @@ async function openPdfDeckSlidesWorker(bytes: Uint8Array): Promise<OpenedDeckSli
       port.postMessage(make(id), transfer);
     });
 
+  const MAX_CACHED_BITMAPS = 24;
+  const bitmapCache = new Map<number, ImageBitmap>();
+  const inflightDraws = new Map<number, Promise<ImageBitmap | undefined>>();
+  const prefetchQueue: number[] = [];
+  let prefetchTargetWidth = 920;
+  let prefetchRunning = false;
+  let activeDraws = 0;
+
+  const computeRenderWidth = (width: number): number => {
+    const dpr = Math.min(1.5, globalThis.devicePixelRatio || 1);
+    return Math.min(1280, Math.max(320, Math.round(width * dpr)));
+  };
+
+  const storeCachedBitmap = (idx: number, bitmap: ImageBitmap): ImageBitmap => {
+    const prev = bitmapCache.get(idx);
+    if (prev && prev !== bitmap) {
+      prev.close();
+    }
+    bitmapCache.delete(idx);
+    bitmapCache.set(idx, bitmap);
+    while (bitmapCache.size > MAX_CACHED_BITMAPS) {
+      const oldestKey = bitmapCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = bitmapCache.get(oldestKey);
+      bitmapCache.delete(oldestKey);
+      oldest?.close();
+    }
+    return bitmap;
+  };
+
+  const getCachedBitmap = (idx: number): ImageBitmap | undefined => {
+    const hit = bitmapCache.get(idx);
+    if (!hit) return undefined;
+    bitmapCache.delete(idx);
+    bitmapCache.set(idx, hit);
+    return hit;
+  };
+
   const close = (): void => {
     if (closed) return;
     closed = true;
+    prefetchQueue.length = 0;
+    for (const bmp of bitmapCache.values()) {
+      bmp.close();
+    }
+    bitmapCache.clear();
+    inflightDraws.clear();
     failAll(new Error("PDF closed"));
     port.close();
     worker.terminate();
   };
 
   const copy = bytes.slice();
-  const opened = await ask((id) => ({ id, op: "open", bytes: copy }), [copy.buffer]).catch((err: unknown) => {
+  const opened = await ask((id) => ({ id, op: "open", bytes: copy }), [copy.buffer], 15_000).catch((err: unknown) => {
     close();
     throw err;
   });
@@ -255,6 +300,74 @@ async function openPdfDeckSlidesWorker(bytes: Uint8Array): Promise<OpenedDeckSli
     close();
     throw new Error("PDF could not be opened");
   }
+
+  const renderPageBitmap = (idx: number, width: number): Promise<ImageBitmap | undefined> => {
+    const hit = getCachedBitmap(idx);
+    if (hit) return Promise.resolve(hit);
+    const pending = inflightDraws.get(idx);
+    if (pending) return pending;
+    const renderW = computeRenderWidth(width);
+    const task = ask((id) => ({ id, op: "draw", page: idx, width: renderW }), [], 12_000)
+      .then((ans) => {
+        if (closed) {
+          if (ans.kind === "drawn") ans.bitmap.close();
+          return undefined;
+        }
+        if (ans.kind !== "drawn") return undefined;
+        return storeCachedBitmap(idx, ans.bitmap);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        inflightDraws.delete(idx);
+      });
+    inflightDraws.set(idx, task);
+    return task;
+  };
+
+  const drainPrefetch = (): void => {
+    if (prefetchRunning || closed || activeDraws > 0) return;
+    if (prefetchQueue.length === 0) return;
+    prefetchRunning = true;
+    void (async () => {
+      try {
+        while (!closed && activeDraws === 0 && prefetchQueue.length > 0) {
+          const nextIdx = prefetchQueue.shift();
+          if (nextIdx === undefined) break;
+          if (bitmapCache.has(nextIdx) || inflightDraws.has(nextIdx)) continue;
+          await renderPageBitmap(nextIdx, prefetchTargetWidth);
+        }
+      } finally {
+        prefetchRunning = false;
+        if (!closed && activeDraws === 0 && prefetchQueue.length > 0) {
+          drainPrefetch();
+        }
+      }
+    })();
+  };
+
+  const prefetch = (pages: readonly number[], width = 920): void => {
+    if (closed) return;
+    prefetchTargetWidth = width;
+    const normalized: number[] = [];
+    for (const p of pages) {
+      const idx = p - 1;
+      if (idx < 0 || idx >= opened.count) continue;
+      if (bitmapCache.has(idx) || inflightDraws.has(idx) || normalized.includes(idx)) continue;
+      normalized.push(idx);
+    }
+    if (normalized.length === 0) return;
+    for (let i = normalized.length - 1; i >= 0; i -= 1) {
+      const idx = normalized[i];
+      if (idx === undefined) continue;
+      const existingAt = prefetchQueue.indexOf(idx);
+      if (existingAt >= 0) prefetchQueue.splice(existingAt, 1);
+      prefetchQueue.unshift(idx);
+    }
+    if (prefetchQueue.length > 16) {
+      prefetchQueue.length = 16;
+    }
+    drainPrefetch();
+  };
 
   const slideTexts = new Map<number, string>();
   let textTask: Promise<ReadonlyMap<number, string>> | null = null;
@@ -288,23 +401,35 @@ async function openPdfDeckSlidesWorker(bytes: Uint8Array): Promise<OpenedDeckSli
     ratio,
     slideTexts,
     ensureSlideTexts,
+    prefetch,
     async drawToCanvas(page, canvas, width) {
       const idx = Math.max(0, Math.min(opened.count - 1, page - 1));
-      const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
-      const ans = await ask((id) => ({ id, op: "draw", page: idx, width: Math.max(200, Math.round(width * dpr)) }));
-      if (ans.kind !== "drawn") return;
-      try {
-        canvas.width = ans.bitmap.width;
-        canvas.height = ans.bitmap.height;
+      const cached = getCachedBitmap(idx);
+      if (cached) {
+        canvas.width = cached.width;
+        canvas.height = cached.height;
         const ctx = canvas.getContext("2d");
-        ctx?.drawImage(ans.bitmap, 0, 0);
+        ctx?.drawImage(cached, 0, 0);
+        return;
+      }
+      activeDraws += 1;
+      try {
+        const bitmap = await renderPageBitmap(idx, width);
+        if (!bitmap || closed) return;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(bitmap, 0, 0);
       } finally {
-        ans.bitmap.close();
+        activeDraws = Math.max(0, activeDraws - 1);
+        if (activeDraws === 0 && prefetchQueue.length > 0) {
+          drainPrefetch();
+        }
       }
     },
     async renderSlideJpeg(page, width = 1600) {
       const idx = Math.max(0, Math.min(opened.count - 1, page - 1));
-      const ans = await ask((id) => ({ id, op: "jpeg", page: idx, width }));
+      const ans = await ask((id) => ({ id, op: "jpeg", page: idx, width }), [], 12_000);
       if (ans.kind !== "jpeg") return undefined;
       return { bytes: ans.bytes, width: ans.width, height: ans.height };
     },

@@ -613,6 +613,35 @@ export async function writeCachedBlobBytes(
   }
 }
 
+const inflightBlobFetches = new Map<string, Promise<Uint8Array | undefined>>();
+
+function isAgeEncryptedBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 21) return false;
+  const prefix = "age-encryption.org/v1";
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (bytes[i] !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+async function fetchDirectCityRaslBytes(
+  cid: string,
+  cityHost: string,
+): Promise<Uint8Array | undefined> {
+  try {
+    const url = normalizeCityAssetUrl(`/.well-known/rasl/${encodeURIComponent(cid)}`, cityHost);
+    const resp = await fetch(url);
+    if (!resp.ok) return undefined;
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength === 0) return undefined;
+    const bytes = new Uint8Array(buf);
+    if (isAgeEncryptedBytes(bytes)) return undefined;
+    return bytes;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchCityBlobBytes(
   cid: string,
   mime?: string,
@@ -621,36 +650,53 @@ export async function fetchCityBlobBytes(
   if (!cid) return undefined;
   const cached = await readCachedBlobBytes(cid);
   if (cached) return cached;
-  if (hasChromeRuntime()) {
-    const res = await sendExtensionRequest({
-      type: "READ_CITY_BLOB",
-      cid,
-      ...(mime ? { mime } : {}),
-    });
-    if (res.ok && "cachedInMediaStore" in res && res.cachedInMediaStore) {
-      const stored = await readCachedBlobBytes(cid);
-      if (stored) return stored;
+  const pending = inflightBlobFetches.get(cid);
+  if (pending) return pending;
+
+  const task = (async (): Promise<Uint8Array | undefined> => {
+    const raslBytes = await fetchDirectCityRaslBytes(cid, cityHost);
+    if (raslBytes) {
+      void writeCachedBlobBytes(cid, raslBytes, mime || "application/octet-stream");
+      return raslBytes;
     }
-    if (res.ok && "bytesBase64" in res && res.bytesBase64) {
-      const decoded = base64ToUint8Array(res.bytesBase64);
-      if (decoded.byteLength > 0) {
-        void writeCachedBlobBytes(cid, decoded, res.mime || mime || "application/octet-stream");
-        return decoded;
+    if (hasChromeRuntime()) {
+      const res = await sendExtensionRequest({
+        type: "READ_CITY_BLOB",
+        cid,
+        ...(mime ? { mime } : {}),
+      });
+      if (res.ok && "cachedInMediaStore" in res && res.cachedInMediaStore) {
+        const stored = await readCachedBlobBytes(cid);
+        if (stored) return stored;
+      }
+      if (res.ok && "bytesBase64" in res && res.bytesBase64) {
+        const decoded = base64ToUint8Array(res.bytesBase64);
+        if (decoded.byteLength > 0) {
+          void writeCachedBlobBytes(cid, decoded, res.mime || mime || "application/octet-stream");
+          return decoded;
+        }
       }
     }
-  }
+    try {
+      const ext = mime?.includes("pdf") ? "pdf" : mime?.includes("png") ? "png" : "jpg";
+      const url = normalizeCityAssetUrl(`/.well-known/pol-social/media/${encodeURIComponent(cid)}.${ext}`, cityHost);
+      const resp = await fetch(url);
+      if (!resp.ok) return undefined;
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength === 0) return undefined;
+      const bytes = new Uint8Array(buf);
+      void writeCachedBlobBytes(cid, bytes, resp.headers.get("content-type") || mime || "application/octet-stream");
+      return bytes;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  inflightBlobFetches.set(cid, task);
   try {
-    const ext = mime?.includes("pdf") ? "pdf" : mime?.includes("png") ? "png" : "jpg";
-    const url = normalizeCityAssetUrl(`/.well-known/pol-social/media/${encodeURIComponent(cid)}.${ext}`, cityHost);
-    const resp = await fetch(url);
-    if (!resp.ok) return undefined;
-    const buf = await resp.arrayBuffer();
-    if (buf.byteLength === 0) return undefined;
-    const bytes = new Uint8Array(buf);
-    void writeCachedBlobBytes(cid, bytes, resp.headers.get("content-type") || mime || "application/octet-stream");
-    return bytes;
-  } catch {
-    return undefined;
+    return await task;
+  } finally {
+    inflightBlobFetches.delete(cid);
   }
 }
 

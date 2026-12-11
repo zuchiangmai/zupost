@@ -123,11 +123,13 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     docCid ? peekCachedDeckSlides(docCid) : undefined,
   );
   const [loadingSlides, setLoadingSlides] = useState<boolean>(false);
+  const [drawingSlide, setDrawingSlide] = useState<boolean>(false);
   const [slideLoadFailed, setSlideLoadFailed] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [converting, setConverting] = useState<boolean>(false);
 
   const slideCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawSeqRef = useRef<number>(0);
 
   const pos = Math.max(0, siblings.findIndex((s) => s.id === item.id));
   const prevItem = siblings.length > 1 ? siblings[(pos - 1 + siblings.length) % siblings.length] : undefined;
@@ -223,11 +225,19 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
   useEffect(() => {
     if (!isDeck || !openedDeck || !slideCanvasRef.current) return;
     const canvas = slideCanvasRef.current;
+    const seq = ++drawSeqRef.current;
     let cancelled = false;
+    setDrawingSlide(true);
     void openedDeck
       .drawToCanvas(slidePage, canvas, 920)
       .then(() => {
-        if (cancelled || slidePage !== 1 || !docCid || typeof canvas.toBlob !== "function") return;
+        if (cancelled || drawSeqRef.current !== seq) return;
+        setDrawingSlide(false);
+        openedDeck.prefetch?.(
+          [slidePage + 1, slidePage + 2, slidePage - 1, slidePage + 3, slidePage + 4],
+          920,
+        );
+        if (slidePage !== 1 || !docCid || typeof canvas.toBlob !== "function") return;
         const thumbCid = `deck-thumb-${docCid}-p1`;
         canvas.toBlob((blob) => {
           if (!blob || blob.size === 0) return;
@@ -238,7 +248,9 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
           });
         }, "image/jpeg", 0.82);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && drawSeqRef.current === seq) setDrawingSlide(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -386,7 +398,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                 </div>
               )}
               <span className="zp-deck-page-pill">
-                P{slidePage} / {totalPages}
+                {loadingSlides || drawingSlide ? `${t("modal.loadingSlides")} · ` : ""}P{slidePage} / {totalPages}
               </span>
             </div>
 

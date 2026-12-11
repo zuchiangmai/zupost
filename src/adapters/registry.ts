@@ -110,7 +110,7 @@ async function attachXArticleMedia(
   activeHandle: string | undefined,
 ): Promise<InjectResult> {
   try {
-    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 18000);
+    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 25000);
   } catch (err) {
     if (err instanceof AdapterStopError) {
       throw new AdapterStopError(
