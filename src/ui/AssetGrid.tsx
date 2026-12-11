@@ -6,12 +6,10 @@ import {
   resolveDeckSlideFileRef,
   resolveSlideVisualUrl,
 } from "../core/deck-article.ts";
-import { acquireCachedDeckSlides } from "../core/deck-slides.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
 import {
-  fetchCityBlobBytes,
+  readLocalMediaObjectUrl,
   resolveMaterialPreviewUrl,
-  storeLocalMediaBytes,
 } from "../core/pol-bridge.ts";
 import type { MessageKey } from "./i18n.ts";
 
@@ -143,14 +141,8 @@ function MaterialBlockTile(props: {
         });
       } else if (docRef?.cid) {
         const cacheCid = `deck-thumb-${docRef.cid}-p1`;
-        void acquireCachedDeckSlides(docRef.cid, docRef.mime || "application/pdf", () =>
-          fetchCityBlobBytes(docRef.cid, docRef.mime || undefined, cityHost),
-        ).then(async (opened) => {
-          if (!active || !opened) return;
-          const rendered = await opened.renderSlideJpeg(1, 480).catch(() => undefined);
-          if (!active || !rendered) return;
-          const url = await storeLocalMediaBytes(cacheCid, rendered.bytes, "image/jpeg");
-          if (active) setThumb(url);
+        void readLocalMediaObjectUrl(cacheCid).then((url) => {
+          if (active && url) setThumb(url);
         });
       }
     } else if (item.thumbCid) {

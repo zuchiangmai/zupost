@@ -11,6 +11,10 @@ import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/message
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { buildRichClipboardParts } from "../core/rich-clipboard.ts";
 import {
+  type ConnectedChannelAccount,
+  summarizeConnectedAccount,
+} from "../core/channel-accounts.ts";
+import {
   FAMILY_LOGIN_URLS,
   FAMILY_SWITCH_URLS,
   formatSubstackDomainDisplay,
@@ -39,12 +43,9 @@ export interface DistributeStudioProps {
   readonly coverMedia: AttachedMediaItem | null;
   readonly attachedMedia: readonly AttachedMediaItem[];
   readonly activeEntityName: string;
-  readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+  readonly connectedAccounts: readonly ConnectedChannelAccount[];
+  readonly selectedAccountIds: readonly string[];
   readonly sessions: Readonly<Record<ChannelId, ChannelSessionInfo>>;
-  readonly selectedFamilies: readonly string[];
-  readonly enabledFamilies: readonly string[];
-  readonly presetSubtargets: Readonly<Partial<Record<ChannelId, string>>>;
-  readonly familyFormats: Readonly<Record<string, ChannelId>>;
   readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly activeRun: ActiveDeliveryRun | null;
   readonly usedMaterials: readonly CityMaterialItem[];
@@ -53,14 +54,17 @@ export interface DistributeStudioProps {
   readonly onBackToHub: (tab?: "drafts" | "published" | "assets" | "channels") => void;
   readonly onToggleLocale?: () => void;
   readonly onOpenChannelsModal?: (mode?: "manage" | "add") => void;
-  readonly onToggleFamily: (familyId: string) => void;
-  readonly onChangeFormat: (familyId: string, channel: ChannelId) => void;
+  readonly onToggleAccount: (accountId: string) => void;
+  readonly onChangeAccountFormat: (accountId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
   readonly onRecheckSessions: (channel?: ChannelId) => void;
-  readonly onStartDelivery: (channels: readonly ChannelId[]) => void;
+  readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
   readonly onFocusTab: (channel: ChannelId) => void;
   readonly onConfirmPublished: (channel: ChannelId) => void;
-  readonly onRetryChannel: (channel: ChannelId) => void;
+  readonly onRetryChannel: (
+    channel: ChannelId,
+    options?: { readonly ignoreExpectedHandle?: boolean },
+  ) => void;
   readonly onSkipChannel: (channel: ChannelId) => void;
   readonly onOpenExternalUrl: (url: string) => void;
   readonly onResetRunView: () => void;
@@ -97,12 +101,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     coverMedia,
     attachedMedia,
     activeEntityName,
-    expectedHandles,
+    connectedAccounts,
+    selectedAccountIds,
     sessions,
-    selectedFamilies,
-    enabledFamilies,
-    presetSubtargets,
-    familyFormats,
     overrides,
     activeRun,
     usedMaterials,
@@ -111,8 +112,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onBackToHub,
     onToggleLocale,
     onOpenChannelsModal,
-    onToggleFamily,
-    onChangeFormat,
+    onToggleAccount,
+    onChangeAccountFormat,
     onUpdateOverride,
     onRecheckSessions,
     onStartDelivery,
@@ -128,28 +129,50 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onAddLocalPhoto,
   } = props;
 
-  const [focusFamilyId, setFocusFamilyId] = useState<string>("x");
+  const [focusAccountId, setFocusAccountId] = useState<string>("");
 
-  const visibleFamilies = useMemo(() => {
-    const filtered = PLATFORM_FAMILIES.filter((f) => enabledFamilies.includes(f.id));
-    return filtered.length > 0 ? filtered : PLATFORM_FAMILIES.slice(0, 3);
-  }, [enabledFamilies]);
+  const accountEntries = useMemo(
+    () =>
+      connectedAccounts
+        .map((account) => {
+          const family = PLATFORM_FAMILIES.find((f) => f.id === account.familyId);
+          if (!family) return null;
+          return {
+            account,
+            family,
+            summary: summarizeConnectedAccount(account, sessions),
+          };
+        })
+        .filter((x): x is {
+          readonly account: ConnectedChannelAccount;
+          readonly family: PlatformFamily;
+          readonly summary: ReturnType<typeof summarizeConnectedAccount>;
+        } => Boolean(x)),
+    [connectedAccounts, sessions],
+  );
 
-  const selectedChannels = useMemo(() => {
-    return visibleFamilies.filter((f) => selectedFamilies.includes(f.id)).map(
-      (f) => getFormatOption(f, familyFormats[f.id]).channel,
-    );
-  }, [familyFormats, selectedFamilies, visibleFamilies]);
+  const selectedAccounts = useMemo(
+    () => connectedAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
+    [connectedAccounts, selectedAccountIds],
+  );
 
-  const primarySelected = selectedFamilies.includes("substack") && familyFormats.substack !== "substack-note";
+  const primarySelected = selectedAccounts.some(
+    (acc) => acc.familyId === "substack" && acc.defaultChannel !== "substack-note",
+  );
 
-  const focusFamily = visibleFamilies.find((f) => f.id === focusFamilyId) ?? visibleFamilies[0]!;
-  const focusFormat = getFormatOption(focusFamily, familyFormats[focusFamily.id]);
-  const focusChannel = focusFormat.channel;
-  const focusAdapter = getComposerAdapter(focusChannel);
-  const focusSession = sessions[focusChannel];
-  const focusExpected = expectedHandles[focusChannel];
-  const focusOverride = overrides[focusChannel];
+  const focusEntry =
+    accountEntries.find((e) => e.account.id === focusAccountId) ?? accountEntries[0];
+  const focusAccount = focusEntry?.account;
+  const focusFamily = focusEntry?.family;
+  const focusFormat =
+    focusFamily && focusAccount
+      ? getFormatOption(focusFamily, focusAccount.defaultChannel)
+      : undefined;
+  const focusChannel = focusFormat?.channel;
+  const focusAdapter = focusChannel ? getComposerAdapter(focusChannel) : undefined;
+  const focusSession = focusChannel ? sessions[focusChannel] : undefined;
+  const focusExpected = focusAccount?.handle ? `@${focusAccount.handle}` : undefined;
+  const focusOverride = focusChannel ? overrides[focusChannel] : undefined;
 
   const isRunningView = Boolean(activeRun);
   const allTargets = activeRun?.job.targets ?? [];
@@ -177,6 +200,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   }, [activeRun]);
 
   const resolvedPreview = useMemo(() => {
+    if (!focusChannel) return null;
     return resolveDeliveryForChannel(focusChannel, work, {
       ...(focusOverride ? { override: focusOverride } : {}),
       ...(focusAdapter?.preferredAspect ? { preferredAspect: focusAdapter.preferredAspect } : {}),
@@ -190,56 +214,54 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const excludedSet = new Set(focusOverride?.excludedCids ?? []);
   const visibleMedia = attachedMedia.filter((m) => !excludedSet.has(m.asset.cid));
 
-  const renderChannelRow = (family: PlatformFamily): ReactNode => {
-    const fmt = getFormatOption(family, familyFormats[family.id]);
+  const renderAccountRow = (entry: (typeof accountEntries)[number]): ReactNode => {
+    const { account, family, summary } = entry;
+    const fmt = getFormatOption(family, account.defaultChannel);
     const ch = fmt.channel;
-    const checked = selectedFamilies.includes(family.id);
+    const checked = selectedAccountIds.includes(account.id);
     const sess = sessions[ch];
     const needsAuth = sess?.permissionGranted === false;
     const signedIn = sess ? sess.signedIn : false;
-    const expected = expectedHandles[ch];
-    const mismatch = Boolean(
-      signedIn &&
-        expected &&
-        sess?.activeHandle &&
-        sess.activeHandle.replace(/^@/, "").toLowerCase() !== expected.replace(/^@/, "").toLowerCase(),
-    );
+    const expected = account.handle;
 
     const runState = activeRun?.states[ch];
     const isDone = runState?.state === "published";
     const isSkipped = runState?.state === "skipped";
     const isCurrent = isRunningView && currentRunChannel === ch;
-    const isActive = isRunningView ? isCurrent : focusFamilyId === family.id;
+    const isActive = isRunningView ? isCurrent : focusEntry?.account.id === account.id;
 
     const presetTargetLabel =
-      family.id === "substack" && presetSubtargets.substack
-        ? formatSubstackDomainDisplay(presetSubtargets.substack)
+      family.id === "substack" && account.subtarget
+        ? formatSubstackDomainDisplay(account.subtarget)
         : family.id === "linkedin"
-          ? presetSubtargets.linkedin === "personal"
+          ? account.subtarget === "personal"
             ? t("ch.linkedinPersonal")
-            : `${t("ch.linkedinOrg")} · ${activeEntityName}`
-          : family.id === "reddit" && presetSubtargets.reddit
-            ? presetSubtargets.reddit
+            : t("ch.linkedinOrg")
+          : family.id === "reddit" && account.subtarget
+            ? account.subtarget
             : "";
 
     let subText = needsAuth
       ? [presetTargetLabel, t("dist.authOnSend")].filter(Boolean).join(" · ")
-      : signedIn
-        ? [
-            presetTargetLabel ||
-              (sess?.activeHandle
-                ? `@${sess.activeHandle.replace(/^@/, "")}`
-                : expected
-                  ? `@${expected.replace(/^@/, "")}`
-                  : ""),
-            t("dist.signedIn"),
-          ]
-            .filter(Boolean)
-            .join(" · ")
-        : t("dist.notSignedIn");
+      : summary.status === "auto-switch" && expected
+        ? t("ch.statusAutoSwitch", { handle: expected })
+        : summary.status === "mismatch" && expected
+          ? t("dist.accountMismatch", { expected })
+          : signedIn
+            ? [
+                presetTargetLabel ||
+                  (expected
+                    ? `@${expected}`
+                    : sess?.activeHandle
+                      ? `@${sess.activeHandle.replace(/^@/, "")}`
+                      : ""),
+                t("dist.signedIn"),
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : [expected ? `@${expected}` : "", t("dist.notSignedIn")].filter(Boolean).join(" · ");
     let statusCls = signedIn ? "" : "off";
-    if (mismatch && expected) {
-      subText = t("dist.accountMismatch", { expected });
+    if (summary.status === "mismatch") {
       statusCls = "warn";
     }
     if (isRunningView) {
@@ -269,19 +291,19 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
     return (
       <div
-        key={family.id}
+        key={account.id}
         className={`zp-ch-row ${isActive ? "active" : ""}`}
-        onClick={() => setFocusFamilyId(family.id)}
+        onClick={() => setFocusAccountId(account.id)}
       >
         {!isRunningView ? (
           <button
             type="button"
             className="zp-ch-check-hit"
-            aria-label={family.name}
+            aria-label={account.displayName}
             onClick={(ev) => {
               ev.stopPropagation();
-              onToggleFamily(family.id);
-              setFocusFamilyId(family.id);
+              onToggleAccount(account.id);
+              setFocusAccountId(account.id);
             }}
           >
             <span className={`zp-ch-box ${checked ? "on" : ""} ${!signedIn && !needsAuth ? "disabled" : ""}`}>
@@ -299,7 +321,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <div className="zp-ch-top">
             <span className="zp-ch-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
               <ChannelBrandIcon familyOrChannel={family.id} size="sm" />
-              <span>{family.name}</span>
+              <span>{account.displayName}</span>
             </span>
             <span className="zp-ch-fmt">{formatLabel(fmt, locale)}</span>
           </div>
@@ -443,15 +465,24 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       {t("dist.skipChannel")}
                     </button>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {curState.code === "account-mismatch" ? (
-                      <button
-                        type="button"
-                        className="zp-ghost on"
-                        onClick={() => onOpenExternalUrl(FAMILY_SWITCH_URLS.x ?? "https://x.com/home")}
-                      >
-                        {t("ch.switchAccount")}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="zp-cta"
+                          onClick={() => onRetryChannel(curCh, { ignoreExpectedHandle: true })}
+                        >
+                          {t("dist.useCurrentAccount")}
+                        </button>
+                        <button
+                          type="button"
+                          className="zp-ghost on"
+                          onClick={() => onOpenExternalUrl(FAMILY_SWITCH_URLS.x ?? "https://x.com/home")}
+                        >
+                          {t("ch.switchAccount")}
+                        </button>
+                      </>
                     ) : curState.code === "not-signed-in" ? (
                       <button
                         type="button"
@@ -461,7 +492,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                         {t("ch.openLogin")}
                       </button>
                     ) : null}
-                    <button type="button" className="zp-cta" onClick={() => onRetryChannel(curCh)}>
+                    <button
+                      type="button"
+                      className={curState.code === "account-mismatch" ? "zp-ghost" : "zp-cta"}
+                      onClick={() => onRetryChannel(curCh)}
+                    >
                       {t("dist.retryChannel", { name: curName })}
                     </button>
                   </div>
@@ -506,6 +541,31 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       );
     }
 
+    if (!focusAccount || !focusFamily || !focusFormat || !focusChannel || !resolvedPreview) {
+      return (
+        <div className="zp-dist-stage">
+          <div className="zp-run-card">
+            <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 22, fontWeight: 700, margin: "0 0 8px" }}>
+              {t("dist.emptyChannelsTitle")}
+            </h2>
+            <p style={{ fontSize: 14.5, color: "var(--zp-ink-2)", margin: "0 0 18px", lineHeight: 1.6 }}>
+              {t("dist.emptyChannelsDesc")}
+            </p>
+            <button
+              type="button"
+              className="zp-cta"
+              onClick={() => {
+                if (onOpenChannelsModal) onOpenChannelsModal("add");
+                else onBackToHub("channels");
+              }}
+            >
+              {t("ch.connectNewBtn")}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     const fmtBar = (
       <div className="zp-fmt-row">
         {focusFamily.formats.length > 1 ? (
@@ -515,7 +575,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 key={opt.channel}
                 type="button"
                 className={`zp-seg-btn ${focusFormat.channel === opt.channel ? "on" : ""}`}
-                onClick={() => onChangeFormat(focusFamily.id, opt.channel)}
+                onClick={() => onChangeAccountFormat(focusAccount.id, opt.channel)}
               >
                 {formatLabel(opt, locale)}
               </button>
@@ -567,9 +627,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <div className="zp-preview-card">
             <div className="zp-pc-head">
               <div className="zp-pc-author">
-                <span className="zp-av">{activeEntityName.slice(0, 2).toUpperCase() || "ZC"}</span>
+                <span className="zp-av">
+                  {(focusAccount.displayName || activeEntityName).slice(0, 2).toUpperCase() || "ZC"}
+                </span>
                 <div>
-                  <div style={{ fontSize: 14, fontWeight: 680 }}>{activeEntityName}</div>
+                  <div style={{ fontSize: 14, fontWeight: 680 }}>
+                    {focusAccount.displayName || activeEntityName}
+                  </div>
                   <div style={{ fontSize: 12, color: "var(--zp-ink-3)" }}>
                     {focusExpected ? `${focusExpected} · ` : ""}
                     {formatLabel(focusFormat, locale)}
@@ -685,9 +749,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <button
                 type="button"
                 className="zp-link-btn accent"
-                onClick={() => onStartDelivery([focusChannel])}
+                onClick={() => onStartDelivery([focusAccount])}
               >
-                {t("dist.singleFill", { name: focusFamily.name })}
+                {t("dist.singleFill", { name: focusAccount.displayName })}
               </button>
             </div>
           </div>
@@ -717,9 +781,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         <div className="zp-preview-card">
           <div className="zp-pc-head">
             <div className="zp-pc-author">
-              <span className="zp-av">{activeEntityName.slice(0, 2).toUpperCase() || "ZC"}</span>
+              <span className="zp-av">
+                {(focusAccount.displayName || activeEntityName).slice(0, 2).toUpperCase() || "ZC"}
+              </span>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 680 }}>{activeEntityName}</div>
+                <div style={{ fontSize: 14, fontWeight: 680 }}>
+                  {focusAccount.displayName || activeEntityName}
+                </div>
                 <div style={{ fontSize: 12, color: "var(--zp-ink-3)" }}>
                   {focusExpected ?? formatLabel(focusFormat, locale)}
                 </div>
@@ -817,9 +885,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn accent"
-              onClick={() => onStartDelivery([focusChannel])}
+              onClick={() => onStartDelivery([focusAccount])}
             >
-              {t("dist.singleFill", { name: focusFamily.name })}
+              {t("dist.singleFill", { name: focusAccount.displayName })}
             </button>
           </div>
         </div>
@@ -869,19 +937,28 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       <div className="zp-dist-shell">
         <aside className="zp-dist-left">
           <div>
-            {visibleFamilies.some((f) => f.group === "primary") ? (
+            {accountEntries.some((e) => e.family.group === "primary") ? (
               <>
                 <div className="zp-dist-sec-head">
                   <span>{primarySelected ? t("dist.step1Head") : t("dist.step1None")}</span>
                 </div>
-                {visibleFamilies.filter((f) => f.group === "primary").map(renderChannelRow)}
+                {accountEntries.filter((e) => e.family.group === "primary").map(renderAccountRow)}
               </>
             ) : null}
 
-            <div className="zp-dist-sec-head">
-              <span>{primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
-            </div>
-            {visibleFamilies.filter((f) => f.group === "social").map(renderChannelRow)}
+            {accountEntries.some((e) => e.family.group === "social") ? (
+              <>
+                <div className="zp-dist-sec-head">
+                  <span>{primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
+                </div>
+                {accountEntries.filter((e) => e.family.group === "social").map(renderAccountRow)}
+              </>
+            ) : null}
+            {!isRunningView && accountEntries.length === 0 ? (
+              <div style={{ padding: "8px 4px 12px", fontSize: 13, color: "var(--zp-ink-3)", lineHeight: 1.5 }}>
+                {t("dist.emptyChannelsTitle")}
+              </div>
+            ) : null}
             {!isRunningView && onOpenChannelsModal ? (
               <button
                 type="button"
@@ -899,10 +976,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 type="button"
                 className="zp-cta"
                 style={{ width: "100%" }}
-                disabled={selectedChannels.length === 0}
-                onClick={() => onStartDelivery(selectedChannels)}
+                disabled={selectedAccounts.length === 0}
+                onClick={() => onStartDelivery(selectedAccounts)}
               >
-                {t("dist.fillQueue", { count: selectedChannels.length })}
+                {t("dist.fillQueue", { count: selectedAccounts.length })}
               </button>
             ) : allPublished ? (
               <button

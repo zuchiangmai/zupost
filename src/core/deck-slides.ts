@@ -4,6 +4,7 @@ export interface OpenedDeckSlides {
   readonly count: number;
   readonly ratio: number;
   readonly slideTexts: ReadonlyMap<number, string>;
+  ensureSlideTexts?(maxPages?: number): Promise<ReadonlyMap<number, string>>;
   drawToCanvas(page: number, canvas: HTMLCanvasElement, width: number): Promise<void>;
   renderSlideJpeg(
     page: number,
@@ -256,20 +257,29 @@ async function openPdfDeckSlidesWorker(bytes: Uint8Array): Promise<OpenedDeckSli
   }
 
   const slideTexts = new Map<number, string>();
-  const textLimit = Math.min(opened.count, 30);
-  for (let start = 0; start < textLimit; start += 6) {
-    const batch = Array.from({ length: Math.min(6, textLimit - start) }, (_, offset) => start + offset);
-    const answers = await Promise.all(
-      batch.map((pageIdx) => ask((id) => ({ id, op: "text", page: pageIdx }), [], 4_000).catch(() => undefined)),
-    );
-    for (let j = 0; j < batch.length; j++) {
-      const ans = answers[j];
-      const pageIdx = batch[j];
-      if (pageIdx !== undefined && ans?.kind === "text" && ans.text.trim()) {
-        slideTexts.set(pageIdx + 1, ans.text.trim());
+  let textTask: Promise<ReadonlyMap<number, string>> | null = null;
+  const ensureSlideTexts = (maxPages = 30): Promise<ReadonlyMap<number, string>> => {
+    if (textTask) return textTask;
+    textTask = (async () => {
+      const textLimit = Math.min(opened.count, maxPages);
+      for (let start = 0; start < textLimit; start += 6) {
+        if (closed) break;
+        const batch = Array.from({ length: Math.min(6, textLimit - start) }, (_, offset) => start + offset);
+        const answers = await Promise.all(
+          batch.map((pageIdx) => ask((id) => ({ id, op: "text", page: pageIdx }), [], 4_000).catch(() => undefined)),
+        );
+        for (let j = 0; j < batch.length; j++) {
+          const ans = answers[j];
+          const pageIdx = batch[j];
+          if (pageIdx !== undefined && ans?.kind === "text" && ans.text.trim()) {
+            slideTexts.set(pageIdx + 1, ans.text.trim());
+          }
+        }
       }
-    }
-  }
+      return slideTexts;
+    })();
+    return textTask;
+  };
 
   const ratio = opened.width > 0 ? opened.height / opened.width : 9 / 16;
 
@@ -277,6 +287,7 @@ async function openPdfDeckSlidesWorker(bytes: Uint8Array): Promise<OpenedDeckSli
     count: opened.count,
     ratio,
     slideTexts,
+    ensureSlideTexts,
     async drawToCanvas(page, canvas, width) {
       const idx = Math.max(0, Math.min(opened.count - 1, page - 1));
       const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
@@ -319,22 +330,30 @@ async function openPdfDeckSlidesDirect(bytes: Uint8Array): Promise<OpenedDeckSli
   const firstViewport = firstPage.getViewport({ scale: 1 });
   const ratio = firstViewport.width > 0 ? firstViewport.height / firstViewport.width : 9 / 16;
   const slideTexts = new Map<number, string>();
-  const textLimit = Math.min(doc.numPages, 30);
-  for (let p = 1; p <= textLimit; p++) {
-    const pg = p === 1 ? firstPage : await doc.getPage(p);
-    const content = await pg.getTextContent().catch(() => undefined);
-    if (content) {
-      const line = content.items
-        .map((it) => ("str" in it && typeof it.str === "string" ? it.str : ""))
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (line) slideTexts.set(p, line.slice(0, 20_000));
-    }
-  }
+  let textTask: Promise<ReadonlyMap<number, string>> | null = null;
+  const ensureSlideTexts = (maxPages = 30): Promise<ReadonlyMap<number, string>> => {
+    if (textTask) return textTask;
+    textTask = (async () => {
+      const textLimit = Math.min(doc.numPages, maxPages);
+      for (let p = 1; p <= textLimit; p++) {
+        const pg = p === 1 ? firstPage : await doc.getPage(p);
+        const content = await pg.getTextContent().catch(() => undefined);
+        if (content) {
+          const line = content.items
+            .map((it) => ("str" in it && typeof it.str === "string" ? it.str : ""))
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (line) slideTexts.set(p, line.slice(0, 20_000));
+        }
+      }
+      return slideTexts;
+    })();
+    return textTask;
+  };
   const renderPageToCanvas = async (page: number, canvas: HTMLCanvasElement, targetWidth: number): Promise<void> => {
     const clamped = Math.max(1, Math.min(doc.numPages, page));
-    const pg = await doc.getPage(clamped);
+    const pg = clamped === 1 ? firstPage : await doc.getPage(clamped);
     const v1 = pg.getViewport({ scale: 1 });
     const vp = pg.getViewport({ scale: Math.max(200, targetWidth) / Math.max(1, v1.width) });
     canvas.width = Math.max(1, Math.floor(vp.width));
@@ -345,6 +364,7 @@ async function openPdfDeckSlidesDirect(bytes: Uint8Array): Promise<OpenedDeckSli
     count: doc.numPages,
     ratio,
     slideTexts,
+    ensureSlideTexts,
     async drawToCanvas(page, canvas, width) {
       const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
       await renderPageToCanvas(page, canvas, Math.round(width * dpr));
@@ -405,6 +425,7 @@ async function openPptxDeckSlides(bytes: Uint8Array): Promise<OpenedDeckSlides> 
     count: Math.max(1, slides.length),
     ratio,
     slideTexts,
+    ensureSlideTexts: async () => slideTexts,
     async drawToCanvas(page, canvas, width) {
       const idx = Math.max(0, Math.min(slides.length - 1, page - 1));
       await drawPptxSlideToCanvas(slides[idx], size, canvas, width);

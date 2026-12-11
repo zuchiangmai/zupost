@@ -2,9 +2,11 @@ import type { ChannelId, ChannelOverride } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import { PLATFORM_FAMILIES, type PlatformFamily } from "./material-usage.ts";
 
-const STORAGE_CHANNEL_PRESETS_KEY = "zupost_channel_presets_v1";
+const STORAGE_CHANNEL_PRESETS_KEY = "zupost_channel_presets_v2";
 
-export const DEFAULT_ENABLED_FAMILIES: readonly string[] = [
+export const DEFAULT_ENABLED_FAMILIES: readonly string[] = [];
+
+export const DEMO_ENABLED_FAMILIES: readonly string[] = [
   "substack",
   "x",
   "linkedin",
@@ -87,6 +89,7 @@ export function formatSubstackDomainDisplay(raw: string | undefined): string {
 export function buildDefaultEntityChannelPreset(
   entityId: string,
   cityExpected?: Readonly<Partial<Record<ChannelId, string>>>,
+  options?: { readonly demoMode?: boolean },
 ): EntityChannelPreset {
   const substackHint = normalizeSubstackSubdomain(cityExpected?.substack);
   const inferredSubstack =
@@ -108,7 +111,7 @@ export function buildDefaultEntityChannelPreset(
   }
 
   return {
-    enabledFamilies: [...DEFAULT_ENABLED_FAMILIES],
+    enabledFamilies: options?.demoMode ? [...DEMO_ENABLED_FAMILIES] : [...DEFAULT_ENABLED_FAMILIES],
     defaultFormats: { ...DEFAULT_FAMILY_FORMATS },
     subtargets,
     customExpectedHandles: {},
@@ -142,7 +145,7 @@ function parsePreset(raw: unknown): EntityChannelPreset | null {
     }
   }
   return {
-    enabledFamilies: enabledFamilies.length > 0 ? enabledFamilies : [...DEFAULT_ENABLED_FAMILIES],
+    enabledFamilies,
     defaultFormats,
     subtargets,
     customExpectedHandles,
@@ -180,14 +183,15 @@ export function resolveEntityChannelPreset(
   presets: AllEntityChannelPresets,
   entityId: string,
   cityExpected?: Readonly<Partial<Record<ChannelId, string>>>,
+  options?: { readonly demoMode?: boolean },
 ): EntityChannelPreset {
   const saved = presets[entityId];
+  const base = buildDefaultEntityChannelPreset(entityId, cityExpected, options);
   if (!saved) {
-    return buildDefaultEntityChannelPreset(entityId, cityExpected);
+    return base;
   }
-  const base = buildDefaultEntityChannelPreset(entityId, cityExpected);
   return {
-    enabledFamilies: saved.enabledFamilies.length > 0 ? saved.enabledFamilies : base.enabledFamilies,
+    enabledFamilies: saved.enabledFamilies,
     defaultFormats: { ...base.defaultFormats, ...saved.defaultFormats },
     subtargets: { ...base.subtargets, ...saved.subtargets },
     customExpectedHandles: saved.customExpectedHandles,

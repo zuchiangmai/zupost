@@ -8,6 +8,7 @@ export interface ArticleInjectPayload {
   readonly expectedHandle?: string;
   readonly destinationSubtarget?: string;
   readonly skipOpen?: boolean;
+  readonly alreadySwitchedAccount?: boolean;
   readonly cover?: SerializedFileTransfer;
   readonly reverseFigures: ReadonlyArray<{
     readonly blockIndex: number;
@@ -23,6 +24,7 @@ export interface ThreadInjectPayload {
   }>;
   readonly tags: readonly string[];
   readonly expectedHandle?: string;
+  readonly alreadySwitchedAccount?: boolean;
   readonly deckPdf?: SerializedFileTransfer;
   readonly destinationSubtarget?: string;
 }
@@ -48,4 +50,5 @@ export interface InjectResult {
   readonly code?: "not-signed-in" | "account-mismatch" | "dom-changed";
   readonly activeHandle?: string;
   readonly reopenUrl?: string;
+  readonly switchedAccount?: boolean;
 }

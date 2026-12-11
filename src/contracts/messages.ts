@@ -11,6 +11,15 @@ import type {
   PublishJob,
 } from "./composer.ts";
 
+export interface BrowserDiscoveredAccount {
+  readonly familyId: string;
+  readonly handle: string;
+  readonly displayName: string;
+  readonly kind: "primary" | "delegated" | "multi" | "publication" | "org" | "manual";
+  readonly isActive: boolean;
+  readonly subtarget?: string;
+}
+
 export interface ChannelSessionInfo {
   readonly channel: ChannelId;
   readonly signedIn: boolean;
@@ -47,8 +56,13 @@ export interface StudioHandoffState {
 export type ExtensionRequest =
   | { readonly type: "PING" }
   | { readonly type: "PROBE_SESSIONS"; readonly channels: readonly ChannelId[] }
+  | {
+      readonly type: "DISCOVER_PLATFORM_ACCOUNTS";
+      readonly familyId: string;
+      readonly openTabIfMissing?: boolean;
+    }
   | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
-  | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId }
+  | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId; readonly ignoreExpectedHandle?: boolean }
   | { readonly type: "SKIP_CHANNEL"; readonly channel: ChannelId }
   | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
   | { readonly type: "CONFIRM_CHANNEL_PUBLISHED"; readonly channel: ChannelId; readonly publishedUrl?: string }
@@ -84,6 +98,12 @@ export type ExtensionRequest =
 export type ExtensionResponse =
   | { readonly ok: true; readonly version: string; readonly extensionId: string }
   | { readonly ok: true; readonly sessions: readonly ChannelSessionInfo[] }
+  | {
+      readonly ok: true;
+      readonly signedIn: boolean;
+      readonly accounts: readonly BrowserDiscoveredAccount[];
+      readonly openedTab?: boolean;
+    }
   | { readonly ok: true; readonly run: ActiveDeliveryRun | null }
   | { readonly ok: true; readonly clips: readonly ClippedSnippet[] }
   | {
@@ -100,5 +120,5 @@ export type ExtensionResponse =
   | { readonly ok: true; readonly handoff: StudioHandoffState | null }
   | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: true; readonly dataUrl: string }
-  | { readonly ok: true; readonly bytesBase64: string; readonly mime: string }
+  | { readonly ok: true; readonly bytesBase64?: string; readonly cachedInMediaStore?: boolean; readonly mime: string }
   | { readonly ok: false; readonly error: string };

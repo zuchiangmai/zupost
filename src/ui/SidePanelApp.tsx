@@ -307,13 +307,31 @@ export function SidePanelApp(): ReactNode {
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     {isMismatch ? (
-                      <button
-                        type="button"
-                        className="zp-link-btn accent"
-                        onClick={() => void openChannelBrowserTab("https://x.com/home")}
-                      >
-                        {t("sp.switchInX")}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="zp-link-btn accent"
+                          onClick={() =>
+                            void requestChannelHostPermissions([ch]).then((granted) => {
+                              if (!granted) return;
+                              return sendExtensionRequest({
+                                type: "RETRY_CHANNEL",
+                                channel: ch,
+                                ignoreExpectedHandle: true,
+                              }).then(() => void refresh());
+                            })
+                          }
+                        >
+                          {t("sp.useCurrentAccount")}
+                        </button>
+                        <button
+                          type="button"
+                          className="zp-link-btn"
+                          onClick={() => void openChannelBrowserTab("https://x.com/home")}
+                        >
+                          {t("sp.switchInX")}
+                        </button>
+                      </>
                     ) : null}
                     <button
                       type="button"

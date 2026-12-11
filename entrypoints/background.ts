@@ -237,6 +237,22 @@ async function readCachedLocalMediaBytes(cid: string): Promise<Uint8Array | unde
   }
 }
 
+async function writeCachedLocalMediaBytes(cid: string, bytes: Uint8Array, mime: string): Promise<boolean> {
+  if (!cid || bytes.byteLength === 0 || typeof caches === "undefined") return false;
+  try {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    await store.put(
+      `https://zupost.local/media/${encodeURIComponent(cid)}`,
+      new Response(new Blob([copy], { type: mime }), { headers: { "content-type": mime } }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchBlobFromCityHttp(
   cid: string,
   mime?: string,
@@ -359,9 +375,17 @@ export default defineBackground(() => {
       const localBytes = await readCachedLocalMediaBytes(cid);
       if (localBytes) return localBytes;
       const res = await readBlobFromCityTab(cid);
-      if (res) return base64ToBytes(res.bytesBase64);
+      if (res) {
+        const bytes = base64ToBytes(res.bytesBase64);
+        void writeCachedLocalMediaBytes(cid, bytes, res.mime);
+        return bytes;
+      }
       const httpFallback = await fetchBlobFromCityHttp(cid);
-      return httpFallback?.bytes;
+      if (httpFallback) {
+        void writeCachedLocalMediaBytes(cid, httpFallback.bytes, httpFallback.mime);
+        return httpFallback.bytes;
+      }
+      return undefined;
     },
     onReceipt: async (req: UpsertReceiptRequest) => {
       const prevList = await readLocalReceipts();
@@ -455,6 +479,13 @@ export default defineBackground(() => {
         };
       case "PROBE_SESSIONS":
         return { ok: true, sessions: await runner.probeSessions(req.channels) };
+      case "DISCOVER_PLATFORM_ACCOUNTS": {
+        const discovered = await runner.discoverPlatformAccounts(
+          req.familyId,
+          Boolean(req.openTabIfMissing),
+        );
+        return { ok: true, ...discovered };
+      }
       case "START_DELIVERY": {
         const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
         const winId = activeTabs[0]?.windowId;
@@ -465,7 +496,13 @@ export default defineBackground(() => {
         return { ok: true, run };
       }
       case "RETRY_CHANNEL":
-        return { ok: true, run: await runner.retryChannel(req.channel) };
+        return {
+          ok: true,
+          run: await runner.retryChannel(
+            req.channel,
+            req.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : undefined,
+          ),
+        };
       case "SKIP_CHANNEL":
         return { ok: true, run: await runner.skipChannel(req.channel) };
       case "FOCUS_CHANNEL_TAB":
@@ -675,7 +712,7 @@ export default defineBackground(() => {
         if (localBytes) {
           return {
             ok: true,
-            bytesBase64: bytesToBase64(localBytes),
+            cachedInMediaStore: true,
             mime: req.mime ?? "application/octet-stream",
           };
         }
@@ -684,6 +721,15 @@ export default defineBackground(() => {
           req.mime ? { mime: req.mime } : undefined,
         );
         if (tabBlob) {
+          const decoded = base64ToBytes(tabBlob.bytesBase64);
+          const stored = await writeCachedLocalMediaBytes(req.cid, decoded, tabBlob.mime);
+          if (stored) {
+            return {
+              ok: true,
+              cachedInMediaStore: true,
+              mime: tabBlob.mime,
+            };
+          }
           return {
             ok: true,
             bytesBase64: tabBlob.bytesBase64,
@@ -692,6 +738,14 @@ export default defineBackground(() => {
         }
         const httpBlob = await fetchBlobFromCityHttp(req.cid, req.mime);
         if (httpBlob) {
+          const stored = await writeCachedLocalMediaBytes(req.cid, httpBlob.bytes, httpBlob.mime);
+          if (stored) {
+            return {
+              ok: true,
+              cachedInMediaStore: true,
+              mime: httpBlob.mime,
+            };
+          }
           return {
             ok: true,
             bytesBase64: bytesToBase64(httpBlob.bytes),

@@ -15,9 +15,11 @@ export type {
 } from "./inject-types.ts";
 
 export {
+  discoverXAccountsMainWorld,
   injectXArticleMainWorld,
   injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
+  waitForXArticleDraftSavedMainWorld,
 } from "./x-mainworld.ts";
 
 export function probePageActiveHandleMainWorld(): string {

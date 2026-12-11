@@ -10,9 +10,10 @@ import type {
 } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import {
-  type EntityChannelPreset,
-  summarizeEntityChannels,
-} from "../core/channel-settings.ts";
+  type ConnectedChannelAccount,
+  summarizeConnectedAccount,
+} from "../core/channel-accounts.ts";
+import { isLocalEntityId } from "../core/local-entities.ts";
 import {
   filterLocalDraftsForEntity,
   filterPostedForEntity,
@@ -66,6 +67,8 @@ export interface WorkspaceHubProps {
   readonly onChangeTab: (tab: HubTab) => void;
   readonly onToggleLocale: () => void;
   readonly onSelectEntity: (entityId: string) => void;
+  readonly onCreateLocalEntity: (name: string) => void;
+  readonly onDeleteLocalEntity: (entityId: string) => void;
   readonly onConnectCity: () => void;
   readonly onRefreshCity: () => void;
   readonly onNewDraft: () => void;
@@ -79,10 +82,14 @@ export interface WorkspaceHubProps {
   readonly onClearPick: () => void;
   readonly onWriteWithPicked: () => void;
   readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
-  readonly channelPreset: EntityChannelPreset;
-  readonly mergedExpectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+  readonly connectedAccounts: readonly ConnectedChannelAccount[];
   readonly sessions: Readonly<Record<ChannelId, ChannelSessionInfo>>;
-  readonly onUpdateChannelPreset: (next: EntityChannelPreset) => void;
+  readonly onAddConnectedAccount: (account: ConnectedChannelAccount) => void;
+  readonly onUpdateConnectedAccount: (
+    accountId: string,
+    patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+  ) => void;
+  readonly onRemoveConnectedAccount: (accountId: string) => void;
   readonly onRefreshSessions: () => void;
   readonly onOpenExternalUrl: (url: string) => void;
 }
@@ -233,6 +240,8 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     onChangeTab,
     onToggleLocale,
     onSelectEntity,
+    onCreateLocalEntity,
+    onDeleteLocalEntity,
     onConnectCity,
     onRefreshCity,
     onNewDraft,
@@ -246,10 +255,11 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
     onClearPick,
     onWriteWithPicked,
     onQuickConvertToArticle,
-    channelPreset,
-    mergedExpectedHandles,
+    connectedAccounts,
     sessions,
-    onUpdateChannelPreset,
+    onAddConnectedAccount,
+    onUpdateConnectedAccount,
+    onRemoveConnectedAccount,
     onRefreshSessions,
     onOpenExternalUrl,
   } = props;
@@ -261,9 +271,11 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
   const [detailNote, setDetailNote] = useState<CityPostedNote | null>(null);
   const [identityOpen, setIdentityOpen] = useState(false);
+  const [creatingEntity, setCreatingEntity] = useState(false);
+  const [newEntityName, setNewEntityName] = useState("");
   const [channelsModal, setChannelsModal] = useState<{
     readonly mode: "manage" | "add";
-    readonly focusFamilyId?: string | null;
+    readonly focusAccountId?: string | null;
   } | null>(() => {
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
@@ -329,9 +341,9 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         posted,
         activeEntity,
         allEntities: entities,
-        activeExpectedHandles: mergedExpectedHandles,
+        activeExpectedHandles: activeEntity?.expectedHandles ?? session.expectedHandles,
       }),
-    [activeEntity, entities, mergedExpectedHandles, posted],
+    [activeEntity, entities, posted, session.expectedHandles],
   );
 
   const materialByRef = useMemo(() => {
@@ -464,19 +476,16 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   }, [datePreset, eventFilter, materialsForCategory, selectedDateKey]);
 
   const displayName = activeEntity?.name ?? session.activeEntityName;
-  const entityKindSuffix =
-    (activeEntity?.kind ?? session.activeEntityKind) === "me"
+  const entityKindSuffix = isLocalEntityId(activeEntityId)
+    ? t("city.localEntitySuffix")
+    : (activeEntity?.kind ?? session.activeEntityKind) === "me"
       ? t("city.personalSuffix")
       : t("city.citySuffix");
   const initials = displayName.slice(0, 2).toUpperCase() || "ZC";
 
-  const channelSummaries = useMemo(
-    () => summarizeEntityChannels(channelPreset, mergedExpectedHandles, sessions),
-    [channelPreset, mergedExpectedHandles, sessions],
-  );
-  const enabledChannelSummaries = useMemo(
-    () => channelSummaries.filter((c) => c.enabled),
-    [channelSummaries],
+  const connectedAccountSummaries = useMemo(
+    () => connectedAccounts.map((acc) => summarizeConnectedAccount(acc, sessions)),
+    [connectedAccounts, sessions],
   );
 
   const effectiveTab: "drafts" | "published" | "assets" =
@@ -493,16 +502,13 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
               aria-label={t("city.identityAria")}
               aria-expanded={identityOpen}
               onClick={() => {
-                if (!cityConnected && entities.length === 0) {
-                  onConnectCity();
-                  return;
-                }
                 setIdentityOpen((v) => !v);
+                setCreatingEntity(false);
               }}
             >
               <span className="zp-av-wrap">
                 <span className="zp-av">{initials}</span>
-                <span className={`zp-av-dot ${cityConnected ? "" : "off"}`} aria-hidden="true" />
+                <span className={`zp-av-dot ${cityConnected || isLocalEntityId(activeEntityId) ? "" : "off"}`} aria-hidden="true" />
               </span>
               <span className="zp-id-main">
                 <span className="zp-rail-id-name">{displayName}</span>
@@ -515,33 +521,89 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
               <div className="zp-id-menu" role="menu">
                 {entities.map((ent) => {
                   const active = ent.id === activeEntityId;
-                  const kindLabel = ent.kind === "me" ? t("city.personalSuffix") : t("city.citySuffix");
+                  const isLocal = isLocalEntityId(ent.id);
+                  const kindLabel = isLocal
+                    ? t("city.localEntitySuffix")
+                    : ent.kind === "me"
+                      ? t("city.personalSuffix")
+                      : t("city.citySuffix");
                   return (
-                    <button
-                      key={ent.id}
-                      type="button"
-                      role="menuitem"
-                      className={`zp-id-option ${active ? "on" : ""}`}
-                      onClick={() => {
-                        onSelectEntity(ent.id);
-                        setIdentityOpen(false);
-                      }}
-                    >
-                      <span className="zp-av sm">{ent.name.slice(0, 2).toUpperCase()}</span>
-                      <span className="zp-id-opt-body">
-                        <span className="zp-id-opt-name">{ent.name}</span>
-                        <span className="zp-id-opt-kind">{kindLabel}</span>
-                      </span>
-                      {active ? <span className="zp-id-check">✓</span> : null}
-                    </button>
+                    <div key={ent.id} className="zp-id-option-row">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={`zp-id-option ${active ? "on" : ""}`}
+                        onClick={() => {
+                          onSelectEntity(ent.id);
+                          setIdentityOpen(false);
+                          setCreatingEntity(false);
+                        }}
+                      >
+                        <span className="zp-av sm">{ent.name.slice(0, 2).toUpperCase()}</span>
+                        <span className="zp-id-opt-body">
+                          <span className="zp-id-opt-name">{ent.name}</span>
+                          <span className="zp-id-opt-kind">{kindLabel}</span>
+                        </span>
+                        {active ? <span className="zp-id-check">✓</span> : null}
+                      </button>
+                      {isLocal ? (
+                        <button
+                          type="button"
+                          className="zp-id-del-btn"
+                          aria-label={t("city.deleteEntityAria")}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onDeleteLocalEntity(ent.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </div>
                   );
                 })}
                 <div className="zp-id-menu-foot">
+                  {creatingEntity ? (
+                    <form
+                      className="zp-id-create-form"
+                      onSubmit={(ev) => {
+                        ev.preventDefault();
+                        const clean = newEntityName.trim();
+                        if (!clean) return;
+                        onCreateLocalEntity(clean);
+                        setNewEntityName("");
+                        setCreatingEntity(false);
+                        setIdentityOpen(false);
+                        setChannelsModal({ mode: "add" });
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="zp-id-create-input"
+                        autoFocus
+                        value={newEntityName}
+                        placeholder={t("city.newEntityPlaceholder")}
+                        onChange={(ev) => setNewEntityName(ev.target.value)}
+                      />
+                      <button type="submit" className="zp-chset-action-btn primary">
+                        {t("city.createEntityBtn")}
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      className="zp-id-foot-btn accent"
+                      onClick={() => setCreatingEntity(true)}
+                    >
+                      {t("city.addEntityBtn")}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="zp-id-foot-btn"
                     onClick={() => {
                       setIdentityOpen(false);
+                      setCreatingEntity(false);
                       if (cityConnected) onRefreshCity();
                       else onConnectCity();
                     }}
@@ -587,36 +649,57 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
           <div className="zp-rail-channels-box">
             <div className="zp-rail-channels-head">
               <span>{t("hub.railChannelsLabel")}</span>
-              <button
-                type="button"
-                className="zp-rail-manage-link"
-                onClick={() => setChannelsModal({ mode: "manage" })}
-              >
-                {t("ch.configureBtn")}
-              </button>
-            </div>
-            <div className="zp-rail-dots">
-              {enabledChannelSummaries.map((item) => (
+              {connectedAccountSummaries.length > 0 ? (
                 <button
-                  key={item.family.id}
                   type="button"
-                  className="zp-rail-dot-pill"
-                  aria-label={`${item.family.name}: ${item.status}`}
-                  onClick={() => setChannelsModal({ mode: "manage", focusFamilyId: item.family.id })}
+                  className="zp-rail-manage-link"
+                  onClick={() => setChannelsModal({ mode: "manage" })}
                 >
-                  <ChannelBrandIcon familyOrChannel={item.family.id} size="sm" />
-                  <span className={`zp-rail-status-dot ${item.status}`} aria-hidden="true" />
+                  {t("ch.configureBtn")}
                 </button>
-              ))}
+              ) : null}
+            </div>
+            {connectedAccountSummaries.length > 0 ? (
+              <div className="zp-rail-dots">
+                {connectedAccountSummaries.map((item) => (
+                  <button
+                    key={item.account.id}
+                    type="button"
+                    className="zp-rail-dot-pill"
+                    title={
+                      item.account.handle
+                        ? `${item.account.displayName} (@${item.account.handle})`
+                        : item.account.displayName
+                    }
+                    aria-label={`${item.account.displayName}: ${item.status}`}
+                    onClick={() => setChannelsModal({ mode: "manage", focusAccountId: item.account.id })}
+                  >
+                    <ChannelBrandIcon familyOrChannel={item.account.familyId} size="sm" />
+                    <span
+                      className={`zp-rail-status-dot ${item.status === "auto-switch" ? "ready" : item.status}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="zp-rail-add-ch"
+                  aria-label={t("ch.connectNewBtn")}
+                  onClick={() => setChannelsModal({ mode: "add" })}
+                >
+                  +
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                className="zp-rail-add-ch"
-                aria-label={t("ch.connectNewBtn")}
+                className="zp-ghost"
+                style={{ width: "100%", fontSize: 12.5, padding: "7px 10px" }}
                 onClick={() => setChannelsModal({ mode: "add" })}
               >
-                +
+                {t("ch.connectNewBtn")}
               </button>
-            </div>
+            )}
           </div>
 
           {!cityConnected ? (
@@ -869,15 +952,16 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         <ChannelsModal
           locale={locale}
           initialMode={channelsModal.mode}
-          initialFocusFamilyId={channelsModal.focusFamilyId ?? null}
+          initialFocusAccountId={channelsModal.focusAccountId ?? null}
+          activeEntityId={activeEntityId}
           activeEntityName={displayName}
-          activeEntityKindSuffix={entityKindSuffix}
-          preset={channelPreset}
-          mergedExpectedHandles={mergedExpectedHandles}
+          accounts={connectedAccounts}
           sessions={sessions}
           t={t}
           onClose={() => setChannelsModal(null)}
-          onUpdatePreset={onUpdateChannelPreset}
+          onAddAccount={onAddConnectedAccount}
+          onUpdateAccount={onUpdateConnectedAccount}
+          onRemoveAccount={onRemoveConnectedAccount}
           onRefreshSessions={onRefreshSessions}
           onOpenExternalUrl={onOpenExternalUrl}
         />

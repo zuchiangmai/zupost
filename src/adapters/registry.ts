@@ -16,6 +16,7 @@ import {
   injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
   injectYouTubeVideoMainWorld,
+  waitForXArticleDraftSavedMainWorld,
   type ArticleInjectPayload,
   type InjectResult,
   type ThreadInjectPayload,
@@ -109,7 +110,7 @@ async function attachXArticleMedia(
   activeHandle: string | undefined,
 ): Promise<InjectResult> {
   try {
-    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 12000);
+    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 18000);
   } catch (err) {
     if (err instanceof AdapterStopError) {
       throw new AdapterStopError(
@@ -126,23 +127,53 @@ async function fillXArticleText(tabId: number, payload: ArticleInjectPayload): P
   const attempt = async (next: ArticleInjectPayload, timeoutMs: number): Promise<InjectResult> =>
     runInjected(tabId, injectXArticleMainWorld, next, timeoutMs);
 
+  let activePayload = payload;
   let result: InjectResult;
   try {
-    result = await attempt(payload, 18000);
+    result = await attempt(activePayload, 18000);
   } catch (err) {
-    if (!(err instanceof AdapterStopError) || payload.skipOpen || !/timed out/i.test(err.message)) throw err;
+    if (!(err instanceof AdapterStopError) || activePayload.skipOpen || !/timed out/i.test(err.message)) throw err;
     await waitForTabComplete(tabId, 8000);
-    result = await attempt({ ...payload, skipOpen: true }, 18000);
+    result = await attempt({ ...activePayload, skipOpen: true }, 18000);
   }
 
-  if (!result.ok && result.reopenUrl !== undefined && !payload.skipOpen) {
+  if (!result.ok && result.switchedAccount && !activePayload.alreadySwitchedAccount) {
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await waitForTabComplete(tabId, 12000);
+    await chrome.tabs.update(tabId, { url: result.reopenUrl || "https://x.com/compose/articles", active: true }).catch(() => {});
+    await waitForTabComplete(tabId, 12000);
+    activePayload = { ...activePayload, alreadySwitchedAccount: true, skipOpen: false };
+    result = await attempt(activePayload, 18000);
+  }
+
+  if (!result.ok && result.reopenUrl !== undefined && !activePayload.skipOpen) {
     if (result.reopenUrl) {
       await chrome.tabs.update(tabId, { url: result.reopenUrl, active: true }).catch(() => {});
     }
     await waitForTabComplete(tabId, 10000);
-    result = await attempt({ ...payload, skipOpen: true }, 18000);
+    result = await attempt({ ...activePayload, skipOpen: true }, 18000);
   }
   return result;
+}
+
+async function fillXThreadDraft(
+  tabId: number,
+  payload: ThreadInjectPayload,
+): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
+  let result = await runInjected(tabId, injectXThreadMainWorld, payload, 45000);
+  if (!result.ok && result.switchedAccount && !payload.alreadySwitchedAccount) {
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await waitForTabComplete(tabId, 12000);
+    await chrome.tabs.update(tabId, { url: result.reopenUrl || "https://x.com/compose/post", active: true }).catch(() => {});
+    await waitForTabComplete(tabId, 12000);
+    result = await runInjected(
+      tabId,
+      injectXThreadMainWorld,
+      { ...payload, alreadySwitchedAccount: true },
+      45000,
+    );
+  }
+  return settledInject(result);
 }
 
 async function fillXArticleDraft(
@@ -201,6 +232,13 @@ async function fillXArticleDraft(
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
+  await chrome.scripting
+    .executeScript({
+      target: { tabId: ctx.tabId },
+      world: "MAIN",
+      func: waitForXArticleDraftSavedMainWorld,
+    })
+    .catch(() => {});
   return textResult;
 }
 
@@ -393,7 +431,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       const payload = await prepareThreadInjectPayload("x", ctx, this);
-      return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
+      return fillXThreadDraft(ctx.tabId, payload);
     },
     matchPublishedUrl(url) {
       return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)
@@ -413,7 +451,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       const payload = await prepareThreadInjectPayload("x-long", ctx, this);
-      return execMainWorld(ctx.tabId, injectXThreadMainWorld, payload);
+      return fillXThreadDraft(ctx.tabId, payload);
     },
     matchPublishedUrl(url) {
       return /^https:\/\/(?:x|twitter)\.com\/(?:i\/articles\/\d+|[^/]+\/(?:article|articles|status)\/\d+)/.test(url)

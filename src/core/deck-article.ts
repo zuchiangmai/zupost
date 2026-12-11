@@ -451,16 +451,21 @@ export async function convertDeckToManuscript(input: {
   const slideImages = collectDeckSlideImageMap(item, matchedDraft);
   const hasPreExtractedChapters =
     (input.preloadedChapters?.length ?? 0) > 1 || (matchedDraft?.deckSections?.length ?? 0) > 0;
-  const needsRawDocumentParse = !activeDeck && slideImages.size < 2 && !hasPreExtractedChapters;
+  const needsRawDocumentParse = !activeDeck && slideImages.size < 2;
 
   if (needsRawDocumentParse && docRef) {
     activeDeck = await withTimeout(
       acquireCachedDeckSlides(docRef.cid, docRef.mime, () =>
         fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost),
       ),
-      3500,
+      6000,
       undefined,
     );
+  }
+
+  let resolvedSlideTexts = activeDeck?.slideTexts;
+  if (activeDeck && !hasPreExtractedChapters && activeDeck.slideTexts.size === 0 && activeDeck.ensureSlideTexts) {
+    resolvedSlideTexts = await withTimeout(activeDeck.ensureSlideTexts(24), 4000, activeDeck.slideTexts);
   }
 
     const totalPages = Math.max(
@@ -476,7 +481,7 @@ export async function convertDeckToManuscript(input: {
         : buildResolvedDeckChapters({
             item,
             ...(matchedDraft ? { matchedDraft } : {}),
-            ...(activeDeck ? { slideTexts: activeDeck.slideTexts } : {}),
+            ...(resolvedSlideTexts ? { slideTexts: resolvedSlideTexts } : {}),
             totalPages,
           });
 

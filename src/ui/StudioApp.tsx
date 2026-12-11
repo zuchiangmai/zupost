@@ -21,14 +21,22 @@ import type {
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
-  type AllEntityChannelPresets,
-  applyPresetToChannelOverrides,
-  type EntityChannelPreset,
-  loadAllEntityChannelPresets,
-  mergeEntityExpectedHandles,
-  resolveEntityChannelPreset,
-  saveAllEntityChannelPresets,
-} from "../core/channel-settings.ts";
+  type ConnectedChannelAccount,
+  filterConnectedAccountsForEntity,
+  loadConnectedAccounts,
+  removeConnectedAccount,
+  removeConnectedAccountsForEntity,
+  saveConnectedAccounts,
+  updateConnectedAccount,
+  upsertConnectedAccount,
+} from "../core/channel-accounts.ts";
+import {
+  createLocalEntity,
+  loadLocalEntities,
+  type LocalWorkspaceEntity,
+  mergeCityAndLocalEntities,
+  saveLocalEntities,
+} from "../core/local-entities.ts";
 import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
@@ -198,7 +206,14 @@ export function StudioApp(): ReactNode {
 
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
   const [cityConnected, setCityConnected] = useState(false);
-  const [entities, setEntities] = useState<readonly CityEntityOption[]>([]);
+  const [cityEntities, setCityEntities] = useState<readonly CityEntityOption[]>([]);
+  const [localEntities, setLocalEntities] = useState<readonly LocalWorkspaceEntity[]>(() =>
+    loadLocalEntities(),
+  );
+  const entities = useMemo(
+    () => mergeCityAndLocalEntities(cityEntities, localEntities),
+    [cityEntities, localEntities],
+  );
   const [activeEntityId, setActiveEntityId] = useState<string>(EMPTY_CITY_SESSION.activeEntityId);
   const [events, setEvents] = useState<readonly CityEventOption[]>([]);
   const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
@@ -242,19 +257,21 @@ export function StudioApp(): ReactNode {
   const [attachedMedia, setAttachedMedia] = useState<AttachedMediaItem[]>([]);
   const [videoMedia, setVideoMedia] = useState<AttachedMediaItem | null>(null);
 
-  const [entityPresets, setEntityPresets] = useState<AllEntityChannelPresets>(() =>
-    loadAllEntityChannelPresets(),
+  const isDemoMode = initialQuery.get("demo") === "1";
+  const [allConnectedAccounts, setAllConnectedAccounts] = useState<readonly ConnectedChannelAccount[]>(() =>
+    loadConnectedAccounts({ demoMode: isDemoMode }),
   );
-  const [selectedFamilies, setSelectedFamilies] = useState<string[]>(["substack", "x", "linkedin"]);
-  const [familyFormats, setFamilyFormats] = useState<Record<string, ChannelId>>({
-    substack: "substack",
-    x: "x-article",
-    linkedin: "linkedin",
-    bsky: "bsky",
-    threads: "threads",
-    instagram: "instagram",
-    reddit: "reddit",
-    medium: "medium",
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => {
+    const initial = loadConnectedAccounts({ demoMode: isDemoMode });
+    const seenFamilies = new Set<string>();
+    const picked: string[] = [];
+    for (const acc of initial) {
+      if (!seenFamilies.has(acc.familyId)) {
+        seenFamilies.add(acc.familyId);
+        picked.push(acc.id);
+      }
+    }
+    return picked;
   });
   const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
@@ -294,9 +311,11 @@ export function StudioApp(): ReactNode {
       readonly materials: readonly CityMaterialItem[];
     }) => {
       setCitySession(bundle.session);
-      setEntities(bundle.entities);
+      setCityEntities(bundle.entities);
       setActiveEntityId((prev) =>
-        bundle.entities.some((e) => e.id === prev) ? prev : bundle.session.activeEntityId,
+        prev.startsWith("local-entity:") || bundle.entities.some((e) => e.id === prev)
+          ? prev
+          : bundle.session.activeEntityId,
       );
       setEvents(bundle.events);
       setCityDrafts(bundle.drafts);
@@ -442,46 +461,116 @@ export function StudioApp(): ReactNode {
     [activeEntityId, entities],
   );
   const activeEntityName = activeEntity?.name ?? citySession.activeEntityName;
-  const activeEntityKindSuffix =
-    (activeEntity?.kind ?? citySession.activeEntityKind) === "me"
-      ? t("city.personalSuffix")
-      : t("city.citySuffix");
-  const rawExpectedHandles = activeEntity?.expectedHandles ?? citySession.expectedHandles;
-  const activeChannelPreset = useMemo(
-    () => resolveEntityChannelPreset(entityPresets, activeEntityId, rawExpectedHandles),
-    [activeEntityId, entityPresets, rawExpectedHandles],
-  );
-  const activeExpectedHandles = useMemo(
-    () => mergeEntityExpectedHandles(rawExpectedHandles, activeChannelPreset),
-    [activeChannelPreset, rawExpectedHandles],
-  );
 
-  const handleUpdateChannelPreset = useCallback(
-    (nextPreset: EntityChannelPreset): void => {
-      setEntityPresets((prev) => {
-        const next: AllEntityChannelPresets = {
-          ...prev,
-          [activeEntityId]: nextPreset,
-        };
-        saveAllEntityChannelPresets(next);
-        return next;
-      });
-      setFamilyFormats((prev) => ({ ...prev, ...nextPreset.defaultFormats }));
-      setSelectedFamilies((prev) => {
-        const valid = prev.filter((id) => nextPreset.enabledFamilies.includes(id));
-        return valid.length > 0 ? valid : [...nextPreset.enabledFamilies.slice(0, 3)];
-      });
-    },
-    [activeEntityId],
+  const connectedAccounts = useMemo(
+    () => filterConnectedAccountsForEntity(allConnectedAccounts, activeEntityId),
+    [activeEntityId, allConnectedAccounts],
   );
 
   useEffect(() => {
-    setFamilyFormats((prev) => ({ ...prev, ...activeChannelPreset.defaultFormats }));
-    setSelectedFamilies((prev) => {
-      const valid = prev.filter((id) => activeChannelPreset.enabledFamilies.includes(id));
-      return valid.length > 0 ? valid : [...activeChannelPreset.enabledFamilies.slice(0, 3)];
+    setSelectedAccountIds((prev) => {
+      const valid = prev.filter((id) => connectedAccounts.some((acc) => acc.id === id));
+      if (valid.length > 0) return valid;
+      const seenFamilies = new Set<string>();
+      const defaults: string[] = [];
+      for (const acc of connectedAccounts) {
+        if (!seenFamilies.has(acc.familyId)) {
+          seenFamilies.add(acc.familyId);
+          defaults.push(acc.id);
+        }
+      }
+      return defaults;
     });
-  }, [activeEntityId]);
+  }, [activeEntityId, connectedAccounts]);
+
+  const handleCreateLocalEntity = useCallback(
+    (rawName: string): void => {
+      const clean = rawName.trim();
+      if (!clean) return;
+      const created = createLocalEntity(localEntities, clean);
+      const next = [...localEntities, created];
+      saveLocalEntities(next);
+      setLocalEntities(next);
+      setActiveEntityId(created.id);
+    },
+    [localEntities],
+  );
+
+  const handleDeleteLocalEntity = useCallback(
+    (entityId: string): void => {
+      setLocalEntities((prev) => {
+        const next = prev.filter((e) => e.id !== entityId);
+        saveLocalEntities(next);
+        return next;
+      });
+      setAllConnectedAccounts((prev) => {
+        const next = removeConnectedAccountsForEntity(prev, entityId);
+        saveConnectedAccounts(next);
+        return next;
+      });
+      if (activeEntityId === entityId) {
+        const fallback = cityEntities[0]?.id ?? citySession.activeEntityId;
+        setActiveEntityId(fallback);
+      }
+    },
+    [activeEntityId, cityEntities, citySession.activeEntityId],
+  );
+
+  const handleAddConnectedAccount = useCallback((account: ConnectedChannelAccount): void => {
+    setAllConnectedAccounts((prev) => {
+      const next = upsertConnectedAccount(prev, account);
+      saveConnectedAccounts(next);
+      return next;
+    });
+    setSelectedAccountIds((prev) => {
+      const others = prev.filter((id) => {
+        const hit = connectedAccounts.find((a) => a.id === id);
+        return hit ? hit.familyId !== account.familyId : true;
+      });
+      return [...others, account.id];
+    });
+  }, [connectedAccounts]);
+
+  const handleUpdateConnectedAccount = useCallback(
+    (
+      accountId: string,
+      patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+    ): void => {
+      setAllConnectedAccounts((prev) => {
+        const next = updateConnectedAccount(prev, accountId, patch);
+        saveConnectedAccounts(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleRemoveConnectedAccount = useCallback((accountId: string): void => {
+    setAllConnectedAccounts((prev) => {
+      const next = removeConnectedAccount(prev, accountId);
+      saveConnectedAccounts(next);
+      return next;
+    });
+    setSelectedAccountIds((prev) => prev.filter((id) => id !== accountId));
+  }, []);
+
+  const handleToggleAccountSelection = useCallback(
+    (accountId: string): void => {
+      const target = connectedAccounts.find((a) => a.id === accountId);
+      if (!target) return;
+      setSelectedAccountIds((prev) => {
+        if (prev.includes(accountId)) {
+          return prev.filter((id) => id !== accountId);
+        }
+        const withoutSameFamily = prev.filter((id) => {
+          const hit = connectedAccounts.find((a) => a.id === id);
+          return hit ? hit.familyId !== target.familyId : true;
+        });
+        return [...withoutSameFamily, accountId];
+      });
+    },
+    [connectedAccounts],
+  );
 
   const rehydrateInlineHtmlImages = useCallback(
     async (
@@ -1173,8 +1262,9 @@ export function StudioApp(): ReactNode {
   ]);
 
   const handleStartDelivery = useCallback(
-    async (channels: readonly ChannelId[]): Promise<void> => {
-      if (channels.length === 0) return;
+    async (targetAccounts: readonly ConnectedChannelAccount[]): Promise<void> => {
+      if (targetAccounts.length === 0) return;
+      const channels = targetAccounts.map((acc) => acc.defaultChannel);
       const granted = await requestChannelHostPermissions(channels);
       if (!granted) {
         showToast(t("dist.permDeclined"));
@@ -1182,19 +1272,32 @@ export function StudioApp(): ReactNode {
       }
       void refreshSessions();
       const canonical = channels.includes("substack") ? "substack" : undefined;
-      const withPresets = applyPresetToChannelOverrides(channels, activeChannelPreset, overrides);
+      const jobExpectedHandles: Record<ChannelId, string> = {};
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
-      for (const ch of channels) {
-        const base = withPresets[ch];
+
+      for (const acc of targetAccounts) {
+        const ch = acc.defaultChannel;
+        if (acc.handle) {
+          jobExpectedHandles[ch] = acc.handle;
+          if (acc.familyId === "x") {
+            jobExpectedHandles.x = acc.handle;
+            jobExpectedHandles["x-article"] = acc.handle;
+            jobExpectedHandles["x-long"] = acc.handle;
+          }
+        }
+        const base = overrides[ch];
+        const subtarget = base?.destinationSubtarget || acc.subtarget;
         const shouldRelay = Boolean(canonical && ch !== canonical);
-        if (base || shouldRelay) {
+        if (base || subtarget || shouldRelay) {
           mergedOverrides[ch] = {
             mode: base?.mode ?? "synced",
             ...base,
+            ...(subtarget ? { destinationSubtarget: subtarget } : {}),
             ...(shouldRelay && canonical ? { appendCanonicalFrom: canonical } : {}),
           };
         }
       }
+
       const job: PublishJob = {
         jobId: `job-${Date.now()}`,
         origin: "extension",
@@ -1202,7 +1305,7 @@ export function StudioApp(): ReactNode {
         cityHost: citySession.cityHost,
         authorDid: citySession.viewerDid || "did:zu:local",
         entityId: activeEntityId,
-        expectedHandles: activeExpectedHandles,
+        expectedHandles: jobExpectedHandles,
         draftId: activeCityDraftId ?? activeDraftId,
         ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
@@ -1221,12 +1324,10 @@ export function StudioApp(): ReactNode {
       }
     },
     [
-      activeChannelPreset,
       activeCityDraftId,
       activeDraftId,
       activeEntityId,
       activeEventId,
-      activeExpectedHandles,
       citySession.cityHost,
       citySession.viewerDid,
       currentWork,
@@ -1388,6 +1489,8 @@ export function StudioApp(): ReactNode {
           onChangeTab={setHubTab}
           onToggleLocale={toggleLocale}
           onSelectEntity={setActiveEntityId}
+          onCreateLocalEntity={handleCreateLocalEntity}
+          onDeleteLocalEntity={handleDeleteLocalEntity}
           onConnectCity={() => void handleConnectCity()}
           onRefreshCity={() => void handleRefreshCity()}
           onNewDraft={handleNewDraft}
@@ -1433,10 +1536,11 @@ export function StudioApp(): ReactNode {
           onQuickConvertToArticle={(item) => {
             void handleConvertToArticle(item);
           }}
-          channelPreset={activeChannelPreset}
-          mergedExpectedHandles={activeExpectedHandles}
+          connectedAccounts={connectedAccounts}
           sessions={sessions}
-          onUpdateChannelPreset={handleUpdateChannelPreset}
+          onAddConnectedAccount={handleAddConnectedAccount}
+          onUpdateConnectedAccount={handleUpdateConnectedAccount}
+          onRemoveConnectedAccount={handleRemoveConnectedAccount}
           onRefreshSessions={() => {
             void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
           }}
@@ -1452,12 +1556,9 @@ export function StudioApp(): ReactNode {
           coverMedia={coverMedia}
           attachedMedia={attachedMedia}
           activeEntityName={activeEntityName}
-          expectedHandles={activeExpectedHandles}
+          connectedAccounts={connectedAccounts}
+          selectedAccountIds={selectedAccountIds}
           sessions={sessions}
-          selectedFamilies={selectedFamilies}
-          enabledFamilies={activeChannelPreset.enabledFamilies}
-          presetSubtargets={activeChannelPreset.subtargets}
-          familyFormats={familyFormats}
           overrides={overrides}
           activeRun={activeRun}
           usedMaterials={usedMaterialsForCurrent}
@@ -1469,12 +1570,10 @@ export function StudioApp(): ReactNode {
           }}
           onToggleLocale={toggleLocale}
           onOpenChannelsModal={(mode) => setStudioChannelsModal(mode ?? "manage")}
-          onToggleFamily={(fid) =>
-            setSelectedFamilies((prev) =>
-              prev.includes(fid) ? prev.filter((id) => id !== fid) : [...prev, fid],
-            )
+          onToggleAccount={handleToggleAccountSelection}
+          onChangeAccountFormat={(accountId, ch) =>
+            handleUpdateConnectedAccount(accountId, { defaultChannel: ch })
           }
-          onChangeFormat={(fid, ch) => setFamilyFormats((prev) => ({ ...prev, [fid]: ch }))}
           onUpdateOverride={(ch, next) =>
             setOverrides((prev) => {
               const copy = { ...prev };
@@ -1490,7 +1589,7 @@ export function StudioApp(): ReactNode {
               void refreshSessions();
             }
           }}
-          onStartDelivery={(channels) => void handleStartDelivery(channels)}
+          onStartDelivery={(accounts) => void handleStartDelivery(accounts)}
           onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
           onConfirmPublished={(ch) =>
             void sendExtensionRequest({ type: "CONFIRM_CHANNEL_PUBLISHED", channel: ch }).then((res) => {
@@ -1498,14 +1597,18 @@ export function StudioApp(): ReactNode {
               void fetchCityBridgeState().then(({ bundle }) => applyCityBundle(bundle));
             })
           }
-          onRetryChannel={(ch) =>
+          onRetryChannel={(ch, opts) =>
             void requestChannelHostPermissions([ch]).then((granted) => {
               if (!granted) {
                 showToast(t("dist.permDeclined"));
                 return;
               }
               void refreshSessions();
-              void sendExtensionRequest({ type: "RETRY_CHANNEL", channel: ch }).then((res) => {
+              void sendExtensionRequest({
+                type: "RETRY_CHANNEL",
+                channel: ch,
+                ...(opts?.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : {}),
+              }).then((res) => {
                 if (res.ok && "run" in res) setActiveRun(res.run);
               });
             })
@@ -2226,14 +2329,15 @@ export function StudioApp(): ReactNode {
         <ChannelsModal
           locale={locale}
           initialMode={studioChannelsModal}
+          activeEntityId={activeEntityId}
           activeEntityName={activeEntityName}
-          activeEntityKindSuffix={activeEntityKindSuffix}
-          preset={activeChannelPreset}
-          mergedExpectedHandles={activeExpectedHandles}
+          accounts={connectedAccounts}
           sessions={sessions}
           t={t}
           onClose={() => setStudioChannelsModal(null)}
-          onUpdatePreset={handleUpdateChannelPreset}
+          onAddAccount={handleAddConnectedAccount}
+          onUpdateAccount={handleUpdateConnectedAccount}
+          onRemoveAccount={handleRemoveConnectedAccount}
           onRefreshSessions={() => {
             void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
           }}

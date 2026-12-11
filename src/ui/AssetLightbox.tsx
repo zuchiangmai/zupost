@@ -202,8 +202,27 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
 
   useEffect(() => {
     if (!isDeck || !openedDeck || !slideCanvasRef.current) return;
-    void openedDeck.drawToCanvas(slidePage, slideCanvasRef.current, 920).catch(() => {});
-  }, [isDeck, openedDeck, slidePage]);
+    const canvas = slideCanvasRef.current;
+    let cancelled = false;
+    void openedDeck
+      .drawToCanvas(slidePage, canvas, 920)
+      .then(() => {
+        if (cancelled || slidePage !== 1 || !docCid || typeof canvas.toBlob !== "function") return;
+        const thumbCid = `deck-thumb-${docCid}-p1`;
+        canvas.toBlob((blob) => {
+          if (!blob || blob.size === 0) return;
+          void blob.arrayBuffer().then((buf) => {
+            if (buf.byteLength > 0) {
+              void storeLocalMediaBytes(thumbCid, new Uint8Array(buf), "image/jpeg");
+            }
+          });
+        }, "image/jpeg", 0.82);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [docCid, isDeck, openedDeck, slidePage]);
 
   const currentSlideImageCid = slideImages.get(slidePage)?.cid ?? "";
 

@@ -4,10 +4,25 @@ import { getComposerAdapter } from "../src/adapters/registry.ts";
 import type { ArticleWork, AssetRef } from "../src/contracts/composer.ts";
 import { extractInlineFiguresFromHtml } from "../src/core/article-figures.ts";
 import {
+  createConnectedAccount,
+  filterConnectedAccountsForEntity,
+  loadConnectedAccounts,
+  removeConnectedAccount,
+  removeConnectedAccountsForEntity,
+  summarizeConnectedAccount,
+  upsertConnectedAccount,
+} from "../src/core/channel-accounts.ts";
+import {
+  createLocalEntity,
+  isLocalEntityId,
+  mergeCityAndLocalEntities,
+} from "../src/core/local-entities.ts";
+import {
   applyPresetToChannelOverrides,
   buildDefaultEntityChannelPreset,
   mergeEntityExpectedHandles,
   normalizeSubstackSubdomain,
+  resolveEntityChannelPreset,
   summarizeEntityChannels,
 } from "../src/core/channel-settings.ts";
 import { resolveDeliveryForChannel } from "../src/core/format-engine.ts";
@@ -147,4 +162,107 @@ test("entity channel presets isolate city delegated accounts from personal handl
 
   const overrides = applyPresetToChannelOverrides(["substack", "x-article"], preset, {});
   assert.equal(overrides.substack?.destinationSubtarget, "zuchiangmai");
+});
+
+test("fresh real-mode entities start with zero connected channels and preserve empty list after removal", () => {
+  const freshPreset = buildDefaultEntityChannelPreset("entity:zuchiangmai");
+  assert.deepEqual(freshPreset.enabledFamilies, []);
+
+  const demoPreset = buildDefaultEntityChannelPreset("entity:zuchiangmai", undefined, { demoMode: true });
+  assert.equal(demoPreset.enabledFamilies.includes("x"), true);
+  assert.equal(demoPreset.enabledFamilies.includes("substack"), true);
+
+  const resolvedEmpty = resolveEntityChannelPreset(
+    {
+      "entity:zuchiangmai": {
+        ...freshPreset,
+        enabledFamilies: [],
+      },
+    },
+    "entity:zuchiangmai",
+  );
+  assert.deepEqual(resolvedEmpty.enabledFamilies, []);
+
+  const unconfiguredHandles = mergeEntityExpectedHandles({}, freshPreset);
+  assert.deepEqual(unconfiguredHandles, {});
+});
+
+test("decoupled extension accounts start empty, support multiple X accounts, and mark non-active X accounts auto-switch", () => {
+  assert.deepEqual(loadConnectedAccounts(), []);
+
+  const fourSeas = createConnectedAccount({
+    familyId: "x",
+    handle: "@4seasDeSoc",
+    displayName: "4Seas",
+    kind: "delegated",
+  });
+  const zcm = createConnectedAccount({
+    familyId: "x",
+    handle: "@ZuChiangMai",
+    displayName: "ZuChiangMai",
+    kind: "multi",
+  });
+  let list = upsertConnectedAccount([], fourSeas);
+  list = upsertConnectedAccount(list, zcm);
+  assert.equal(list.length, 2);
+
+  const summary4Seas = summarizeConnectedAccount(fourSeas, {
+    "x-article": { channel: "x-article", signedIn: true, activeHandle: "alice" },
+  });
+  assert.equal(summary4Seas.status, "auto-switch");
+
+  const summaryActive = summarizeConnectedAccount(fourSeas, {
+    "x-article": { channel: "x-article", signedIn: true, activeHandle: "4seasDeSoc" },
+  });
+  assert.equal(summaryActive.status, "ready");
+
+  list = removeConnectedAccount(list, fourSeas.id);
+  assert.deepEqual(
+    list.map((a) => a.handle),
+    ["ZuChiangMai"],
+  );
+});
+
+test("plugin local entities isolate bound accounts per brand and clean up on removal", () => {
+  const fourSeasEnt = createLocalEntity([], "4Seas");
+  assert.equal(isLocalEntityId(fourSeasEnt.id), true);
+  assert.equal(fourSeasEnt.id, "local-entity:4seas");
+
+  const dup = createLocalEntity([fourSeasEnt], "4Seas");
+  assert.equal(dup.id, "local-entity:4seas-2");
+
+  const merged = mergeCityAndLocalEntities(
+    [{ id: "entity:zuchiangmai", kind: "city", name: "ZuChiangMai", expectedHandles: {} }],
+    [fourSeasEnt],
+  );
+  assert.equal(merged.length, 2);
+
+  const acc4Seas = createConnectedAccount({
+    entityId: fourSeasEnt.id,
+    familyId: "x",
+    handle: "@4seasDeSoc",
+    displayName: "4Seas",
+    kind: "delegated",
+  });
+  const accZcm = createConnectedAccount({
+    entityId: "entity:zuchiangmai",
+    familyId: "x",
+    handle: "@ZuChiangMai",
+    displayName: "ZuChiangMai",
+    kind: "multi",
+  });
+  const all = [acc4Seas, accZcm];
+
+  assert.deepEqual(
+    filterConnectedAccountsForEntity(all, fourSeasEnt.id).map((a) => a.handle),
+    ["4seasDeSoc"],
+  );
+  assert.deepEqual(
+    filterConnectedAccountsForEntity(all, "entity:zuchiangmai").map((a) => a.handle),
+    ["ZuChiangMai"],
+  );
+  assert.deepEqual(
+    removeConnectedAccountsForEntity(all, fourSeasEnt.id).map((a) => a.handle),
+    ["ZuChiangMai"],
+  );
 });

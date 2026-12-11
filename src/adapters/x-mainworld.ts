@@ -1,4 +1,173 @@
+import type { BrowserDiscoveredAccount } from "../contracts/messages.ts";
 import type { ArticleInjectPayload, InjectResult, ThreadInjectPayload, XMediaInjectPayload } from "./inject-types.ts";
+
+export async function discoverXAccountsMainWorld(): Promise<{
+  readonly signedIn: boolean;
+  readonly accounts: readonly BrowserDiscoveredAccount[];
+}> {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function extractHandle(text: string): string {
+    const m = /@([A-Za-z0-9_]{1,30})/.exec(text);
+    return m?.[1] ?? "";
+  }
+
+  function extractName(rawText: string, handle: string): string {
+    const cleaned = rawText
+      .replace(new RegExp(`@${handle}\\b`, "i"), "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned || `@${handle}`;
+  }
+
+  if (location.pathname.startsWith("/i/flow/login") || location.pathname === "/login") {
+    return { signedIn: false, accounts: [] };
+  }
+
+  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  if (!(switcher instanceof HTMLElement)) {
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    if (profileLink instanceof HTMLAnchorElement) {
+      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
+        return {
+          signedIn: true,
+          accounts: [
+            {
+              familyId: "x",
+              handle: seg,
+              displayName: seg,
+              kind: "primary",
+              isActive: true,
+            },
+          ],
+        };
+      }
+    }
+    return { signedIn: false, accounts: [] };
+  }
+
+  const activeText = switcher.innerText || switcher.textContent || "";
+  const activeHandle = extractHandle(activeText);
+  const found = new Map<string, BrowserDiscoveredAccount>();
+  if (activeHandle) {
+    found.set(activeHandle.toLowerCase(), {
+      familyId: "x",
+      handle: activeHandle,
+      displayName: extractName(activeText, activeHandle),
+      kind: "primary",
+      isActive: true,
+    });
+  }
+
+  const findMenuRoot = (): HTMLElement | null => {
+    const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
+    if (logoutBtn instanceof HTMLElement) {
+      const parent =
+        logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
+        logoutBtn.parentElement?.parentElement;
+      if (parent instanceof HTMLElement) return parent;
+    }
+    const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
+    for (const m of menus) {
+      if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) {
+        return m;
+      }
+    }
+    return null;
+  };
+
+  const wasOpen = Boolean(findMenuRoot());
+  if (!wasOpen) {
+    switcher.click();
+    const deadline = Date.now() + 2200;
+    while (Date.now() < deadline && !findMenuRoot()) {
+      await sleep(80);
+    }
+  }
+
+  const menu = findMenuRoot();
+  if (menu) {
+    const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
+    for (const header of collapsed) {
+      if (header instanceof HTMLElement) header.click();
+    }
+    if (collapsed.length > 0) {
+      await sleep(180);
+    }
+
+    const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号|切换账号设置/i;
+    let currentKind: "primary" | "delegated" | "multi" = "multi";
+    const candidates = menu.querySelectorAll(
+      '[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"], h2, h3, span, div',
+    );
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      const ownText = (el.innerText || el.textContent || "").trim();
+      if (!ownText || ownText.length > 140) continue;
+      if (/^(?:委派账号|delegate accounts?|delegated accounts?)$/i.test(ownText)) {
+        currentKind = "delegated";
+        continue;
+      }
+      if (/^(?:个人账号|personal accounts?|your accounts?)$/i.test(ownText)) {
+        currentKind = "multi";
+        continue;
+      }
+      const isRow =
+        el.matches('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]') ||
+        Boolean(el.getAttribute("data-testid")?.includes("AccountSwitcher"));
+      if (!isRow) continue;
+      if (forbidden.test(ownText)) continue;
+      const handle = extractHandle(ownText);
+      if (!handle) continue;
+      const key = handle.toLowerCase();
+      const isActive = activeHandle.toLowerCase() === key;
+      const existing = found.get(key);
+      if (!existing || (existing.kind === "multi" && currentKind === "delegated")) {
+        found.set(key, {
+          familyId: "x",
+          handle,
+          displayName: extractName(ownText, handle),
+          kind: isActive ? "primary" : currentKind,
+          isActive,
+        });
+      }
+    }
+
+    if (!wasOpen) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(60);
+      if (findMenuRoot()) {
+        switcher.click();
+      }
+    }
+  }
+
+  return {
+    signedIn: found.size > 0 || Boolean(activeHandle),
+    accounts: [...found.values()],
+  };
+}
+
+export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult> {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  const deadline = Date.now() + 3500;
+  const savedRe = /saved|刚刚最后保存|已保存|last saved|draft/i;
+  while (Date.now() < deadline) {
+    const busy = Boolean(document.querySelector('[role="progressbar"]'));
+    const text = document.body?.innerText || document.body?.textContent || "";
+    if (!busy && savedRe.test(text.slice(0, 600))) {
+      return { ok: true, draftUrl: location.href };
+    }
+    await sleep(200);
+  }
+  return { ok: true, draftUrl: location.href };
+}
 
 export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
   function sleep(ms: number): Promise<void> {
@@ -72,14 +241,17 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
   const titleSelectors = [
     'textarea[placeholder="Add a title"]',
     'textarea[placeholder="添加标题"]',
+    'textarea[placeholder="输入标题"]',
     'textarea[placeholder="タイトルを追加"]',
     'textarea[placeholder="제목 추가"]',
     'textarea[name="Article Title"]',
     '[data-testid="articleTitle"] textarea',
     '[data-testid="article-title"] textarea',
-    'textarea[placeholder*="Title"]',
+    '[data-testid*="title" i] textarea',
+    '[data-testid*="title" i] [contenteditable="true"]',
+    'textarea[placeholder*="Title" i]',
     'textarea[placeholder*="标题"]',
-    '[contenteditable="true"][aria-label*="Title"]',
+    '[contenteditable="true"][aria-label*="Title" i]',
     '[contenteditable="true"][aria-label*="标题"]',
   ];
 
@@ -96,8 +268,10 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       '.DraftEditor-editorContainer [contenteditable="true"]',
       '.public-DraftEditor-content[contenteditable="true"]',
       '[data-testid="articleBodyEditor"] [contenteditable="true"]',
-      '[contenteditable="true"][aria-label*="article"]',
+      '[contenteditable="true"][aria-label*="article" i]',
       '[contenteditable="true"][aria-label*="正文"]',
+      'main [contenteditable="true"][role="textbox"]',
+      '[role="main"] [contenteditable="true"][role="textbox"]',
     ];
     for (const selector of selectors) {
       const nodes = document.querySelectorAll(selector);
@@ -116,32 +290,62 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       '[data-testid="empty_state_button_text"], a[href*="/compose/articles/edit"], a[href*="/compose/articles/new"]',
     );
     if (direct instanceof HTMLElement) {
-      const host = direct.closest("a, button");
+      const host = direct.closest('a, button, [role="button"]');
       const target = host instanceof HTMLElement ? host : direct;
       const href = target instanceof HTMLAnchorElement ? target.href : "";
       return { href, click: () => target.click() };
     }
-    const createPattern = /^(?:write|write an article|new article|create article|撰写|写文章|写长文|新建文章|创建文章|作成)$/i;
-    const forbidden = /publish|post|reply|delete|发布|发帖|删除|公開/i;
-    const buttons = document.querySelectorAll("main a, main button, [role='main'] a, [role='main'] button");
-    for (const btn of buttons) {
+    const createPattern =
+      /^(?:write|write an article|new article|create article|create|compose|撰写|撰写文章|写文章|写长文|新建文章|创建文章|作成|記事を作成)$/i;
+    const ariaCreatePattern =
+      /(?:write\b|new article|create article|compose article|撰写|写文章|新建文章|创建文章|記事を作成)/i;
+    const forbidden = /publish|post|reply|delete|search|settings|grok|premium|发布|发帖|删除|搜索|设置|公開/i;
+    const clickable = document.querySelectorAll(
+      'main a, main button, main [role="button"], [role="main"] a, [role="main"] button, [role="main"] [role="button"]',
+    );
+    for (const btn of clickable) {
       if (!(btn instanceof HTMLElement)) continue;
+      if (btn.closest('[data-testid="SideNav_AccountSwitcher_Button"]')) continue;
       const label = (btn.getAttribute("aria-label") ?? "").trim();
       const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
       if (forbidden.test(label) || forbidden.test(text)) continue;
-      if (createPattern.test(label) || createPattern.test(text)) {
+      if (createPattern.test(label) || createPattern.test(text) || ariaCreatePattern.test(label)) {
         const href = btn instanceof HTMLAnchorElement ? btn.href : "";
         return { href, click: () => btn.click() };
+      }
+    }
+    const testIdBtn = document.querySelector(
+      'main [data-testid*="create" i], main [data-testid*="write" i], [role="main"] [data-testid*="create" i], [role="main"] [data-testid*="write" i]',
+    );
+    if (testIdBtn instanceof HTMLElement) {
+      const host = testIdBtn.closest('a, button, [role="button"]');
+      const target = host instanceof HTMLElement ? host : testIdBtn;
+      const label = `${target.getAttribute("aria-label") ?? ""} ${target.textContent ?? ""}`;
+      if (!forbidden.test(label)) {
+        const href = target instanceof HTMLAnchorElement ? target.href : "";
+        return { href, click: () => target.click() };
       }
     }
     return null;
   }
 
+  function placeCaretInside(target: HTMLElement): void {
+    target.focus();
+    const selection = window.getSelection();
+    if (!selection) return;
+    const leaf = target.querySelector('[data-block="true"]') ?? target.querySelector('[data-contents="true"]') ?? target;
+    const range = document.createRange();
+    range.selectNodeContents(leaf);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   function dispatchRichPaste(target: HTMLElement, html: string, plain: string): boolean {
+    placeCaretInside(target);
     const transfer = new DataTransfer();
     transfer.setData("text/html", html);
     transfer.setData("text/plain", plain);
-    target.focus();
     return !target.dispatchEvent(
       new ClipboardEvent("paste", {
         bubbles: true,
@@ -199,52 +403,117 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     const activeHandle = detectActiveXHandle();
     const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
     if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+      if (!payload.alreadySwitchedAccount) {
+        const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+        if (switcher instanceof HTMLElement) {
+          switcher.click();
+          const findMenu = (): HTMLElement | null => {
+            const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
+            if (logoutBtn instanceof HTMLElement) {
+              const host =
+                logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
+                logoutBtn.parentElement?.parentElement;
+              if (host instanceof HTMLElement) return host;
+            }
+            const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
+            for (const m of menus) {
+              if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) return m;
+            }
+            return null;
+          };
+          const menuDeadline = Date.now() + 2500;
+          while (Date.now() < menuDeadline && !findMenu()) {
+            await sleep(80);
+          }
+          const menu = findMenu();
+          if (menu) {
+            const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
+            for (const hdr of collapsed) {
+              if (hdr instanceof HTMLElement) hdr.click();
+            }
+            if (collapsed.length > 0) await sleep(180);
+            const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号/i;
+            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const handleRe = new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i");
+            const rows = menu.querySelectorAll('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]');
+            for (const row of rows) {
+              if (!(row instanceof HTMLElement)) continue;
+              const txt = (row.innerText || row.textContent || "").trim();
+              if (!txt || forbidden.test(txt)) continue;
+              if (handleRe.test(txt)) {
+                row.click();
+                return {
+                  ok: false,
+                  code: "account-mismatch",
+                  switchedAccount: true,
+                  reopenUrl: "https://x.com/compose/articles",
+                  activeHandle,
+                  draftUrl: location.href,
+                  detail: `Switching X account from @${activeHandle} to @${expected}…`,
+                };
+              }
+            }
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          }
+        }
+      }
       return {
         ok: false,
         code: "account-mismatch",
         activeHandle,
         draftUrl: location.href,
-        detail: `Active X session is @${activeHandle}, expected @${expected}. Switch accounts in X’s bottom-left menu and retry, or paste the copied article yourself.`,
+        detail: `Active X session is @${activeHandle}, expected @${expected}. Sign in or add @${expected} in X’s bottom-left account switcher and retry, or fill with @${activeHandle}.`,
       };
     }
 
     let titleEl = findTitle();
     let bodyEl = findBody(titleEl);
     if (!titleEl && !bodyEl && !payload.skipOpen) {
-      const write = findWriteControl();
-      if (!write) {
-        return {
-          ok: false,
-          code: "dom-changed",
-          ...(activeHandle ? { activeHandle } : {}),
-          draftUrl: location.href,
-          detail:
-            "X Articles editor isn’t on this page. This account may not have Articles access. Copy the article and paste it into Write.",
-        };
+      const deadline = Date.now() + 6000;
+      let write = findWriteControl();
+      while (!titleEl && !bodyEl && !write && Date.now() < deadline) {
+        await sleep(120);
+        titleEl = findTitle();
+        bodyEl = findBody(titleEl);
+        if (!titleEl && !bodyEl) {
+          write = findWriteControl();
+        }
       }
-      if (write.href && write.href !== location.href && /\/compose\/articles\/(?:edit|new)/.test(write.href)) {
-        return {
-          ok: false,
-          code: "dom-changed",
-          reopenUrl: write.href,
-          ...(activeHandle ? { activeHandle } : {}),
-          draftUrl: location.href,
-          detail: "Opening the X Articles editor.",
-        };
-      }
-      write.click();
-      await waitForSelector(editorReadySelector, 4000);
-      titleEl = findTitle();
-      bodyEl = findBody(titleEl);
       if (!titleEl && !bodyEl) {
-        return {
-          ok: false,
-          code: "dom-changed",
-          reopenUrl: "",
-          ...(activeHandle ? { activeHandle } : {}),
-          draftUrl: location.href,
-          detail: "Opening the X Articles editor.",
-        };
+        if (!write) {
+          return {
+            ok: false,
+            code: "dom-changed",
+            ...(activeHandle ? { activeHandle } : {}),
+            draftUrl: location.href,
+            detail:
+              "X Articles editor isn’t on this page. This account may not have Articles access. Copy the article and paste it into Write.",
+          };
+        }
+        if (write.href && write.href !== location.href && /\/compose\/articles\/(?:edit|new)/.test(write.href)) {
+          return {
+            ok: false,
+            code: "dom-changed",
+            reopenUrl: write.href,
+            ...(activeHandle ? { activeHandle } : {}),
+            draftUrl: location.href,
+            detail: "Opening the X Articles editor.",
+          };
+        }
+        write.click();
+        await waitForSelector(editorReadySelector, 6500);
+        titleEl = findTitle();
+        bodyEl = findBody(titleEl);
+        if (!titleEl && !bodyEl) {
+          return {
+            ok: false,
+            code: "dom-changed",
+            reopenUrl: "",
+            ...(activeHandle ? { activeHandle } : {}),
+            draftUrl: location.href,
+            detail: "Opening the X Articles editor.",
+          };
+        }
       }
     }
 
@@ -347,6 +616,9 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     const selectors = [
       '.DraftEditor-editorContainer [contenteditable="true"]',
       '.public-DraftEditor-content[contenteditable="true"]',
+      '[data-testid="articleBodyEditor"] [contenteditable="true"]',
+      'main [contenteditable="true"][role="textbox"]',
+      '[role="main"] [contenteditable="true"][role="textbox"]',
     ];
     for (const selector of selectors) {
       const nodes = document.querySelectorAll(selector);
@@ -357,6 +629,64 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
         return node;
       }
     }
+    return null;
+  }
+
+  function findCoverApplyButton(): HTMLElement | null {
+    const forbidden = /publish|post|delete|cancel|发布|发帖|删除|取消/i;
+    const direct = document.querySelector('[data-testid="applyButton"]');
+    if (direct instanceof HTMLElement) {
+      const label = `${direct.getAttribute("aria-label") ?? ""} ${direct.textContent ?? ""}`;
+      if (!forbidden.test(label)) return direct;
+    }
+    const dialogButtons = document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="button"]');
+    const okPattern = /^(?:apply|save|done|confirm|应用|保存|完成|确定)$/i;
+    for (const btn of dialogButtons) {
+      if (!(btn instanceof HTMLElement)) continue;
+      const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
+      const aria = (btn.getAttribute("aria-label") ?? "").trim();
+      if (forbidden.test(text) || forbidden.test(aria)) continue;
+      if (okPattern.test(text) || okPattern.test(aria)) return btn;
+    }
+    return null;
+  }
+
+  function countBodyVisuals(root: Element): number {
+    return root.querySelectorAll(
+      'img, video, figure, [data-testid*="media" i], [data-testid*="image" i], [role="progressbar"]',
+    ).length;
+  }
+
+  function placeCaretAtBlock(body: HTMLElement, block: Element | undefined): void {
+    const selection = window.getSelection();
+    if (selection && block) {
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      range.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    body.focus();
+  }
+
+  function findToolbarInsertButton(): HTMLElement | null {
+    const controls = document.querySelectorAll('button, [role="button"]');
+    const pattern = /^(?:insert|插入|挿入)$/i;
+    for (const el of controls) {
+      if (!(el instanceof HTMLElement)) continue;
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      const aria = (el.getAttribute("aria-label") ?? "").trim();
+      if (pattern.test(text) || pattern.test(aria)) return el;
+    }
+    return null;
+  }
+
+  function findInsertMediaFileInput(coverInput: Element | null): HTMLInputElement | null {
+    const all = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+      (el): el is HTMLInputElement => el instanceof HTMLInputElement,
+    );
+    const nonCover = all.find((el) => el !== coverInput && (el.accept === "" || el.accept.includes("image")));
+    if (nonCover) return nonCover;
     return null;
   }
 
@@ -374,11 +704,19 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       input.files = transfer.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      await sleep(250);
-      const apply = document.querySelector('[data-testid="applyButton"]');
-      if (apply instanceof HTMLElement) {
-        const label = `${apply.getAttribute("aria-label") ?? ""} ${apply.textContent ?? ""}`;
-        if (!/publish|post|发布|发帖|削除|删除/i.test(label)) apply.click();
+      const applyDeadline = Date.now() + 2000;
+      let applied = false;
+      while (Date.now() < applyDeadline) {
+        const apply = findCoverApplyButton();
+        if (apply) {
+          apply.click();
+          applied = true;
+          break;
+        }
+        await sleep(100);
+      }
+      if (applied) {
+        await sleep(350);
       }
       return { ok: true, draftUrl: location.href };
     }
@@ -388,30 +726,85 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the X Articles body for an inline image." };
     }
     const root = body.closest(".DraftEditor-root") ?? body.parentElement ?? body;
+    const beforeCount = countBodyVisuals(root);
     const blocks = root.querySelectorAll('[data-block="true"]');
     const index = typeof payload.blockIndex === "number" ? payload.blockIndex : blocks.length - 1;
     const block = blocks[Math.min(Math.max(index, 0), Math.max(0, blocks.length - 1))];
-    const selection = window.getSelection();
-    if (selection && block) {
-      const range = document.createRange();
-      range.selectNodeContents(block);
-      range.collapse(false);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-    body.focus();
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    const consumed = !body.dispatchEvent(
+    placeCaretAtBlock(body, block);
+
+    const pasteTransfer = new DataTransfer();
+    pasteTransfer.items.add(file);
+    const pasteConsumed = !body.dispatchEvent(
       new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
-        clipboardData: transfer,
+        clipboardData: pasteTransfer,
       }),
     );
-    await sleep(200);
-    const hasVisual = Boolean(root.querySelector("img, video"));
-    if (consumed || hasVisual) return { ok: true, draftUrl: location.href };
+    await sleep(320);
+    if (countBodyVisuals(root) > beforeCount) {
+      return { ok: true, draftUrl: location.href };
+    }
+
+    if (!pasteConsumed) {
+      placeCaretAtBlock(body, block);
+      const dropTransfer = new DataTransfer();
+      dropTransfer.items.add(file);
+      const dropTarget = block instanceof HTMLElement ? block : body;
+      const dropConsumed = !dropTarget.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dropTransfer,
+        }),
+      );
+      await sleep(320);
+      if (dropConsumed || countBodyVisuals(root) > beforeCount) {
+        return { ok: true, draftUrl: location.href };
+      }
+    }
+
+    const coverInput =
+      document.querySelector('[data-testid="fileInput"]') ??
+      document.querySelector('input[type="file"][accept*="image"]');
+    let inlineInput = findInsertMediaFileInput(coverInput);
+    if (!inlineInput) {
+      const insertBtn = findToolbarInsertButton();
+      if (insertBtn) {
+        insertBtn.click();
+        await sleep(220);
+        inlineInput = findInsertMediaFileInput(coverInput);
+        if (!inlineInput) {
+          const mediaMenuItems = document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="menu"] [role="button"]');
+          for (const item of mediaMenuItems) {
+            if (!(item instanceof HTMLElement)) continue;
+            const txt = (item.textContent ?? "").replace(/\s+/g, " ").trim();
+            if (/^(?:media|image|photo|媒体|图片|照片)$/i.test(txt)) {
+              const nestedInput = item.querySelector('input[type="file"]');
+              if (nestedInput instanceof HTMLInputElement) {
+                inlineInput = nestedInput;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (inlineInput) {
+      const fileTransfer = new DataTransfer();
+      fileTransfer.items.add(file);
+      inlineInput.files = fileTransfer.files;
+      inlineInput.dispatchEvent(new Event("change", { bubbles: true }));
+      inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(450);
+      if (countBodyVisuals(root) > beforeCount) {
+        return { ok: true, draftUrl: location.href };
+      }
+    }
+
+    if (pasteConsumed) {
+      return { ok: true, draftUrl: location.href };
+    }
     return {
       ok: false,
       draftUrl: location.href,
@@ -533,6 +926,60 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     const activeHandle = detectActiveXHandle();
     const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
     if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+      if (!payload.alreadySwitchedAccount) {
+        const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+        if (switcher instanceof HTMLElement) {
+          switcher.click();
+          const findMenu = (): HTMLElement | null => {
+            const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
+            if (logoutBtn instanceof HTMLElement) {
+              const host =
+                logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
+                logoutBtn.parentElement?.parentElement;
+              if (host instanceof HTMLElement) return host;
+            }
+            const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
+            for (const m of menus) {
+              if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) return m;
+            }
+            return null;
+          };
+          const menuDeadline = Date.now() + 2500;
+          while (Date.now() < menuDeadline && !findMenu()) {
+            await sleep(80);
+          }
+          const menu = findMenu();
+          if (menu) {
+            const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
+            for (const hdr of collapsed) {
+              if (hdr instanceof HTMLElement) hdr.click();
+            }
+            if (collapsed.length > 0) await sleep(180);
+            const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号/i;
+            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const handleRe = new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i");
+            const rows = menu.querySelectorAll('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]');
+            for (const row of rows) {
+              if (!(row instanceof HTMLElement)) continue;
+              const txt = (row.innerText || row.textContent || "").trim();
+              if (!txt || forbidden.test(txt)) continue;
+              if (handleRe.test(txt)) {
+                row.click();
+                return {
+                  ok: false,
+                  code: "account-mismatch",
+                  switchedAccount: true,
+                  reopenUrl: "https://x.com/compose/post",
+                  activeHandle,
+                  draftUrl: location.href,
+                  detail: `Switching X account from @${activeHandle} to @${expected}…`,
+                };
+              }
+            }
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          }
+        }
+      }
       return {
         ok: false,
         code: "account-mismatch",

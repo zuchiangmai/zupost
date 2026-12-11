@@ -8,6 +8,7 @@ import type {
 } from "../contracts/composer.ts";
 import type {
   ActiveDeliveryRun,
+  BrowserDiscoveredAccount,
   ChannelSessionInfo,
   ClippedSnippet,
   ExtensionRequest,
@@ -580,20 +581,62 @@ export async function readLocalMediaObjectUrl(cid: string): Promise<string | nul
   }
 }
 
+export async function readCachedBlobBytes(cid: string): Promise<Uint8Array | undefined> {
+  if (!cid || typeof caches === "undefined") return undefined;
+  try {
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    const hit = await store.match(localMediaCacheUrl(cid));
+    if (!hit) return undefined;
+    const buf = await hit.arrayBuffer();
+    return buf.byteLength > 0 ? new Uint8Array(buf) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function writeCachedBlobBytes(
+  cid: string,
+  bytes: Uint8Array,
+  mime: string,
+): Promise<void> {
+  if (!cid || bytes.byteLength === 0 || typeof caches === "undefined") return;
+  try {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const store = await caches.open(LOCAL_MEDIA_CACHE_NAME);
+    await store.put(
+      localMediaCacheUrl(cid),
+      new Response(new Blob([copy], { type: mime }), { headers: { "content-type": mime } }),
+    );
+  } catch {
+    return;
+  }
+}
+
 export async function fetchCityBlobBytes(
   cid: string,
   mime?: string,
   cityHost = "zuchiangmai.com",
 ): Promise<Uint8Array | undefined> {
   if (!cid) return undefined;
+  const cached = await readCachedBlobBytes(cid);
+  if (cached) return cached;
   if (hasChromeRuntime()) {
     const res = await sendExtensionRequest({
       type: "READ_CITY_BLOB",
       cid,
       ...(mime ? { mime } : {}),
     });
+    if (res.ok && "cachedInMediaStore" in res && res.cachedInMediaStore) {
+      const stored = await readCachedBlobBytes(cid);
+      if (stored) return stored;
+    }
     if (res.ok && "bytesBase64" in res && res.bytesBase64) {
-      return base64ToUint8Array(res.bytesBase64);
+      const decoded = base64ToUint8Array(res.bytesBase64);
+      if (decoded.byteLength > 0) {
+        void writeCachedBlobBytes(cid, decoded, res.mime || mime || "application/octet-stream");
+        return decoded;
+      }
     }
   }
   try {
@@ -602,7 +645,10 @@ export async function fetchCityBlobBytes(
     const resp = await fetch(url);
     if (!resp.ok) return undefined;
     const buf = await resp.arrayBuffer();
-    return buf.byteLength > 0 ? new Uint8Array(buf) : undefined;
+    if (buf.byteLength === 0) return undefined;
+    const bytes = new Uint8Array(buf);
+    void writeCachedBlobBytes(cid, bytes, resp.headers.get("content-type") || mime || "application/octet-stream");
+    return bytes;
   } catch {
     return undefined;
   }
@@ -705,8 +751,62 @@ export async function openChannelBrowserTab(url: string): Promise<void> {
 export async function probeChannelSessions(channels: readonly string[]): Promise<readonly ChannelSessionInfo[]> {
   const res = await sendExtensionRequest({ type: "PROBE_SESSIONS", channels });
   if (res.ok && "sessions" in res) return res.sessions;
-  const signedSet = new Set(["substack", "substack-note", "x-article", "x", "x-long", "linkedin", "linkedin-article"]);
-  return channels.map((ch) => ({ channel: ch, signedIn: signedSet.has(ch) }));
+  if (isDemoPreviewMode()) {
+    const signedSet = new Set(["substack", "substack-note", "x-article", "x", "x-long", "linkedin", "linkedin-article"]);
+    return channels.map((ch) => ({ channel: ch, signedIn: signedSet.has(ch) }));
+  }
+  return channels.map((ch) => ({ channel: ch, signedIn: false }));
+}
+
+export async function discoverPlatformAccounts(
+  familyId: string,
+  openTabIfMissing = false,
+): Promise<{
+  readonly signedIn: boolean;
+  readonly accounts: readonly BrowserDiscoveredAccount[];
+  readonly openedTab?: boolean;
+}> {
+  if (isDemoPreviewMode() && !hasChromeRuntime()) {
+    if (familyId === "x") {
+      return {
+        signedIn: true,
+        accounts: [
+          { familyId: "x", handle: "alex_personal", displayName: "Alex", kind: "primary", isActive: true },
+          { familyId: "x", handle: "4seasDeSoc", displayName: "4Seas", kind: "delegated", isActive: false },
+          { familyId: "x", handle: "ZuChiangMai", displayName: "ZuChiangMai", kind: "multi", isActive: false },
+        ],
+      };
+    }
+    if (familyId === "substack") {
+      return {
+        signedIn: true,
+        accounts: [
+          {
+            familyId: "substack",
+            handle: "zuchiangmai",
+            displayName: "ZuChiangMai",
+            kind: "publication",
+            isActive: true,
+            subtarget: "zuchiangmai",
+          },
+        ],
+      };
+    }
+    return { signedIn: false, accounts: [] };
+  }
+  const res = await sendExtensionRequest({
+    type: "DISCOVER_PLATFORM_ACCOUNTS",
+    familyId,
+    openTabIfMissing,
+  });
+  if (res.ok && "accounts" in res) {
+    return {
+      signedIn: res.signedIn,
+      accounts: res.accounts,
+      ...(res.openedTab ? { openedTab: true } : {}),
+    };
+  }
+  return { signedIn: false, accounts: [] };
 }
 
 export async function startDeliveryJob(job: PublishJob): Promise<ActiveDeliveryRun | null> {
