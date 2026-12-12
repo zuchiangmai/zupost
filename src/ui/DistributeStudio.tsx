@@ -618,7 +618,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       ) : null;
 
     if (focusFormat.isLongForm) {
-      const compat = formatCompat(focusFormat, locale);
+      const compat = prepareTogether && focusChannel === "substack"
+        ? t("dist.independentArticle")
+        : formatCompat(focusFormat, locale);
       const readMin = estimateReadMinutes(
         work.kind === "article" ? work.plainText : work.kind === "short" ? work.segments.map((s) => s.text).join(" ") : "",
       );

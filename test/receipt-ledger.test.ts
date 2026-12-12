@@ -167,3 +167,22 @@ test("a composer, profile or unrelated platform URL is never a publication recei
   assert.equal(receiptPermalink("substack", "https://city.substack.com/p/story"), "https://city.substack.com/p/story");
   assert.equal(receiptPermalink("linkedin", "https://www.linkedin.com/feed/"), undefined);
 });
+
+test("receipts with a named author must match the selected and observed publishing account", () => {
+  for (const [channel, link] of [
+    ["x", "https://x.com/Alice/status/123"],
+    ["x-article", "https://x.com/Alice/articles/123"],
+    ["x-long", "https://twitter.com/Alice/status/123"],
+    ["medium", "https://medium.com/@Alice/recap-abcdef123456"],
+  ] as const) {
+    assert.equal(receiptPermalink(channel, link, "@alice", "ALICE"), link);
+    assert.equal(receiptPermalink(channel, link, "@bob"), undefined);
+    assert.equal(receiptPermalink(channel, link, undefined, "@bob"), undefined);
+    assert.equal(receiptPermalink(channel, link, "alice", "bob"), undefined);
+  }
+  assert.equal(receiptPermalink("substack", "https://city.substack.com/p/story", "other"), undefined);
+  assert.equal(receiptPermalink("substack", "https://city.substack.com/p/story", "city.substack.com", "alice"),
+    "https://city.substack.com/p/story");
+  assert.equal(receiptPermalink("x-article", "https://x.com/i/articles/123", "@alice", "alice"),
+    "https://x.com/i/articles/123");
+});

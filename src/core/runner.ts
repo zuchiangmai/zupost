@@ -17,7 +17,7 @@ import {
 import { AdapterStopError, getComposerAdapter } from "../adapters/registry.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
-import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS } from "./channel-settings.ts";
+import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS, normalizeChannelHandle } from "./channel-settings.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { waitForTabComplete } from "./scripting-deadline.ts";
 
@@ -71,13 +71,26 @@ function inferHandleFromPublishedUrl(channel: ChannelId, url: string): string | 
   return undefined;
 }
 
-export function receiptPermalink(channel: ChannelId, candidate: string): string | undefined {
+export function receiptPermalink(
+  channel: ChannelId,
+  candidate: string,
+  expected?: string,
+  observed?: string,
+): string | undefined {
   try {
     const url = new URL(candidate);
     if (url.protocol !== "https:" || url.username || url.password) return undefined;
     url.hash = "";
     if (url.hostname !== "www.youtube.com") url.search = "";
-    return getComposerAdapter(channel)?.matchPublishedUrl?.(url.href);
+    const permalink = getComposerAdapter(channel)?.matchPublishedUrl?.(url.href);
+    if (!permalink) return undefined;
+    const named = inferHandleFromPublishedUrl(channel, permalink)?.toLowerCase();
+    const targets = channel === "substack" ? [expected] : [expected, observed];
+    if (named && targets.some((raw) => {
+      const handle = normalizeChannelHandle(channel, raw);
+      return handle && handle.toLowerCase() !== named;
+    })) return undefined;
+    return permalink;
   } catch {
     return undefined;
   }
@@ -448,9 +461,8 @@ export class SequentialRunner {
       const tab = await chrome.tabs.get(st.tabId).catch(() => undefined);
       candidate = tab?.url;
     }
-    const permalink = candidate && receiptPermalink(channel, candidate);
-    if (permalink && this.activeRun?.job.jobId === run.job.jobId) {
-      await this.recordPublished(channel, permalink);
+    if (candidate && this.activeRun?.states[channel] === st) {
+      await this.recordPublished(channel, candidate);
     }
     return this.activeRun;
   }
@@ -459,18 +471,22 @@ export class SequentialRunner {
     if (!url || !this.activeRun) return;
     const channel = this.tabToChannel.get(tabId);
     if (!channel) return;
-    if (this.activeRun.states[channel]?.state !== "draft-ready") return;
-    const matched = receiptPermalink(channel, url);
-    if (!matched) return;
-    await this.recordPublished(channel, matched);
+    const state = this.activeRun.states[channel];
+    if (state?.state !== "draft-ready" || state.tabId !== tabId) return;
+    await this.recordPublished(channel, url);
   }
 
-  private async recordPublished(channel: ChannelId, publishedUrl: string): Promise<void> {
+  private async recordPublished(channel: ChannelId, candidate: string): Promise<void> {
     if (!this.activeRun) return;
     const currentState = this.activeRun.states[channel];
-    if (currentState?.state === "published") return;
+    if (currentState?.state !== "draft-ready") return;
 
     const job = this.activeRun.job;
+    const expected = channel === "substack"
+      ? job.overrides?.[channel]?.destinationSubtarget
+      : job.expectedHandles?.[channel];
+    const publishedUrl = receiptPermalink(channel, candidate, expected, currentState.activeHandle);
+    if (!publishedUrl) return;
     const workTitle =
       job.work.kind === "article"
         ? job.work.title
@@ -485,7 +501,7 @@ export class SequentialRunner {
           : "";
 
     const activeHandle =
-      (currentState && "activeHandle" in currentState ? currentState.activeHandle : undefined) ??
+      currentState.activeHandle ??
       inferHandleFromPublishedUrl(channel, publishedUrl) ??
       this.handleCache.get(channel)?.handle;
     if (activeHandle) {
@@ -511,7 +527,7 @@ export class SequentialRunner {
       publishedAt: Date.now(),
     });
 
-    if (this.activeRun?.job.jobId !== job.jobId) return;
+    if (this.activeRun?.states[channel] !== currentState) return;
     this.patchState(channel, {
       state: "published",
       publishedUrl,
