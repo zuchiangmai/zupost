@@ -71,6 +71,18 @@ function inferHandleFromPublishedUrl(channel: ChannelId, url: string): string | 
   return undefined;
 }
 
+export function receiptPermalink(channel: ChannelId, candidate: string): string | undefined {
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    url.hash = "";
+    if (url.hostname !== "www.youtube.com") url.search = "";
+    return getComposerAdapter(channel)?.matchPublishedUrl?.(url.href);
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveEntityOwner(entityId: string): "city" | "delegated" | "me" {
   if (entityId.startsWith("entity:") || entityId.startsWith("city:")) return "city";
   if (entityId.startsWith("delegated:")) return "delegated";
@@ -428,21 +440,18 @@ export class SequentialRunner {
 
   async confirmChannelPublished(channel: ChannelId, explicitUrl?: string): Promise<ActiveDeliveryRun | null> {
     if (!this.activeRun) return null;
-    const st = this.activeRun.states[channel];
-    let resolvedUrl = explicitUrl?.trim() ?? "";
-    if (!resolvedUrl && st && st.state === "draft-ready") {
-      try {
-        const tab = await chrome.tabs.get(st.tabId);
-        resolvedUrl = tab.url ?? st.draftUrl;
-      } catch {
-        resolvedUrl = st.draftUrl;
-      }
+    const run = this.activeRun;
+    const st = run.states[channel];
+    if (st?.state !== "draft-ready") return run;
+    let candidate = explicitUrl?.trim();
+    if (!candidate) {
+      const tab = await chrome.tabs.get(st.tabId).catch(() => undefined);
+      candidate = tab?.url;
     }
-    if (!resolvedUrl) {
-      const adapter = getComposerAdapter(channel);
-      resolvedUrl = adapter?.composeUrl ?? `https://${this.activeRun.job.cityHost}`;
+    const permalink = candidate && receiptPermalink(channel, candidate);
+    if (permalink && this.activeRun?.job.jobId === run.job.jobId) {
+      await this.recordPublished(channel, permalink);
     }
-    await this.recordPublished(channel, resolvedUrl);
     return this.activeRun;
   }
 
@@ -450,8 +459,8 @@ export class SequentialRunner {
     if (!url || !this.activeRun) return;
     const channel = this.tabToChannel.get(tabId);
     if (!channel) return;
-    const adapter = getComposerAdapter(channel);
-    const matched = adapter?.matchPublishedUrl?.(url);
+    if (this.activeRun.states[channel]?.state !== "draft-ready") return;
+    const matched = receiptPermalink(channel, url);
     if (!matched) return;
     await this.recordPublished(channel, matched);
   }
@@ -485,6 +494,8 @@ export class SequentialRunner {
 
     const receiptRes = await this.onReceipt({
       cityHost: job.cityHost,
+      ...(job.cityDid ? { cityDid: job.cityDid } : {}),
+      viewerDid: job.authorDid,
       draftId: job.draftId,
       ...(this.activeRun.noteKey ? { noteKey: this.activeRun.noteKey } : {}),
       title: workTitle,
@@ -493,13 +504,14 @@ export class SequentialRunner {
       publishedUrl,
       ...(activeHandle ? { activeHandle } : {}),
       ...(job.entityId ? { entityId: job.entityId } : {}),
-      owner: resolveEntityOwner(job.entityId),
+      owner: job.owner ?? resolveEntityOwner(job.entityId),
       ...(job.eventId ? { eventId: job.eventId } : {}),
       ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),
       archiveDraftWhenComplete: false,
       publishedAt: Date.now(),
     });
 
+    if (this.activeRun?.job.jobId !== job.jobId) return;
     this.patchState(channel, {
       state: "published",
       publishedUrl,

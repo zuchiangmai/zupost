@@ -15,6 +15,15 @@ Multi-platform creator studio and draft composer Chrome extension (WXT + Manifes
   - **Bluesky**, **Instagram** (`4:5` carousel), **Reddit**, **Medium**, **Threads**, **Farcaster**
 - **Zero Credential Export**: Reuses your existing local Chrome login sessions without uploading cookies or tokens, and avoids `<all_urls>` or `debugger` permissions.
 
+## Preparing an event recap
+
+1. In Pol Post, open a generated event draft in ZuPost. Choose **Illustrated story** or **Edited transcript** in the editor. Each edition has its own local edits. A new Pol revision opens separately from earlier edits.
+2. Review images, captions and source materials. ZuPost uses explicit companion draft IDs. If an event has several speakers, open the speaker’s specific draft.
+3. Open **Distribute**, choose signed-in channels and prepare the drafts together. ZuPost renders SVG slides as PNG before handoff. Review and publish each draft on its platform.
+4. Check **Published** for the links. If ZuPost cannot detect a link, paste the published URL when prompted. Pending receipts stay in this browser and retry when the same city and viewer sync again.
+
+For an offline editor preview, serve the build directory as a local static site and open `/studio.html?demo=1&draft=event-story`. This preview uses sample material and simulated channels.
+
 ## Official Chrome Web Store Identity
 
 - **Extension ID**: `mjbnpdpglidodmhpfkealfefkohbkobc`

@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildResolvedDeckChapters,
+  collectDeckSlideImageMap,
   convertDeckToManuscript,
+  resolveDeckSlideFileRef,
   findMatchingCityDraftForDeck,
   formatDeckLangLabel,
   getDeckAvailableLangs,
   pickDefaultDeckLang,
 } from "../src/core/deck-article.ts";
+import { collectVenueCuratedAssets } from "../src/core/format-engine.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { normalizeCityAssetUrl } from "../src/core/pol-bridge.ts";
 
@@ -218,3 +221,39 @@ test("19-page deck with single slide-1 section distributes multiple slides acros
   const inlineImgMatches = converted.bodyHtml.match(/<img\b/gi) ?? [];
   assert.ok(inlineImgMatches.length >= 15, `expected >=15 inline images in bodyHtml, got ${inlineImgMatches.length}`);
 });
+
+for (const mime of ["application/pdf", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]) {
+  test("only rendered slide JPEGs are attached for a single " + mime + " document", async () => {
+    const doc = {
+      cid: "doc", mime, name: "File", size: 40, source: { kind: "url", url: "/doc" },
+    } as const;
+    const item = {
+      id: "deck", ref: "arc:deck", pool: "archive", kind: "deck", title: "Deck", docAsset: doc,
+      thumbCid: "doc", thumbMime: mime,
+    } as const;
+    const draft = {
+      id: "deck", format: "article", origin: "archive-deck", title: "Slides", lead: "", plainText: "First",
+      assets: [doc], mediaCount: 1, updatedAt: 1,
+      deckSections: [{ slide: 1, text: "First", timeMs: 0, imageCid: "doc" }],
+    } as const;
+    assert.deepEqual(resolveDeckSlideFileRef(item, draft), { cid: "doc", mime });
+    assert.equal(collectDeckSlideImageMap(item, draft).size, 0);
+    assert.deepEqual(collectVenueCuratedAssets(undefined, draft), []);
+    const calls: number[] = [];
+    const converted = await convertDeckToManuscript({
+      item, matchedDraft: draft,
+      openedDeck: {
+        count: 2, ratio: 0.75, slideTexts: new Map(),
+        async drawToCanvas() {},
+        async renderSlideJpeg(page) {
+          calls.push(page);
+          return { bytes: new Uint8Array([255, 216, page, 217]), width: 1280, height: 960 };
+        },
+        close() {},
+      },
+    });
+    assert.deepEqual(calls, [1, 2]);
+    assert.deepEqual(converted.attachedMedia.map((m) => m.asset.mime), ["image/jpeg", "image/jpeg"]);
+    assert.ok(!converted.bodyHtml.includes('data-cid="doc"'));
+  });
+}

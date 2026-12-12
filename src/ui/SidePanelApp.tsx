@@ -4,6 +4,7 @@ import type {
   CityIdentitySession,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ClippedSnippet } from "../contracts/messages.ts";
+import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
   EMPTY_CITY_SESSION,
@@ -18,6 +19,7 @@ import {
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
 import { buildRichClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
+import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { useLocale } from "./i18n.ts";
 
@@ -38,7 +40,7 @@ export function SidePanelApp(): ReactNode {
       fetchClippedSnippets(),
       fetchCityBridgeState(),
     ]);
-    setRun(nextRun);
+    setRun(nextRun && canAccessDelivery(nextRun.job, city.bundle.session) ? nextRun : null);
     setClips(nextClips);
     setCitySession(city.bundle.session);
     setMaterialCount(city.bundle.materials.length);
@@ -48,6 +50,7 @@ export function SidePanelApp(): ReactNode {
   useEffect(() => {
     void refresh();
     const unsub = subscribeCityBridgeUpdates((bundle) => {
+      setRun((prev) => prev && canAccessDelivery(prev.job, bundle.session) ? prev : null);
       setCitySession(bundle.session);
       setMaterialCount(bundle.materials.length);
       setCityConnected(Boolean(bundle.session.viewerDid));
@@ -251,20 +254,14 @@ export function SidePanelApp(): ReactNode {
                   {t("sp.openTab", { name: getComposerAdapter(nextChannel)?.label ?? nextChannel })}
                 </button>
                 {run.states[nextChannel]?.state === "draft-ready" ? (
-                  <button
-                    type="button"
-                    className="zp-ghost"
-                    style={{ width: "100%" }}
-                    onClick={() =>
-                      void sendExtensionRequest({ type: "CONFIRM_CHANNEL_PUBLISHED", channel: nextChannel }).then(
-                        () => void refresh(),
-                      )
-                    }
-                  >
-                    {finishedOrSkippedCount + 1 >= targets.length
-                      ? t("dist.confirmLast")
-                      : t("dist.confirmPublished")}
-                  </button>
+                  <PublicationConfirmation
+                    key={run.job.jobId + nextChannel}
+                    compact
+                    t={t}
+                    channel={nextChannel}
+                    last={finishedOrSkippedCount + 1 >= targets.length}
+                    onConfirmed={setRun}
+                  />
                 ) : null}
                 <button
                   type="button"

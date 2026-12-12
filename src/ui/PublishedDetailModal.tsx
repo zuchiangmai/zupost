@@ -271,6 +271,7 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
                     <ChannelBrandIcon familyOrChannel={r.platform} size="sm" />
                     <div style={{ minWidth: 0 }}>
                       <div className="zp-echo-plat-name">{label}</div>
+                      {r.pending ? <div className="zp-echo-plat-sub">{t("pub.pending")}</div> : null}
                       {handleText ? <div className="zp-echo-plat-sub">{handleText}</div> : null}
                     </div>
                   </div>

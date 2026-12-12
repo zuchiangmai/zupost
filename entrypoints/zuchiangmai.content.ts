@@ -6,6 +6,9 @@ import {
   parseOpenStudioBridgeMessage,
 } from "../src/core/city-bridge-parser.ts";
 
+import { cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
+import type { CityBridgeBundle } from "../src/contracts/composer.ts";
+
 export { parseDraft };
 
 const BRIDGE_CHANNEL = "zupost-city-bridge";
@@ -20,6 +23,7 @@ export default defineContentScript({
   runAt: "document_idle",
   main() {
     const pendingRpc = new Map<string, PendingRpc>();
+    let current: CityBridgeBundle | undefined;
     let seq = 0;
 
     document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
@@ -53,7 +57,11 @@ export default defineContentScript({
 
       if (msg.type === "ZUPOST_CITY_STATE") {
         const bundle = parseCityStatePayload(msg.payload);
-        if (!bundle) return;
+        if (!bundle || bundle.session.cityHost !== window.location.host) {
+          current = undefined;
+          return;
+        }
+        current = bundle;
 
         chrome.runtime
           .sendMessage({
@@ -72,6 +80,9 @@ export default defineContentScript({
       if (msg.type === "ZUPOST_OPEN_STUDIO") {
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
+        if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
+        if (parsed.bundle) current = parsed.bundle;
+        if ((parsed.draft?.edition || parsed.drafts?.some((draft) => draft.edition)) && !cityScopeKey(current?.session)) return;
         chrome.runtime
           .sendMessage({
             type: "OPEN_STUDIO",
@@ -79,7 +90,7 @@ export default defineContentScript({
             ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
             ...(parsed.draft ? { draft: parsed.draft } : {}),
             ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
-            ...(parsed.bundle ? { bundle: parsed.bundle } : {}),
+            ...(current ? { bundle: current } : {}),
             ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
           })
           .catch(() => {});
@@ -122,6 +133,12 @@ export default defineContentScript({
         return true;
       }
       if (rawMsg.type === "CITY_RPC_UPSERT_RECEIPT" && isRecord(rawMsg.payload)) {
+        const { cityHost, cityDid, viewerDid } = rawMsg.payload;
+        if (typeof cityDid !== "string" || typeof viewerDid !== "string" || cityHost !== window.location.host ||
+            !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid })) {
+          sendResponse({ ok: false, error: "Receipt belongs to a different city or user." });
+          return false;
+        }
         void callCityRpc("ZUPOST_UPSERT_RECEIPT", { payload: rawMsg.payload }).then(sendResponse);
         return true;
       }

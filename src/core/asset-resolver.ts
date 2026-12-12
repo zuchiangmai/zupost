@@ -110,6 +110,9 @@ export interface SerializedFileTransfer {
 }
 
 export async function serializeFileForPage(file: File): Promise<SerializedFileTransfer> {
+  if (/^image\/svg\+xml/i.test(file.type) || /\.svg$/i.test(file.name)) {
+    throw new Error("Render the slide as an image before preparing this draft.");
+  }
   return {
     name: file.name,
     mime: file.type || "application/octet-stream",

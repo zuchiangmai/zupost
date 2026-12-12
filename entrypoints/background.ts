@@ -18,12 +18,16 @@ import {
   mergeCityDraftLists,
   parseCityStatePayload,
   parseDraft,
+  parseSession,
   parseStudioHandoff,
   runOpenStudioHandoff,
 } from "../src/core/city-bridge-parser.ts";
+import { canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
 import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
 import {
+  createReceiptLedger,
   mergeLocalReceiptsIntoPosted,
+  visibleReceipts,
   type StoredLocalReceipt,
 } from "../src/core/receipt-ledger.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
@@ -310,19 +314,26 @@ async function upsertReceiptOnCityTab(
 ): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
   const tabs = await findCityTabs();
   const payload = {
-    draftId: req.draftId,
+    ...(req.draftId.length <= 128 ? { draftId: req.draftId } : {}),
+    cityHost: req.cityHost,
+    cityDid: req.cityDid,
+    viewerDid: req.viewerDid,
+    ...(req.title ? { title: req.title.slice(0, 300) } : {}),
+    ...(req.excerpt ? { text: req.excerpt.slice(0, 20000) } : {}),
     ...(req.noteKey ? { noteKey: req.noteKey } : {}),
     platform: req.channel,
     url: req.publishedUrl,
     ...(req.activeHandle ? { handle: req.activeHandle } : {}),
     ...(req.owner ? { owner: req.owner } : {}),
-    ...(req.eventId ? { event: req.eventId } : {}),
-    ...(req.sourceRefs ? { from: req.sourceRefs } : {}),
+    ...(req.eventId && req.eventId.length <= 600 ? { event: req.eventId } : {}),
+    from: [...new Set([...(req.sourceRefs ?? []), ...(req.draftId.length > 128 ? [req.draftId] : [])])]
+      .filter((ref) => ref.length <= 600).slice(0, 40),
     archiveDraft: Boolean(req.archiveDraftWhenComplete),
   };
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
     try {
+      if (!tab.url || new URL(tab.url).host !== req.cityHost) continue;
       const resp: unknown = await chrome.tabs.sendMessage(tab.id, {
         type: "CITY_RPC_UPSERT_RECEIPT",
         payload,
@@ -386,6 +397,12 @@ async function readLocalReceipts(): Promise<readonly StoredLocalReceipt[]> {
 export default defineBackground(() => {
   let handoffSeq = 0;
 
+  const ledger = createReceiptLedger({
+    read: readLocalReceipts,
+    write: (entries) => chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: entries }),
+    deliver: upsertReceiptOnCityTab,
+  });
+
   const runner = new SequentialRunner({
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
@@ -404,30 +421,15 @@ export default defineBackground(() => {
       return undefined;
     },
     onReceipt: async (req: UpsertReceiptRequest) => {
-      const prevList = await readLocalReceipts();
-      const fallbackKey = req.noteKey ?? `note-${req.draftId}`;
-      const cityResult = await upsertReceiptOnCityTab(req);
-      const noteKey = cityResult?.noteKey ?? fallbackKey;
-      const storedEntry: StoredLocalReceipt = { ...req, noteKey };
-      const nextList = [...prevList, storedEntry];
-      await chrome.storage.local.set({ [STORAGE_RECEIPTS_KEY]: nextList });
-
+      const result = await ledger.record(req);
+      const entries = await readLocalReceipts();
       const cityRaw = await chrome.storage.local.get(STORAGE_CITY_KEY);
-      const cached = cityRaw[STORAGE_CITY_KEY] as CachedCityPayload | undefined;
-      if (cached) {
-        const mergedPosted = mergeLocalReceiptsIntoPosted(cached.posted, nextList);
-        chrome.runtime
-          .sendMessage({
-            type: "CITY_STATE_UPDATED",
-            ...cached,
-            posted: mergedPosted,
-          })
-          .catch(() => {});
+      const cached = readCachedCityPayload(cityRaw[STORAGE_CITY_KEY]);
+      if (cached && sameCityScope(req, cached.session)) {
+        const posted = mergeLocalReceiptsIntoPosted(cached.posted, visibleReceipts(entries, cached.session));
+        chrome.runtime.sendMessage({ type: "CITY_STATE_UPDATED", ...cached, posted }).catch(() => {});
       }
-
-      if (cityResult) return cityResult;
-      const matchingCount = nextList.filter((item) => item.noteKey === noteKey).length;
-      return { noteKey, receiptCount: matchingCount };
+      return result;
     },
   });
 
@@ -486,6 +488,20 @@ export default defineBackground(() => {
   });
 
   async function handleRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
+    if (req.type === "START_DELIVERY" || req.type === "RETRY_CHANNEL" || req.type === "CONFIRM_CHANNEL_PUBLISHED" ||
+        req.type === "SKIP_CHANNEL" || req.type === "GET_DELIVERY_STATE" || req.type === "FOCUS_CHANNEL_TAB") {
+      const job = req.type === "START_DELIVERY" ? req.job : runner.getState()?.job;
+      if (job) {
+        const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+        const stored: unknown = raw[STORAGE_CITY_KEY];
+        const session = isRecord(stored) ? parseSession(stored.session) : null;
+        if (!canAccessDelivery(job, session ?? undefined)) {
+          return req.type === "GET_DELIVERY_STATE"
+            ? { ok: true, run: null }
+            : { ok: false, error: "Reconnect the original city and account to continue." };
+        }
+      }
+    }
     switch (req.type) {
       case "PING":
         return {
@@ -605,14 +621,15 @@ export default defineBackground(() => {
         return { ok: true, clips: next };
       }
       case "BRIDGE_SYNC_CITY": {
-        const [rawPrev, localReceipts] = await Promise.all([
-          chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
-          readLocalReceipts(),
-        ]);
+        const localReceipts = await ledger.retry(req.session);
+        const rawPrev = await chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]);
         const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
         const handoff = parseStudioHandoff(rawPrev[STORAGE_HANDOFF_KEY]);
         const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
-        const mergedDrafts = mergeCityDraftLists(prevCity?.drafts ?? [], normalizedDrafts);
+        const mergedDrafts = mergeCityDraftLists(
+          sameCityScope(req.session, prevCity?.session) ? prevCity?.drafts ?? [] : [],
+          normalizedDrafts,
+        );
         const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(req.materials, req.session.cityHost);
         const payload: CachedCityPayload = {
@@ -650,7 +667,7 @@ export default defineBackground(() => {
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
         const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
-        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
+        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
           ok: true,
@@ -688,7 +705,7 @@ export default defineBackground(() => {
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
         const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
-        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], localReceipts);
+        const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
           ok: true,

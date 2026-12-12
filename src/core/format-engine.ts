@@ -16,7 +16,8 @@ import type {
   ShortSegment,
   VideoWork,
 } from "../contracts/composer.ts";
-import { stripExtensionLocalImagesFromHtml } from "./article-figures.ts";
+import { cityArticleContent } from "./city-article.ts";
+import { extractInlineFiguresFromHtml, stripExtensionLocalImagesFromHtml } from "./article-figures.ts";
 
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
 
@@ -207,14 +208,27 @@ function deduplicateAssets(assets: readonly AssetRef[], excluded?: ReadonlySet<s
 }
 
 export function isIllustratedDeckDraft(draft: CityDraftSummary): boolean {
-  return Boolean(draft.deckSections && draft.deckSections.length > 0);
+  return draft.edition === "story" || draft.origin === "archive-deck" || Boolean(draft.deckSections?.length);
+}
+
+function areCompanionDrafts(a: CityDraftSummary, b: CityDraftSummary): boolean {
+  if (a.id === b.id) return false;
+  if ((a.pairedDraftId && a.pairedDraftId !== b.id) || (b.pairedDraftId && b.pairedDraftId !== a.id)) return false;
+  if (a.eventId && b.eventId && a.eventId !== b.eventId) return false;
+  if (a.entityId && b.entityId && a.entityId !== b.entityId) return false;
+  if (a.owner && b.owner && a.owner !== b.owner) return false;
+  if (!a.edition && !b.edition) return true;
+  return Boolean(a.edition && b.edition && a.edition !== b.edition && a.eventId && a.eventId === b.eventId &&
+    a.pairedDraftId === b.id && b.pairedDraftId === a.id);
 }
 
 export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): readonly VenueDraftPair[] {
   if (drafts.length === 0) return [];
   const byId = new Map<string, CityDraftSummary>();
+  const reverse = new Map<string, CityDraftSummary | null>();
   for (const d of drafts) {
     byId.set(d.id, d);
+    if (d.pairedDraftId) reverse.set(d.pairedDraftId, reverse.has(d.pairedDraftId) ? null : d);
   }
 
   const visited = new Set<string>();
@@ -223,28 +237,11 @@ export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): reado
   for (const draft of drafts) {
     if (visited.has(draft.id)) continue;
 
-    let partner: CityDraftSummary | undefined;
-    if (draft.pairedDraftId) {
-      const candidate = byId.get(draft.pairedDraftId);
-      if (candidate && candidate.id !== draft.id && !visited.has(candidate.id)) {
-        partner = candidate;
-      }
-    }
-    if (!partner) {
-      partner = drafts.find(
-        (other) => other.id !== draft.id && !visited.has(other.id) && other.pairedDraftId === draft.id,
-      );
-    }
-    if (!partner && draft.eventId) {
-      const draftIsDeck = isIllustratedDeckDraft(draft);
-      partner = drafts.find(
-        (other) =>
-          other.id !== draft.id &&
-          !visited.has(other.id) &&
-          other.eventId === draft.eventId &&
-          isIllustratedDeckDraft(other) !== draftIsDeck,
-      );
-    }
+    const candidate = draft.pairedDraftId ? byId.get(draft.pairedDraftId) : reverse.get(draft.id);
+    const partner = candidate && !visited.has(candidate.id) &&
+      (candidate.pairedDraftId || reverse.get(candidate.id) === draft) && areCompanionDrafts(draft, candidate)
+        ? candidate
+        : undefined;
 
     visited.add(draft.id);
     if (partner) visited.add(partner.id);
@@ -267,7 +264,7 @@ export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): reado
       }
     } else if (isIllustratedDeckDraft(draft)) {
       deckDraft = draft;
-      if (draft.format === "article" && draft.plainText.trim().length > 0) {
+      if (!draft.edition && draft.format === "article" && draft.plainText.trim().length > 0) {
         articleDraft = draft;
       }
     } else {
@@ -303,14 +300,15 @@ export function resolveVenueDraftPair(
   if (pairs.length === 0) return null;
 
   if (targetDraftId) {
-    const cleanTarget = targetDraftId.startsWith("city:") ? targetDraftId.slice(5) : targetDraftId;
+    const cleanTarget = targetDraftId.startsWith("city:") && !drafts.some((d) => d.id === targetDraftId)
+      ? targetDraftId.slice(5) : targetDraftId;
     const hit = pairs.find(
       (p) =>
         p.articleDraft?.id === cleanTarget ||
         p.deckDraft?.id === cleanTarget ||
         p.primary.id === cleanTarget,
     );
-    if (hit) {
+    if (hit && (!targetEventId || hit.eventId === targetEventId)) {
       const pickedDeck = hit.deckDraft?.id === cleanTarget && hit.articleDraft?.id !== cleanTarget;
       const primary = pickedDeck ? (hit.deckDraft ?? hit.primary) : (hit.articleDraft ?? hit.primary);
       return {
@@ -319,14 +317,11 @@ export function resolveVenueDraftPair(
         activeVariant: pickedDeck ? "deck" : "article",
       };
     }
+    return null;
   }
 
-  if (targetEventId) {
-    const byEvent = pairs.find((p) => p.eventId === targetEventId);
-    if (byEvent) return byEvent;
-  }
-
-  return pairs[0] ?? null;
+  const matches = targetEventId ? pairs.filter((p) => p.eventId === targetEventId) : pairs;
+  return matches.length === 1 ? matches[0] ?? null : null;
 }
 
 export function collectVenueCuratedAssets(
@@ -359,7 +354,7 @@ export function collectVenueCuratedAssets(
   if (articleDraft?.assets) {
     raw.push(...articleDraft.assets);
   }
-  return deduplicateAssets(raw);
+  return deduplicateAssets(raw.filter((asset) => asset.mime.toLowerCase().startsWith("image/")));
 }
 
 export function selectBestAspectSource(ref: AssetRef, preferred?: AspectSlot): AssetSource {
@@ -1030,16 +1025,18 @@ export function resolveDeliveryForChannel(
 }
 
 export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueComposer {
-  const articleSource = pair.articleDraft ?? pair.primary;
-  const deckSource = pair.deckDraft ?? (pair.primary.deckSections ? pair.primary : undefined);
+  const structured = pair.primary.articleBlocks?.length ? cityArticleContent(pair.primary) : undefined;
+  const independent = Boolean(structured || pair.primary.edition);
+  const articleSource = independent ? pair.primary : pair.articleDraft ?? pair.primary;
+  const deckSource = independent ? undefined : pair.deckDraft ?? (pair.primary.deckSections ? pair.primary : undefined);
   const deckSections = deckSource?.deckSections ?? [];
 
   const title = (articleSource.title || deckSource?.title || "").trim();
   const lead = (articleSource.lead || deckSource?.lead || "").trim();
 
   const plainText =
-    pair.articleDraft && pair.articleDraft.plainText.trim().length > 0
-      ? pair.articleDraft.plainText.trim()
+    (independent || pair.articleDraft) && articleSource.plainText.trim().length > 0
+      ? articleSource.plainText.trim()
       : deckSections.length > 0
         ? deckSections
             .map((s) => s.text.trim())
@@ -1047,13 +1044,19 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
             .join("\n\n")
         : articleSource.plainText.trim();
 
-  const { cleanHtml, blockCount } = manuscriptToCleanHtml(plainText, title);
-  const curatedAssets = collectVenueCuratedAssets(pair.articleDraft, deckSource);
-  const cover = curatedAssets[0];
+  const fallback = manuscriptToCleanHtml(plainText, title);
+  const curatedAssets = structured?.assets ?? collectVenueCuratedAssets(articleSource, deckSource);
+  const extracted = structured ? extractInlineFiguresFromHtml({
+    rawHtml: structured.bodyHtml,
+    fallbackHtml: fallback.cleanHtml,
+    attachedMedia: curatedAssets,
+  }) : undefined;
+  const { cleanHtml, blockCount } = extracted ?? fallback;
+  const cover = structured ? undefined : curatedAssets[0];
 
   const inlinePool = curatedAssets.length > 1 ? curatedAssets.slice(1) : curatedAssets;
   const maxBlock = Math.max(0, blockCount - 1);
-  const figures: ArticleFigure[] = inlinePool.map((asset, idx) => {
+  const figures: readonly ArticleFigure[] = extracted?.figures ?? inlinePool.map((asset, idx) => {
     const spacedIndex =
       maxBlock === 0
         ? 0
@@ -1065,7 +1068,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
   });
 
   const sourceRefSet = new Set<string>();
-  for (const r of pair.articleDraft?.fromRefs ?? []) sourceRefSet.add(r);
+  for (const r of articleSource.fromRefs ?? []) sourceRefSet.add(r);
   for (const r of deckSource?.fromRefs ?? []) sourceRefSet.add(r);
   for (const r of collectAssetRefs(curatedAssets)) sourceRefSet.add(r);
   const sourceRefs = [...sourceRefSet];
@@ -1147,7 +1150,7 @@ export function buildVenuePublishJob(input: {
     targets,
     session,
     surface = "studio",
-    relayCanonical = true,
+    relayCanonical = !input.hydrated.pair.primary.edition,
     redditSub,
     substackPub,
   } = input;
@@ -1189,8 +1192,10 @@ export function buildVenuePublishJob(input: {
     origin: "extension",
     surface,
     cityHost: session.cityHost || "zuchiangmai.com",
+    ...(session.cityDid ? { cityDid: session.cityDid } : {}),
     authorDid: session.viewerDid || "did:zu:local",
-    entityId: session.activeEntityId,
+    entityId: hydrated.pair.primary.entityId ?? session.activeEntityId,
+    owner: hydrated.pair.primary.owner ?? session.activeEntityKind,
     expectedHandles: session.expectedHandles,
     draftId: hydrated.draftId,
     ...(hydrated.eventId ? { eventId: hydrated.eventId } : {}),

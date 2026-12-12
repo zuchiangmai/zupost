@@ -63,6 +63,18 @@ export interface CityDeckSection {
 
 export type CityDeckSectionSummary = CityDeckSection;
 
+export interface CityArticleBlock {
+  readonly kind: "heading" | "paragraph" | "quote" | "image" | "divider";
+  readonly text?: string;
+  readonly level?: number;
+  readonly caption?: string;
+  readonly cite?: string;
+  readonly slide?: number;
+  readonly timeLabel?: string;
+  readonly width?: "column" | "wide";
+  readonly assetCids?: readonly string[];
+}
+
 export interface CityDraftSummary {
   readonly id: string;
   readonly format: "article" | "short";
@@ -79,12 +91,15 @@ export interface CityDraftSummary {
   readonly articleLangs?: readonly string[];
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
+  readonly edition?: "story" | "manuscript";
+  readonly articleBlocks?: readonly CityArticleBlock[];
   readonly pairedDraftId?: string;
   readonly mediaCount: number;
   readonly updatedAt: number;
 }
 
 export interface CityPostedReceipt {
+  readonly pending?: boolean;
   readonly platform: ChannelId;
   readonly url: string;
   readonly handle?: string;
@@ -199,6 +214,7 @@ export type AssetSource =
   | { readonly kind: "stream"; readonly streamId: string };
 
 export interface AssetRef {
+  readonly alt?: string;
   readonly cid: string;
   readonly name: string;
   readonly mime: string;
@@ -293,6 +309,8 @@ export interface PublishJob {
   readonly origin: JobOrigin;
   readonly surface?: ExtensionSurface;
   readonly cityHost: string;
+  readonly cityDid?: string;
+  readonly owner?: "me" | "city" | "delegated";
   readonly authorDid: string;
   readonly entityId: string;
   readonly expectedHandles?: Readonly<Partial<Record<ChannelId, string>>>;
@@ -341,6 +359,8 @@ export type ChannelRunState =
   | { readonly state: "stopped"; readonly code: ChannelStopCode; readonly detail: string; readonly activeHandle?: string };
 
 export interface UpsertReceiptRequest {
+  readonly cityDid?: string;
+  readonly viewerDid?: string;
   readonly cityHost: string;
   readonly draftId: string;
   readonly noteKey?: string;

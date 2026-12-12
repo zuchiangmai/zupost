@@ -2339,6 +2339,31 @@ a {
   box-shadow: 0 2px 10px rgba(26, 34, 43, 0.06);
 }
 
+.zp-confirm-link {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+
+figure[data-zupost-image] {
+  margin: 22px 0;
+}
+
+figure[data-zupost-image] img {
+  margin: 0 auto 8px;
+}
+
+figure[data-zupost-image] img[data-width="wide"] {
+  width: 100%;
+}
+
+figure[data-zupost-image] figcaption {
+  color: var(--zp-ink-3);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .zp-rail-channels-box {
   padding: 10px 4px 6px;
   margin-bottom: 6px;
