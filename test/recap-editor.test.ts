@@ -4,7 +4,7 @@ import { Window } from "happy-dom";
 import { generateHTML, generateJSON } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { ArticleImageNode } from "../src/ui/article-image.ts";
-import { cityArticleContent, persistableBodyHtml } from "../src/core/city-article.ts";
+import { cityArticleContent, persistableBodyHtml, previewBodyHtml } from "../src/core/city-article.ts";
 import { extractInlineFiguresFromHtml } from "../src/core/article-figures.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 
@@ -21,8 +21,24 @@ test("opening an illustrated story in Tiptap and reopening the edit preserves bo
     assert.ok(draft);
     const content = cityArticleContent(draft);
     const initial = generateHTML(generateJSON(content.bodyHtml, extensions), extensions);
-    const edit = persistableBodyHtml(initial.replace("断网之后", "Edited"));
+    const editor = win.document.createElement("article");
+    win.document.body.appendChild(editor);
+    const renderPending = (html: string) => {
+      assert.doesNotMatch(html, /zupost\.local/);
+      editor.innerHTML = html;
+      const images = Array.from(editor.querySelectorAll("img"));
+      assert.deepEqual(images.map((img) => img.getAttribute("data-cid")), ["cid-p5", "cid-p6"]);
+      assert.equal(images.some((img) => img.hasAttribute("src")), false);
+    };
+    renderPending(initial);
+    const live = initial.replaceAll("<img ", '<img src="blob:preview" ');
+    const edit = persistableBodyHtml(live.replace("断网之后", "Edited"));
+    const legacy = edit.replaceAll("<img ", '<img src="https://zupost.local/media/preview" ');
+    renderPending(previewBodyHtml(legacy, []));
+    editor.innerHTML = previewBodyHtml(legacy, content.assets.map((asset) => ({ asset, previewUrl: "blob:" + asset.cid })));
+    assert.deepEqual(Array.from(editor.querySelectorAll("img"), (img) => img.getAttribute("src")), ["blob:cid-p5", "blob:cid-p6"]);
     const restored = generateHTML(generateJSON(edit, extensions), extensions);
+    renderPending(restored);
     assert.equal(restored, edit);
     assert.equal(restored.match(/<figcaption>/g)?.length, 2);
     assert.equal(restored.match(/<img /g)?.length, 2);

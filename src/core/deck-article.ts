@@ -15,6 +15,7 @@ import {
   fetchCityThumbnail,
   localMediaCacheUrl,
   normalizeCityAssetUrl,
+  readLocalMediaObjectUrl,
   storeLocalMediaBytes,
 } from "./pol-bridge.ts";
 
@@ -556,8 +557,9 @@ export async function resolveSlideVisualUrl(
       return asset.source.url;
     }
   }
-  const directFallback =
-    asset.source.kind === "url" ? normalizeCityAssetUrl(asset.source.url, cityHost) : null;
+  const directFallback = asset.source.kind !== "url" ? null
+    : asset.source.url.startsWith("https://zupost.local/") ? await readLocalMediaObjectUrl(asset.cid)
+    : normalizeCityAssetUrl(asset.source.url, cityHost);
   const thumb = await withTimeout(fetchCityThumbnail(asset.cid, asset.mime, maxDim), timeoutMs, null);
   if (thumb) return thumb;
   return directFallback;

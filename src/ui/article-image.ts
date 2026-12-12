@@ -22,7 +22,7 @@ export const ArticleImageNode = Node.create({
       {
         tag: "figure[data-zupost-image]",
         getAttrs: (element) => {
-          const img = element.querySelector("img[src]");
+          const img = element.querySelector("img[data-cid], img[src]");
           if (!img) return false;
           const attributes: Record<string, string> = {};
           for (const key of ["src", "alt", "title", "data-cid", "data-caption", "data-slide", "data-width"]) {
@@ -32,6 +32,7 @@ export const ArticleImageNode = Node.create({
           return attributes;
         },
       },
+      { tag: "img[data-cid]" },
       { tag: "img[src]" },
     ];
   },

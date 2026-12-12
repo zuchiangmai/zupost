@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AssetRef, PublishJob } from "../src/contracts/composer.ts";
 import { prepareSlideImages } from "../src/core/recap-media.ts";
-import { serializeFileForPage } from "../src/core/asset-resolver.ts";
+import { resolveSlideVisualUrl } from "../src/core/deck-article.ts";
+import { localMediaCacheUrl, resolveMaterialPreviewUrl } from "../src/core/pol-bridge.ts";
+import { resolveAssetToFile, serializeFileForPage } from "../src/core/asset-resolver.ts";
 
 const slide: AssetRef = {
   cid: "slide-1", name: "Slide.svg", fromRef: "arc:talk", alt: "Slide 1", mime: "image/svg+xml",
@@ -43,4 +45,31 @@ test("one SVG becomes one local PNG across every placement and override while re
 test("failed rendering and raw SVG files never go through a platform transfer", async () => {
   await assert.rejects(() => prepareSlideImages(job, async () => { throw new Error("broken"); }));
   await assert.rejects(() => serializeFileForPage(new File(["<svg/>"], "s.svg", { type: "image/svg+xml" })));
+});
+
+test("an absent local cache key never becomes a preview or external file request", async () => {
+  const missing: AssetRef = {
+    ...photo, cid: "local-miss", source: { kind: "url", url: localMediaCacheUrl("local-miss") },
+  };
+  const fetchBefore = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    throw new Error("Unexpected external request");
+  };
+  try {
+    await assert.rejects(() => resolveAssetToFile(missing));
+    assert.equal(calls, 0);
+    const bridged = await resolveAssetToFile(missing, undefined, {
+      readBlobBytes: async () => new Uint8Array([1, 2, 3]),
+    });
+    assert.equal(bridged.size, 3);
+    assert.equal(await resolveSlideVisualUrl(1, new Map([[1, missing]])), null);
+    assert.equal(await resolveMaterialPreviewUrl({
+      id: "photo", ref: "arc:photo", kind: "image", pool: "archive", title: "Photo", asset: missing,
+    }), null);
+    assert.equal(calls, 0);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
 });

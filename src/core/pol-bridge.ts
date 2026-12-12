@@ -731,6 +731,7 @@ export async function resolveMaterialPreviewUrl(
   }
   if (src?.kind === "url" && src.url) {
     const normalized = normalizeCityAssetUrl(src.url, cityHost);
+    if (normalized.startsWith("https://zupost.local/")) return null;
     if (normalized.startsWith("https://") || normalized.startsWith("http://")) {
       return normalized;
     }

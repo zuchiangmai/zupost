@@ -96,10 +96,13 @@ test("the editor receives placed media and saves stable CIDs instead of transien
   assert.match(bodyHtml, /<p>.*<img .*data-cid="photo".*data-width="wide".*<blockquote>/);
   assert.equal(assets[0]?.mime, "image/webp");
   assert.equal(assets.length, 1);
-  const withPreview = bodyHtml.replace(/src="[^"]+"/, 'src="data:image/png;base64,large"');
+  assert.doesNotMatch(bodyHtml, /zupost\.local/);
+  const withPreview = bodyHtml.replace("<img ", '<img src="data:image/png;base64,large" ');
   assert.equal(persistableBodyHtml(withPreview), bodyHtml);
   assert.equal(persistableBodyHtml('<img src="blob:id" data-cid="pic"><p>My text</p>'),
-    '<img src="https://zupost.local/media/pic" data-cid="pic"><p>My text</p>');
+    '<img data-cid="pic"><p>My text</p>');
+  assert.equal(persistableBodyHtml('<img data-cid="pic" src="https://zupost.local/media/pic">'),
+    '<img data-cid="pic">');
 });
 
 test("single-sided legacy pairs require an unambiguous origin and deck before sections arrive", () => {

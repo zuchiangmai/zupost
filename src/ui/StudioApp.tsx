@@ -24,6 +24,7 @@ import {
   cityArticleContent,
   cityDraftSource,
   persistableBodyHtml,
+  previewBodyHtml,
   type CityDraftSource,
 } from "../core/city-article.ts";
 import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
@@ -159,8 +160,9 @@ function loadLocalDrafts(): LocalDraftRecord[] {
         typeof item === "object" &&
         item !== null &&
         typeof (item as LocalDraftRecord).id === "string" &&
+        typeof (item as LocalDraftRecord).bodyHtml === "string" &&
         typeof (item as LocalDraftRecord).title === "string",
-    );
+    ).map((record) => ({ ...record, bodyHtml: previewBodyHtml(record.bodyHtml, []) }));
   } catch {
     return [];
   }
@@ -1583,7 +1585,7 @@ export function StudioApp(): ReactNode {
           locale={locale}
           draftTitle={title}
           draftLead={lead}
-          draftHtml={bodyHtml}
+          draftHtml={previewBodyHtml(bodyHtml, attachedMedia)}
           work={currentWork}
           coverMedia={coverMedia}
           attachedMedia={attachedMedia}

@@ -78,7 +78,7 @@ export async function resolveAssetToFile(
       return new File([copy], ref.name, { type: ref.mime });
     }
   }
-  if (chosen.kind !== "url") {
+  if (chosen.kind !== "url" || chosen.url.startsWith(LOCAL_MEDIA_URL_PREFIX)) {
     throw new Error(`Couldn’t load media "${ref.name}".`);
   }
   const response = await fetch(chosen.url);
