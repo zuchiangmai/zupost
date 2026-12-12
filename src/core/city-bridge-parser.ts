@@ -2,6 +2,7 @@ import type {
   AspectSlot,
   AssetRef,
   AssetSource,
+  CityArticleBlock,
   CityBridgeBundle,
   CityDeckSection,
   CityDraftSummary,
@@ -14,6 +15,7 @@ import type {
   CityPostedNote,
   CityPostedReceipt,
 } from "../contracts/composer.ts";
+import { sameCityScope } from "./city-scope.ts";
 import type { StudioHandoffState } from "../contracts/messages.ts";
 
 const VALID_ASPECT_SLOTS: ReadonlySet<string> = new Set([
@@ -160,6 +162,7 @@ export function parseAsset(raw: unknown): AssetRef | undefined {
   const aspectCrops = parseAspectCrops(raw.aspectCrops);
   return {
     cid: raw.cid,
+    ...(typeof raw.alt === "string" && raw.alt.trim() ? { alt: raw.alt } : {}),
     name,
     mime: raw.mime,
     size: typeof raw.size === "number" && Number.isFinite(raw.size) ? raw.size : 0,
@@ -200,6 +203,30 @@ export function parseDeckSection(raw: unknown): CityDeckSection | null {
     ...(paragraphs && paragraphs.length > 0 ? { paragraphs } : {}),
     ...(typeof raw.imageCid === "string" && raw.imageCid.length > 0 ? { imageCid: raw.imageCid } : {}),
     ...(typeof raw.imageMime === "string" && raw.imageMime.length > 0 ? { imageMime: raw.imageMime } : {}),
+  };
+}
+
+function parseArticleBlock(raw: unknown): CityArticleBlock | null {
+  if (!isRecord(raw)) return null;
+  const { kind, text, level, caption, cite, slide, timeLabel, width } = raw;
+  if (kind !== "paragraph" && kind !== "heading" && kind !== "image" && kind !== "quote" && kind !== "divider") {
+    return null;
+  }
+  const assetCids = Array.isArray(raw.assetCids)
+    ? raw.assetCids.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0)
+    : [];
+  if (kind === "image" && !assetCids.length) return null;
+  if (kind !== "image" && kind !== "divider" && typeof text !== "string") return null;
+  return {
+    kind,
+    ...(typeof text === "string" ? { text } : {}),
+    ...(typeof level === "number" && Number.isInteger(level) && level > 0 && level <= 3 ? { level } : {}),
+    ...(typeof caption === "string" ? { caption } : {}),
+    ...(typeof cite === "string" ? { cite } : {}),
+    ...(typeof slide === "number" && Number.isSafeInteger(slide) && slide > 0 ? { slide } : {}),
+    ...(typeof timeLabel === "string" ? { timeLabel } : {}),
+    ...(width === "wide" || width === "column" ? { width } : {}),
+    ...(assetCids.length > 0 ? { assetCids } : {}),
   };
 }
 
@@ -254,13 +281,13 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     }
   }
 
+  const articleBlocks = Array.isArray(raw.articleBlocks)
+    ? raw.articleBlocks.map(parseArticleBlock).filter((b): b is CityArticleBlock => b !== null)
+    : [];
   const rawPlain = typeof raw.plainText === "string" ? raw.plainText : "";
-  const plainText =
-    rawPlain.length > 0
-      ? rawPlain
-      : deckSections && deckSections.length > 0
-        ? deckSections.map((s) => s.text.trim()).filter(Boolean).join("\n\n")
-        : "";
+  const plainText = rawPlain ||
+    articleBlocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") ||
+    deckSections?.map((s) => s.text.trim()).filter(Boolean).join("\n\n") || "";
 
   return {
     id: raw.id,
@@ -278,6 +305,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(articleLangs && articleLangs.length > 0 ? { articleLangs } : {}),
     ...(assetCids && assetCids.length > 0 ? { assetCids } : {}),
     ...(assets && assets.length > 0 ? { assets } : {}),
+    ...(raw.edition === "story" || raw.edition === "manuscript" ? { edition: raw.edition } : {}),
+    ...(articleBlocks.length ? { articleBlocks } : {}),
     ...(pairedDraftId ? { pairedDraftId } : {}),
     mediaCount: typeof raw.mediaCount === "number" && Number.isFinite(raw.mediaCount) ? raw.mediaCount : uniqueMediaCids.size,
     updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
@@ -340,6 +369,7 @@ export function parsePosted(raw: unknown): CityPostedNote | null {
         .map((r) => ({
           platform: String(r.platform),
           url: String(r.url),
+          ...(r.pending === true ? { pending: true } : {}),
           ...(typeof r.handle === "string" ? { handle: r.handle } : {}),
           ...(r.owner === "city" || r.owner === "me" || r.owner === "delegated" ? { owner: r.owner } : {}),
         }))
@@ -526,8 +556,9 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
         ? nested.clipText
         : undefined;
 
-  const eventId = explicitEventId ?? draft?.eventId ?? drafts?.[0]?.eventId;
-  const draftId = explicitDraftId ?? draft?.id ?? drafts?.[0]?.id;
+  const single = drafts?.length === 1 ? drafts[0] : undefined;
+  const eventId = explicitEventId ?? draft?.eventId ?? single?.eventId;
+  const draftId = explicitDraftId ?? draft?.id ?? single?.id;
 
   return {
     ...(eventId ? { eventId } : {}),
@@ -551,7 +582,8 @@ export function mergeCityDraftLists(
   for (const raw of incoming) {
     const parsed = parseDraft(raw) ?? raw;
     const prev = byId.get(parsed.id);
-    if (!prev) {
+    if (prev && prev.updatedAt > parsed.updatedAt) continue;
+    if (!prev || parsed.edition || parsed.articleBlocks) {
       byId.set(parsed.id, parsed);
       continue;
     }
@@ -636,7 +668,8 @@ export async function runOpenStudioHandoff(
   ];
 
   if (parsed.bundle || incomingDrafts.length > 0) {
-    const prevCity = await deps.readCityCache();
+    const cached = await deps.readCityCache();
+    const prevCity = !parsed.bundle || sameCityScope(cached?.session, parsed.bundle.session) ? cached : undefined;
     const mergedDrafts = mergeCityDraftLists(prevCity?.drafts ?? [], incomingDrafts);
     const nextCity = {
       session: parsed.bundle?.session ?? prevCity?.session ?? deps.defaultSession,

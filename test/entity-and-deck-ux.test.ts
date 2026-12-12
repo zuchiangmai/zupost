@@ -362,7 +362,7 @@ test("parsePosted extracts Echo reach metrics and consensus, and demo bundle exp
   });
   assert.deepEqual(
     realDrafts.map((d) => d.id),
-    ["draft-longevity-essay", "draft-demoday-thread"],
+    ["event-story", "event-manuscript", "draft-longevity-essay", "draft-demoday-thread"],
   );
   assert.ok(bundle.posted[0]?.echo && bundle.posted[0].echo.totalViews > 0);
 });

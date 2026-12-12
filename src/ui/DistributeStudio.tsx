@@ -25,6 +25,7 @@ import {
   type PlatformFamily,
   type PlatformFormatOption,
 } from "../core/material-usage.ts";
+import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
@@ -58,9 +59,11 @@ export interface DistributeStudioProps {
   readonly onChangeAccountFormat: (accountId: string, channel: ChannelId) => void;
   readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
   readonly onRecheckSessions: (channel?: ChannelId) => void;
+  readonly prepareTogether: boolean;
+  readonly preparing: boolean;
   readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
   readonly onFocusTab: (channel: ChannelId) => void;
-  readonly onConfirmPublished: (channel: ChannelId) => void;
+  readonly onConfirmPublished: (run: ActiveDeliveryRun) => void;
   readonly onRetryChannel: (
     channel: ChannelId,
     options?: { readonly ignoreExpectedHandle?: boolean },
@@ -116,6 +119,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onChangeAccountFormat,
     onUpdateOverride,
     onRecheckSessions,
+    preparing,
+    prepareTogether,
     onStartDelivery,
     onFocusTab,
     onConfirmPublished,
@@ -526,11 +531,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       <button type="button" className="zp-ghost on" onClick={() => onFocusTab(curCh)}>
                         {t("dist.focusTab", { name: curName })}
                       </button>
-                      <button type="button" className="zp-cta" onClick={() => onConfirmPublished(curCh)}>
-                        {curIdx >= activeRun.job.targets.length
-                          ? t("dist.confirmLast")
-                          : t("dist.confirmPublished")}
-                      </button>
+                      <PublicationConfirmation
+                        key={activeRun.job.jobId + curCh}
+                        channel={curCh}
+                        t={t}
+                        last={curIdx >= activeRun.job.targets.length}
+                        onConfirmed={onConfirmPublished}
+                      />
                     </div>
                   ) : null}
                 </>
@@ -611,7 +618,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       ) : null;
 
     if (focusFormat.isLongForm) {
-      const compat = formatCompat(focusFormat, locale);
+      const compat = prepareTogether && focusChannel === "substack"
+        ? t("dist.independentArticle")
+        : formatCompat(focusFormat, locale);
       const readMin = estimateReadMinutes(
         work.kind === "article" ? work.plainText : work.kind === "short" ? work.segments.map((s) => s.text).join(" ") : "",
       );
@@ -749,6 +758,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <button
                 type="button"
                 className="zp-link-btn accent"
+                disabled={preparing}
                 onClick={() => onStartDelivery([focusAccount])}
               >
                 {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -885,6 +895,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn accent"
+              disabled={preparing}
               onClick={() => onStartDelivery([focusAccount])}
             >
               {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -940,7 +951,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             {accountEntries.some((e) => e.family.group === "primary") ? (
               <>
                 <div className="zp-dist-sec-head">
-                  <span>{primarySelected ? t("dist.step1Head") : t("dist.step1None")}</span>
+                  <span>{prepareTogether ? t("dist.articles") : primarySelected ? t("dist.step1Head") : t("dist.step1None")}</span>
                 </div>
                 {accountEntries.filter((e) => e.family.group === "primary").map(renderAccountRow)}
               </>
@@ -949,7 +960,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             {accountEntries.some((e) => e.family.group === "social") ? (
               <>
                 <div className="zp-dist-sec-head">
-                  <span>{primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
+                  <span>{!prepareTogether && primarySelected ? t("dist.step2Head") : t("dist.step2Solo")}</span>
                 </div>
                 {accountEntries.filter((e) => e.family.group === "social").map(renderAccountRow)}
               </>
@@ -971,15 +982,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
 
           <div className="zp-dist-cta-box">
+            {prepareTogether && !isRunningView ? (
+              <span className="zp-saved-hint">{t("dist.reviewReminder")}</span>
+            ) : null}
             {!isRunningView ? (
               <button
                 type="button"
                 className="zp-cta"
                 style={{ width: "100%" }}
-                disabled={selectedAccounts.length === 0}
+                disabled={preparing || selectedAccounts.length === 0}
                 onClick={() => onStartDelivery(selectedAccounts)}
               >
-                {t("dist.fillQueue", { count: selectedAccounts.length })}
+                {preparing ? t("dist.preparing") : t("dist.fillQueue", { count: selectedAccounts.length })}
               </button>
             ) : allPublished ? (
               <button

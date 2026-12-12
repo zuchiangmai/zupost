@@ -1,7 +1,7 @@
 import type { ArticleFigure, AssetRef } from "../contracts/composer.ts";
 
 const TOP_BLOCK_REGEX =
-  /<(figure|h1|h2|h3|blockquote|ul|ol|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
+  /<hr\b[^>]*>|<(figure|h1|h2|h3|blockquote|ul|ol|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
 
 const IMG_TAG_REGEX = /<img\b[^>]*\/?>/gi;
 const FIGCAPTION_REGEX = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i;
@@ -118,6 +118,7 @@ export function extractInlineFiguresFromHtml(
         const attrCid = readHtmlAttr(imgTag, "data-cid");
         const src = readHtmlAttr(imgTag, "src");
         const alt = readHtmlAttr(imgTag, "alt") || readHtmlAttr(imgTag, "title");
+        const caption = figCaptionText || stripTagsToText(readHtmlAttr(imgTag, "data-caption"));
         const cid = attrCid || inferCidFromUrl(src);
         if (!cid) continue;
         const resolvedAsset =
@@ -126,7 +127,7 @@ export function extractInlineFiguresFromHtml(
         pendingInlineFigures.push({
           afterTextBlockCount: cleanBlocks.length,
           asset: resolvedAsset,
-          ...(figCaptionText ? { caption: figCaptionText } : {}),
+          ...(caption ? { caption } : {}),
         });
       }
 
@@ -135,7 +136,7 @@ export function extractInlineFiguresFromHtml(
       }
 
       const strippedBlock = blockHtml.replace(IMG_TAG_REGEX, "").trim();
-      if (stripTagsToText(strippedBlock).length === 0) {
+      if (!/^<hr\b/i.test(strippedBlock) && stripTagsToText(strippedBlock).length === 0) {
         continue;
       }
       cleanBlocks.push(strippedBlock);

@@ -15,6 +15,7 @@ import {
   fetchCityThumbnail,
   localMediaCacheUrl,
   normalizeCityAssetUrl,
+  readLocalMediaObjectUrl,
   storeLocalMediaBytes,
 } from "./pol-bridge.ts";
 
@@ -149,15 +150,14 @@ export function findMatchingCityDraftForDeck(
   cityDrafts: readonly CityDraftSummary[],
 ): CityDraftSummary | undefined {
   if (item.kind !== "deck") return undefined;
-  return (
-    cityDrafts.find((d) => d.id === item.ref || d.id === item.id) ??
-    cityDrafts.find(
-      (d) =>
-        d.origin !== "draft" &&
-        (Boolean(d.deckSections && d.deckSections.length > 0) || d.origin === "archive-deck") &&
-        (Boolean(d.fromRefs?.includes(item.ref)) || Boolean(d.fromRefs?.includes(item.id))),
-    )
-  );
+  const candidates = cityDrafts.filter((d) => (!d.eventId || !item.eventId || d.eventId === item.eventId) &&
+    !d.edition && d.origin !== "draft");
+  const exact = candidates.find((d) => d.id === item.ref || d.id === item.id);
+  if (exact) return exact;
+  const linked = candidates.filter((d) =>
+    (d.deckSections?.length || d.origin === "archive-deck") &&
+    (d.fromRefs?.includes(item.ref) || d.fromRefs?.includes(item.id)));
+  return linked.length === 1 ? linked[0] : undefined;
 }
 
 export function resolveDeckSlideFileRef(
@@ -220,7 +220,7 @@ export function collectDeckSlideImageMap(
   if (!map.has(1)) {
     if (item.asset && item.asset.mime.toLowerCase().startsWith("image/") && item.asset.cid !== docRef?.cid) {
       map.set(1, item.asset);
-    } else if (item.thumbCid && item.thumbCid !== docRef?.cid) {
+    } else if (item.thumbCid && item.thumbCid !== docRef?.cid && (!item.thumbMime || item.thumbMime.startsWith("image/"))) {
       map.set(1, {
         cid: item.thumbCid,
         name: `${item.title || "cover"}.jpg`,
@@ -557,8 +557,9 @@ export async function resolveSlideVisualUrl(
       return asset.source.url;
     }
   }
-  const directFallback =
-    asset.source.kind === "url" ? normalizeCityAssetUrl(asset.source.url, cityHost) : null;
+  const directFallback = asset.source.kind !== "url" ? null
+    : asset.source.url.startsWith("https://zupost.local/") ? await readLocalMediaObjectUrl(asset.cid)
+    : normalizeCityAssetUrl(asset.source.url, cityHost);
   const thumb = await withTimeout(fetchCityThumbnail(asset.cid, asset.mime, maxDim), timeoutMs, null);
   if (thumb) return thumb;
   return directFallback;

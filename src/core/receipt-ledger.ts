@@ -4,8 +4,81 @@ import type {
   UpsertReceiptRequest,
 } from "../contracts/composer.ts";
 
+import { cityScopeKey, sameCityScope, type CityScope } from "./city-scope.ts";
+
 export interface StoredLocalReceipt extends UpsertReceiptRequest {
   readonly noteKey: string;
+  readonly pending?: boolean;
+}
+
+interface ReceiptResult {
+  readonly noteKey: string;
+  readonly receiptCount: number;
+}
+
+export function visibleReceipts(
+  entries: readonly StoredLocalReceipt[],
+  session?: CityScope,
+): readonly StoredLocalReceipt[] {
+  return entries.filter((entry) => sameCityScope(entry, session) ||
+    (!session?.viewerDid && !entry.cityDid && (!entry.viewerDid || entry.viewerDid === "did:zu:local")));
+}
+
+async function stableNoteKey(req: UpsertReceiptRequest): Promise<string> {
+  if (req.noteKey) return req.noteKey;
+  const id = JSON.stringify([req.cityDid, req.viewerDid, req.draftId]);
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
+  return "zupost-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function createReceiptLedger(deps: {
+  read(): Promise<readonly StoredLocalReceipt[]>;
+  write(list: readonly StoredLocalReceipt[]): Promise<void>;
+  deliver(entry: StoredLocalReceipt): Promise<ReceiptResult | null>;
+}) {
+  let queued = Promise.resolve();
+  function serialize<T>(task: () => Promise<T>): Promise<T> {
+    const next = queued.then(task);
+    queued = next.then(() => {}, () => {});
+    return next;
+  }
+
+  async function send(list: StoredLocalReceipt[], index: number): Promise<ReceiptResult | null> {
+    const entry = list[index];
+    if (!entry?.pending || !cityScopeKey(entry)) return null;
+    const result = await deps.deliver(entry).catch(() => null);
+    if (result?.noteKey !== entry.noteKey || !Number.isSafeInteger(result.receiptCount) || result.receiptCount < 1) return null;
+    list[index] = { ...entry, pending: false };
+    await deps.write(list);
+    return result;
+  }
+
+  return {
+    record(req: UpsertReceiptRequest): Promise<ReceiptResult> {
+      return serialize(async () => {
+        const noteKey = await stableNoteKey(req);
+        const list = [...await deps.read()];
+        const matches = (entry: StoredLocalReceipt) => entry.noteKey === noteKey &&
+          entry.cityHost === req.cityHost && entry.cityDid === req.cityDid && entry.viewerDid === req.viewerDid;
+        let index = list.findIndex((entry) => matches(entry) &&
+          entry.channel === req.channel && entry.publishedUrl === req.publishedUrl);
+        if (index < 0) {
+          index = list.push({ ...req, noteKey, pending: Boolean(cityScopeKey(req)) }) - 1;
+          await deps.write(list);
+        }
+        return await send(list, index) ?? { noteKey, receiptCount: list.filter(matches).length };
+      });
+    },
+    retry(session: CityScope): Promise<readonly StoredLocalReceipt[]> {
+      return serialize(async () => {
+        const entries = [...await deps.read()];
+        for (const [index, entry] of entries.entries()) {
+          if (entry.pending && sameCityScope(session, entry)) await send(entries, index);
+        }
+        return visibleReceipts(entries, session);
+      });
+    },
+  };
 }
 
 export function mergeLocalReceiptsIntoPosted(
@@ -24,6 +97,7 @@ export function mergeLocalReceiptsIntoPosted(
     const existing = byKey.get(key);
     const receiptEntry: CityPostedReceipt = {
       platform: rec.channel,
+      ...(rec.pending ? { pending: true } : {}),
       url: rec.publishedUrl,
       ...(rec.activeHandle ? { handle: rec.activeHandle } : {}),
       owner: rec.owner,
@@ -58,7 +132,10 @@ export function mergeLocalReceiptsIntoPosted(
       excerpt: existing.excerpt || rec.excerpt || "",
       ...(existing.entityId || rec.entityId ? { entityId: existing.entityId ?? rec.entityId } : {}),
       ...(mergedRefs.size > 0 ? { fromRefs: [...mergedRefs] } : {}),
-      receipts: hasReceipt ? existing.receipts : [...existing.receipts, receiptEntry],
+      receipts: hasReceipt
+        ? existing.receipts.map((r) => r.pending && !rec.pending &&
+            r.platform === receiptEntry.platform && r.url === receiptEntry.url ? receiptEntry : r)
+        : [...existing.receipts, receiptEntry],
     });
   }
 

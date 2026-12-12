@@ -35,6 +35,9 @@ import {
 export type HubTab = "drafts" | "published" | "assets" | "channels";
 
 export interface LocalDraftListItem {
+  readonly sourceDraftId?: string;
+  readonly sourceRevision?: number;
+  readonly edition?: "story" | "manuscript";
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -95,6 +98,7 @@ export interface WorkspaceHubProps {
 }
 
 interface UnifiedDraftCardModel {
+  readonly edition?: "story" | "manuscript";
   readonly key: string;
   readonly source: "local" | "city";
   readonly format: "article" | "short";
@@ -164,7 +168,9 @@ function DraftBlockCard(props: {
       <div className="zp-draft-card-top">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span className={`zp-draft-kind-pill ${isShort ? "short" : "article"}`}>
-            {isShort ? t("hub.draftShortBadge") : t("hub.draftArticleBadge")}
+            {card.edition
+              ? t(card.edition === "story" ? "studio.story" : "studio.manuscript")
+              : t(isShort ? "hub.draftShortBadge" : "hub.draftArticleBadge")}
             {isShort && card.segmentCount > 1 ? ` · ${card.segmentCount}` : ""}
           </span>
           <span className="zp-draft-date">{formatDate(card.updatedAt)}</span>
@@ -373,7 +379,12 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         continue;
       }
       if (q && !`${d.title} ${d.lead} ${d.plainText}`.toLowerCase().includes(q)) continue;
-      seenIds.add(d.id);
+      if (d.sourceDraftId && scopedCityDrafts.some((item) =>
+        item.id === d.sourceDraftId && item.updatedAt === d.sourceRevision)) {
+        seenIds.add(d.sourceDraftId);
+      } else {
+        seenIds.add(d.id);
+      }
       const used = d.fromRefs
         .map((r) => materialByRef.get(r))
         .filter((m): m is CityMaterialItem => Boolean(m));
@@ -392,6 +403,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
       out.push({
         key: `local:${d.id}`,
         source: "local",
+        ...(d.edition ? { edition: d.edition } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,
@@ -426,6 +438,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
       out.push({
         key: `city:${d.id}`,
         source: "city",
+        ...(d.edition ? { edition: d.edition } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,

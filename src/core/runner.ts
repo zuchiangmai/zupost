@@ -17,7 +17,7 @@ import {
 import { AdapterStopError, getComposerAdapter } from "../adapters/registry.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
-import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS } from "./channel-settings.ts";
+import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS, normalizeChannelHandle } from "./channel-settings.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { waitForTabComplete } from "./scripting-deadline.ts";
 
@@ -69,6 +69,31 @@ function inferHandleFromPublishedUrl(channel: ChannelId, url: string): string | 
     if (m?.[1]) return m[1];
   }
   return undefined;
+}
+
+export function receiptPermalink(
+  channel: ChannelId,
+  candidate: string,
+  expected?: string,
+  observed?: string,
+): string | undefined {
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    url.hash = "";
+    if (url.hostname !== "www.youtube.com") url.search = "";
+    const permalink = getComposerAdapter(channel)?.matchPublishedUrl?.(url.href);
+    if (!permalink) return undefined;
+    const named = inferHandleFromPublishedUrl(channel, permalink)?.toLowerCase();
+    const targets = channel === "substack" ? [expected] : [expected, observed];
+    if (named && targets.some((raw) => {
+      const handle = normalizeChannelHandle(channel, raw);
+      return handle && handle.toLowerCase() !== named;
+    })) return undefined;
+    return permalink;
+  } catch {
+    return undefined;
+  }
 }
 
 function resolveEntityOwner(entityId: string): "city" | "delegated" | "me" {
@@ -428,21 +453,17 @@ export class SequentialRunner {
 
   async confirmChannelPublished(channel: ChannelId, explicitUrl?: string): Promise<ActiveDeliveryRun | null> {
     if (!this.activeRun) return null;
-    const st = this.activeRun.states[channel];
-    let resolvedUrl = explicitUrl?.trim() ?? "";
-    if (!resolvedUrl && st && st.state === "draft-ready") {
-      try {
-        const tab = await chrome.tabs.get(st.tabId);
-        resolvedUrl = tab.url ?? st.draftUrl;
-      } catch {
-        resolvedUrl = st.draftUrl;
-      }
+    const run = this.activeRun;
+    const st = run.states[channel];
+    if (st?.state !== "draft-ready") return run;
+    let candidate = explicitUrl?.trim();
+    if (!candidate) {
+      const tab = await chrome.tabs.get(st.tabId).catch(() => undefined);
+      candidate = tab?.url;
     }
-    if (!resolvedUrl) {
-      const adapter = getComposerAdapter(channel);
-      resolvedUrl = adapter?.composeUrl ?? `https://${this.activeRun.job.cityHost}`;
+    if (candidate && this.activeRun?.states[channel] === st) {
+      await this.recordPublished(channel, candidate);
     }
-    await this.recordPublished(channel, resolvedUrl);
     return this.activeRun;
   }
 
@@ -450,18 +471,22 @@ export class SequentialRunner {
     if (!url || !this.activeRun) return;
     const channel = this.tabToChannel.get(tabId);
     if (!channel) return;
-    const adapter = getComposerAdapter(channel);
-    const matched = adapter?.matchPublishedUrl?.(url);
-    if (!matched) return;
-    await this.recordPublished(channel, matched);
+    const state = this.activeRun.states[channel];
+    if (state?.state !== "draft-ready" || state.tabId !== tabId) return;
+    await this.recordPublished(channel, url);
   }
 
-  private async recordPublished(channel: ChannelId, publishedUrl: string): Promise<void> {
+  private async recordPublished(channel: ChannelId, candidate: string): Promise<void> {
     if (!this.activeRun) return;
     const currentState = this.activeRun.states[channel];
-    if (currentState?.state === "published") return;
+    if (currentState?.state !== "draft-ready") return;
 
     const job = this.activeRun.job;
+    const expected = channel === "substack"
+      ? job.overrides?.[channel]?.destinationSubtarget
+      : job.expectedHandles?.[channel];
+    const publishedUrl = receiptPermalink(channel, candidate, expected, currentState.activeHandle);
+    if (!publishedUrl) return;
     const workTitle =
       job.work.kind === "article"
         ? job.work.title
@@ -476,7 +501,7 @@ export class SequentialRunner {
           : "";
 
     const activeHandle =
-      (currentState && "activeHandle" in currentState ? currentState.activeHandle : undefined) ??
+      currentState.activeHandle ??
       inferHandleFromPublishedUrl(channel, publishedUrl) ??
       this.handleCache.get(channel)?.handle;
     if (activeHandle) {
@@ -485,6 +510,8 @@ export class SequentialRunner {
 
     const receiptRes = await this.onReceipt({
       cityHost: job.cityHost,
+      ...(job.cityDid ? { cityDid: job.cityDid } : {}),
+      viewerDid: job.authorDid,
       draftId: job.draftId,
       ...(this.activeRun.noteKey ? { noteKey: this.activeRun.noteKey } : {}),
       title: workTitle,
@@ -493,13 +520,14 @@ export class SequentialRunner {
       publishedUrl,
       ...(activeHandle ? { activeHandle } : {}),
       ...(job.entityId ? { entityId: job.entityId } : {}),
-      owner: resolveEntityOwner(job.entityId),
+      owner: job.owner ?? resolveEntityOwner(job.entityId),
       ...(job.eventId ? { eventId: job.eventId } : {}),
       ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),
       archiveDraftWhenComplete: false,
       publishedAt: Date.now(),
     });
 
+    if (this.activeRun?.states[channel] !== currentState) return;
     this.patchState(channel, {
       state: "published",
       publishedUrl,

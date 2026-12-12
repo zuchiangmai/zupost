@@ -19,6 +19,15 @@ import type {
   ShortSegment,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
+import {
+  canReopenCityEdit,
+  cityArticleContent,
+  cityDraftSource,
+  persistableBodyHtml,
+  previewBodyHtml,
+  type CityDraftSource,
+} from "../core/city-article.ts";
+import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
   type ConnectedChannelAccount,
@@ -44,6 +53,7 @@ import {
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
   manuscriptToCleanHtml,
+  resolveVenueDraftPair,
 } from "../core/format-engine.ts";
 import { ManuscriptLoroStore, type StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
@@ -70,6 +80,7 @@ import {
   subscribeCityBridgeUpdates,
   subscribeStudioHandoffUpdates,
 } from "../core/pol-bridge.ts";
+import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/recap-media.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
@@ -88,6 +99,9 @@ type StudioScreen = "hub" | "editor" | "distribute";
 type ComposerFormat = "article" | "short" | "carousel" | "video";
 
 interface LocalDraftRecord {
+  readonly citySource?: CityDraftSource;
+  readonly coverCid?: string | null;
+  readonly media?: readonly AssetRef[];
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -146,8 +160,9 @@ function loadLocalDrafts(): LocalDraftRecord[] {
         typeof item === "object" &&
         item !== null &&
         typeof (item as LocalDraftRecord).id === "string" &&
+        typeof (item as LocalDraftRecord).bodyHtml === "string" &&
         typeof (item as LocalDraftRecord).title === "string",
-    );
+    ).map((record) => ({ ...record, bodyHtml: previewBodyHtml(record.bodyHtml, []) }));
   } catch {
     return [];
   }
@@ -237,10 +252,17 @@ export function StudioApp(): ReactNode {
     return saved;
   });
 
-  const initialDraft = localDrafts[0] ?? makeBlankDraft();
+  const initialDraft = localDrafts.find((d) => !d.citySource) ?? makeBlankDraft();
+  const currentScope = cityScopeKey(citySession);
+  const visibleDrafts = useMemo(() => localDrafts.filter((record) =>
+    !record.citySource || record.citySource.scope === currentScope), [localDrafts, currentScope]);
+  const draftGeneration = useRef(0);
   const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft.id);
   const [activeDraftEntityId, setActiveDraftEntityId] = useState<string | undefined>(initialDraft.entityId);
-  const [activeCityDraftId, setActiveCityDraftId] = useState<string | null>(null);
+  const [activeSource, setActiveSource] = useState<CityDraftSource>();
+  const activeCityDraftId = activeSource?.draftId;
+  const activePair = useMemo(() => activeCityDraftId && activeSource?.scope === currentScope
+    ? resolveVenueDraftPair(cityDrafts, activeCityDraftId) : null, [activeCityDraftId, activeSource, cityDrafts, currentScope]);
   const [activeEventId, setActiveEventId] = useState<string>(initialEventQuery ?? "");
   const [activeDeckSections, setActiveDeckSections] = useState<readonly CityDeckSection[]>([]);
   const [segmentMedia, setSegmentMedia] = useState<readonly (readonly AssetRef[])[]>([]);
@@ -275,6 +297,7 @@ export function StudioApp(): ReactNode {
   });
   const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
+  const [preparing, setPreparing] = useState(false);
   const [activeRun, setActiveRun] = useState<ActiveDeliveryRun | null>(null);
 
   const [lightbox, setLightbox] = useState<{
@@ -340,9 +363,6 @@ export function StudioApp(): ReactNode {
             ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
             ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
           };
-          if (handoff.eventId) {
-            setActiveEventId(handoff.eventId);
-          }
         }
         void consumeStudioHandoff(handoff.handoffId);
       }
@@ -364,9 +384,6 @@ export function StudioApp(): ReactNode {
           ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
           ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
         };
-        if (handoff.eventId) {
-          setActiveEventId(handoff.eventId);
-        }
       }
       void consumeStudioHandoff(handoff.handoffId);
       void fetchCityBridgeState().then(({ bundle, connected }) => {
@@ -415,6 +432,12 @@ export function StudioApp(): ReactNode {
 
   useEffect(() => {
     if (screen !== "editor" && screen !== "distribute") return;
+    if (activeSource && activeSource.scope !== currentScope) {
+      draftGeneration.current += 1;
+      setActiveRun(null);
+      setScreen("hub");
+      return;
+    }
     const effectiveEntityId = activeDraftEntityId ?? activeEntityId;
     const effectivePlain =
       composerFormat === "short"
@@ -422,22 +445,25 @@ export function StudioApp(): ReactNode {
         : plainText;
     const record: LocalDraftRecord = {
       id: activeDraftId,
+      ...(activeSource ? { citySource: activeSource } : {}),
       ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
-      title: composerFormat === "short" ? "" : title,
-      lead: composerFormat === "short" ? "" : lead,
-      bodyHtml,
-      plainText: effectivePlain,
+      title: composerFormat === "short" && !activeSource?.edition ? "" : title,
+      lead: composerFormat === "short" && !activeSource?.edition ? "" : lead,
+      bodyHtml: persistableBodyHtml(bodyHtml),
+      plainText: activeSource?.edition ? plainText : effectivePlain,
       shortSegments,
       sourceRefs,
+      coverCid: coverMedia?.asset.cid ?? null,
+      media: [...new Map([...attachedMedia, ...(coverMedia ? [coverMedia] : [])].map(({ asset }) =>
+        [asset.cid, asset.source.kind === "inline" || asset.source.kind === "url" && /^(data|blob):/.test(asset.source.url)
+          ? { ...asset, source: { kind: "url" as const, url: localMediaCacheUrl(asset.cid) } } : asset])).values()],
       ...(coverMedia?.asset.fromRef ? { coverRef: coverMedia.asset.fromRef } : {}),
       updatedAt: Date.now(),
     };
     setLocalDrafts((prev) => {
-      const idx = prev.findIndex((d) => d.id === activeDraftId);
-      const next =
-        idx === -1 ? [record, ...prev] : prev.map((d) => (d.id === activeDraftId ? record : d));
+      const next = [record, ...prev.filter((d) => d.id !== activeDraftId)];
       saveLocalDrafts(next);
       return next;
     });
@@ -445,6 +471,10 @@ export function StudioApp(): ReactNode {
     activeDraftEntityId,
     activeDraftId,
     activeEntityId,
+    activeEventId,
+    activeSource,
+    attachedMedia,
+    currentScope,
     bodyHtml,
     composerFormat,
     coverMedia,
@@ -572,105 +602,70 @@ export function StudioApp(): ReactNode {
     [connectedAccounts],
   );
 
-  const rehydrateInlineHtmlImages = useCallback(
-    async (
-      rawHtml: string,
-    ): Promise<{ readonly html: string; readonly inlineMedia: readonly AttachedMediaItem[] }> => {
-      if (!rawHtml.includes("data-cid=") || typeof DOMParser === "undefined") {
-        return { html: rawHtml, inlineMedia: [] };
-      }
-      const doc = new DOMParser().parseFromString(rawHtml, "text/html");
-      const imgs = Array.from(doc.querySelectorAll("img[data-cid]"));
-      if (imgs.length === 0) return { html: rawHtml, inlineMedia: [] };
-      const recovered: AttachedMediaItem[] = [];
-      let changed = false;
-
-      for (const img of imgs) {
-        const cid = img.getAttribute("data-cid")?.trim() ?? "";
-        if (!cid) continue;
-        const freshUrl =
-          (await readLocalMediaObjectUrl(cid)) ??
-          (await fetchCityThumbnail(cid, "image/jpeg", 1280));
-        if (freshUrl) {
-          if (img.getAttribute("src") !== freshUrl) {
-            img.setAttribute("src", freshUrl);
-            changed = true;
-          }
-          const alt = img.getAttribute("alt")?.trim() || `${cid}.jpg`;
-          const isLocalSlide = cid.startsWith("deck-slide-") || cid.startsWith("local-");
-          recovered.push({
-            asset: {
-              cid,
-              name: alt.endsWith(".jpg") ? alt : `${alt}.jpg`,
-              mime: "image/jpeg",
-              size: 0,
-              origin: isLocalSlide ? "local" : "archive",
-              source: {
-                kind: "url",
-                url: isLocalSlide
-                  ? localMediaCacheUrl(cid)
-                  : `https://${citySession.cityHost || "zuchiangmai.com"}/.well-known/pol-social/media/${encodeURIComponent(cid)}.jpg`,
-              },
-            },
-            previewUrl: freshUrl,
-          });
+  const restoreDraftMedia = useCallback((rec: LocalDraftRecord, generation: number) => {
+    const imported = cityDrafts.find((draft) => canReopenCityEdit(rec.citySource, draft, citySession));
+    const assets = new Map((rec.media ?? []).map((asset) => [asset.cid, asset]));
+    for (const asset of imported?.assets ?? []) {
+      if (assets.has(asset.cid)) assets.set(asset.cid, asset);
+    }
+    if (!rec.media) {
+      const refs = new Set(rec.sourceRefs);
+      for (const item of materials) {
+        if (item.kind !== "image" || !item.asset || !item.asset.mime.startsWith("image/")) continue;
+        if (refs.has(item.ref) || refs.has(item.id) || refs.has(item.asset.cid)) {
+          assets.set(item.asset.cid, { ...item.asset, fromRef: item.ref });
         }
       }
-      return {
-        html: changed ? doc.body.innerHTML : rawHtml,
-        inlineMedia: recovered,
-      };
-    },
-    [citySession.cityHost],
-  );
+    }
+    if (rec.bodyHtml.includes("data-cid=")) {
+      const doc = new DOMParser().parseFromString(rec.bodyHtml, "text/html");
+      for (const img of doc.querySelectorAll("img[data-cid]")) {
+        const cid = img.getAttribute("data-cid")?.trim();
+        if (!cid || assets.has(cid)) continue;
+        const local = cid.startsWith("deck-slide-") || cid.startsWith("local-");
+        assets.set(cid, {
+          cid,
+          name: img.getAttribute("alt") || cid + ".jpg",
+          mime: "image/jpeg",
+          size: 0,
+          origin: local ? "local" : "archive",
+          source: { kind: "url", url: local ? localMediaCacheUrl(cid)
+            : "https://" + citySession.cityHost + "/.well-known/pol-social/media/" + encodeURIComponent(cid) + ".jpg" },
+        });
+      }
+    }
 
-  const rehydrateMediaFromRefs = useCallback(
-    async (refs: readonly string[], preferredCoverRef?: string, currentHtml?: string): Promise<void> => {
-      const inlineResult = currentHtml
-        ? await rehydrateInlineHtmlImages(currentHtml)
-        : { html: "", inlineMedia: [] };
-      if (currentHtml && inlineResult.html !== currentHtml) {
-        setBodyHtml(inlineResult.html);
-        setEditorMountKey((k) => k + 1);
-      }
-
-      if (refs.length === 0 && inlineResult.inlineMedia.length === 0) {
-        setCoverMedia(null);
-        setAttachedMedia([]);
-        return;
-      }
-      const byRef = new Map<string, CityMaterialItem>();
-      for (const m of materials) {
-        byRef.set(m.ref, m);
-        byRef.set(m.id, m);
-        if (m.asset?.cid) byRef.set(m.asset.cid, m);
-      }
-      const resolved: AttachedMediaItem[] = [...inlineResult.inlineMedia];
-      for (const ref of refs) {
-        const hit = byRef.get(ref);
-        if (hit && hit.kind === "image" && hit.asset) {
-          const preview =
-            (await resolveMaterialPreviewUrl(hit, 640, citySession.cityHost)) ?? undefined;
-          if (!resolved.some((x) => x.asset.cid === hit.asset?.cid)) {
-            resolved.push({
-              asset: { ...hit.asset, fromRef: hit.ref },
-              ...(preview ? { previewUrl: preview } : {}),
-            });
-          }
-        }
-      }
-      setAttachedMedia(resolved);
-      const coverHit =
-        (preferredCoverRef ? resolved.find((x) => x.asset.fromRef === preferredCoverRef) : undefined) ??
-        resolved[0] ??
-        null;
-      setCoverMedia(coverHit);
-    },
-    [citySession.cityHost, materials, rehydrateInlineHtmlImages],
-  );
+    const entries = [...assets.values()].map((asset) => ({ asset }));
+    setAttachedMedia(entries);
+    setCoverMedia(rec.coverCid === null ? null :
+      entries.find(({ asset }) => asset.cid === rec.coverCid || Boolean(rec.coverRef && asset.fromRef === rec.coverRef)) ??
+      entries[0] ?? null);
+    for (const { asset } of entries) {
+      void (async () => {
+        const previewUrl = isSlideVector(asset)
+          ? await renderSlideImage(asset, citySession.cityHost).then((png) => readLocalMediaObjectUrl(png.cid)).catch(() => null)
+          : asset.source.kind === "url" && asset.source.url.startsWith("data:image/")
+            ? asset.source.url
+            : (await readLocalMediaObjectUrl(asset.cid)) ?? (await fetchCityThumbnail(asset.cid, asset.mime, 1280));
+        if (!previewUrl || generation !== draftGeneration.current) return;
+        const withPreview = (m: AttachedMediaItem) => m.asset.cid === asset.cid ? { ...m, previewUrl } : m;
+        setAttachedMedia((items) => items.map(withPreview));
+        setCoverMedia((item) => item ? withPreview(item) : null);
+      })();
+    }
+  }, [cityDrafts, citySession, materials]);
 
   const openDraftRecord = useCallback(
     (rec: LocalDraftRecord, skipRehydrate = false): void => {
+      if (rec.citySource && rec.citySource.scope !== currentScope) return;
+      const generation = ++draftGeneration.current;
+      setActiveSource(rec.citySource);
+      if (rec.entityId) setActiveEntityId(rec.entityId);
+      setActiveRun(null);
+      setOverrides({});
+      setVideoMedia(null);
+      setActiveDeckSections([]);
+      setSegmentMedia([]);
       setActiveDraftId(rec.id);
       setActiveDraftEntityId(rec.entityId ?? activeEntityId);
       setActiveEventId(rec.eventId ?? "");
@@ -688,10 +683,10 @@ export function StudioApp(): ReactNode {
       }
       setScreen("editor");
       if (!skipRehydrate) {
-        void rehydrateMediaFromRefs(rec.sourceRefs, rec.coverRef, rec.bodyHtml);
+        restoreDraftMedia(rec, generation);
       }
     },
-    [activeEntityId, rehydrateMediaFromRefs],
+    [activeEntityId, currentScope, initialPanelQuery, restoreDraftMedia],
   );
 
   const handleNewDraft = useCallback((): void => {
@@ -701,7 +696,6 @@ export function StudioApp(): ReactNode {
       saveLocalDrafts(next);
       return next;
     });
-    setActiveCityDraftId(null);
     setActiveDeckSections([]);
     setSegmentMedia([]);
     setCoverMedia(null);
@@ -796,10 +790,12 @@ export function StudioApp(): ReactNode {
       item: CityMaterialItem,
       preloaded?: PreloadedDeckContext,
       targetFormat: "article" | "short" = "article",
+      requestedDraft?: CityDraftSummary,
     ): Promise<void> => {
-      const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
+      const matchedDraft = requestedDraft ?? findMatchingCityDraftForDeck(item, cityDrafts);
 
       if (item.kind === "deck" || (matchedDraft?.deckSections && matchedDraft.deckSections.length > 0)) {
+        const generation = ++draftGeneration.current;
         const converted = await convertDeckToManuscript({
           item,
           ...(matchedDraft ? { matchedDraft } : {}),
@@ -814,10 +810,13 @@ export function StudioApp(): ReactNode {
           untitledFallback: t("studio.untitled"),
         });
 
+        if (generation !== draftGeneration.current) return;
+        const source = requestedDraft && cityDraftSource(requestedDraft, citySession);
         const resolvedEventId = item.eventId ?? matchedDraft?.eventId;
         const fresh: LocalDraftRecord = {
           id: `draft-${Date.now()}`,
-          entityId: activeEntityId,
+          entityId: requestedDraft?.entityId ?? activeEntityId,
+          ...(source ? { citySource: source } : {}),
           ...(resolvedEventId ? { eventId: resolvedEventId } : {}),
           format: targetFormat,
           title: converted.title,
@@ -825,7 +824,7 @@ export function StudioApp(): ReactNode {
           bodyHtml: converted.bodyHtml,
           plainText: converted.plainText,
           shortSegments: converted.shortSegments,
-          sourceRefs: converted.sourceRefs,
+          sourceRefs: [...new Set([...converted.sourceRefs, ...(matchedDraft?.fromRefs ?? [])])],
           ...(converted.coverMedia?.asset.fromRef ? { coverRef: converted.coverMedia.asset.fromRef } : {}),
           updatedAt: Date.now(),
         };
@@ -847,11 +846,12 @@ export function StudioApp(): ReactNode {
         setOverrides({});
         setLightbox(null);
         openDraftRecord(fresh, true);
+        const opened = draftGeneration.current;
         showToast(t(targetFormat === "short" ? "studio.deckToThreadLoaded" : "studio.deckLoaded"));
         for (const m of converted.attachedMedia) {
           if (m.previewUrl.startsWith("http://") || m.previewUrl.startsWith("https://")) {
             void fetchCityThumbnail(m.asset.cid, m.asset.mime, 1280).then((blobUrl) => {
-              if (!blobUrl) return;
+              if (!blobUrl || opened !== draftGeneration.current) return;
               setAttachedMedia((prev) =>
                 prev.map((x) => (x.asset.cid === m.asset.cid ? { ...x, previewUrl: blobUrl } : x)),
               );
@@ -931,67 +931,84 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.deckLoaded"));
     },
-    [activeEntityId, attachMaterialAsset, cityDrafts, citySession.cityHost, openDraftRecord, showToast, t],
+    [activeEntityId, attachMaterialAsset, cityDrafts, citySession, openDraftRecord, showToast, t],
   );
 
   const handleOpenCityDraft = useCallback(
     (draft: CityDraftSummary): void => {
-      const matchedDeckItem =
-        materials.find((m) => m.ref === draft.id || m.id === draft.id) ??
-        (draft.deckSections && draft.deckSections.length > 0
-          ? {
-              id: draft.id,
-              ref: draft.id,
-              pool: "archive" as const,
-              kind: "deck" as const,
-              title: draft.title,
-              ...(draft.eventId ? { eventId: draft.eventId } : {}),
-              excerpt: draft.lead,
-              deckPages: Math.max(draft.mediaCount, draft.deckSections.length),
-            }
-          : undefined);
-
-      if (matchedDeckItem && (matchedDeckItem.kind === "deck" || (draft.deckSections?.length ?? 0) > 0)) {
-        void handleConvertToArticle(matchedDeckItem, undefined, draft.format);
+      const source = cityDraftSource(draft, citySession);
+      if (draft.edition && !source) {
+        showToast(t("studio.sourceUnavailable"));
         return;
       }
-
-      const targetEntityId = draft.entityId ?? activeEntityId;
-      const rec: LocalDraftRecord = {
-        id: draft.id,
+      if (draft.entityId && !entities.some((e) => e.id === draft.entityId) && draft.entityId !== citySession.activeEntityId) {
+        showToast(t("studio.sourceUnavailable"));
+        return;
+      }
+      const saved = visibleDrafts.find((rec) => canReopenCityEdit(rec.citySource, draft, citySession));
+      if (saved) {
+        openDraftRecord(saved);
+        return;
+      }
+      const content = draft.articleBlocks?.length ? cityArticleContent(draft) : undefined;
+      if (!content && (draft.deckSections?.length || draft.origin === "archive-deck")) {
+        const matches = materials.filter((item) => item.kind === "deck" &&
+          (item.ref === draft.id || item.id === draft.id || draft.fromRefs?.includes(item.ref) || draft.fromRefs?.includes(item.id)));
+        const item: CityMaterialItem = matches.find((m) => m.ref === draft.id || m.id === draft.id) ??
+          (matches.length === 1 ? matches[0] : undefined) ?? {
+            id: draft.id,
+            ref: draft.id,
+            pool: "archive",
+            kind: "deck",
+            title: draft.title,
+            ...(draft.eventId ? { eventId: draft.eventId } : {}),
+            excerpt: draft.lead,
+            deckPages: Math.max(draft.mediaCount, draft.deckSections?.length ?? 0),
+          };
+        void handleConvertToArticle(item, undefined, draft.format, draft);
+        return;
+      }
+      const targetEntityId = draft.entityId ??
+        entities.find((entity) => entity.kind === draft.owner && entity.id === activeEntityId)?.id ??
+        entities.find((entity) => entity.kind === draft.owner)?.id ?? activeEntityId;
+      openDraftRecord({
+        id: source ? "city-edit-" + crypto.randomUUID() : draft.id,
+        ...(source ? { citySource: source } : {}),
         ...(targetEntityId ? { entityId: targetEntityId } : {}),
         ...(draft.eventId ? { eventId: draft.eventId } : {}),
-        format: draft.format === "short" ? "short" : "article",
+        format: draft.format,
         title: draft.title,
         lead: draft.lead,
-        bodyHtml: plainToHtml(draft.plainText),
+        bodyHtml: content?.bodyHtml || plainToHtml(draft.plainText),
         plainText: draft.plainText,
         shortSegments: [draft.plainText],
-        sourceRefs: [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
+        sourceRefs: content?.sourceRefs ?? [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
+        ...(content ? { media: content.assets, coverCid: null } : {}),
         updatedAt: draft.updatedAt,
-      };
-      setActiveCityDraftId(draft.id);
-      if (draft.eventId) setActiveEventId(draft.eventId);
-      openDraftRecord(rec);
+      });
     },
-    [activeEntityId, handleConvertToArticle, materials, openDraftRecord],
+    [activeEntityId, citySession, entities, handleConvertToArticle, openDraftRecord, showToast, t, visibleDrafts],
   );
 
+  const deepLinkOpenedRef = useRef(false);
   useEffect(() => {
     const target = pendingHandoffRef.current;
     if (!target || cityDrafts.length === 0) return;
-    const hit = target.draftId
-      ? cityDrafts.find((d) => d.id === target.draftId || `city:${d.id}` === target.draftId)
-      : target.eventId
-        ? cityDrafts.find((d) => d.eventId === target.eventId)
-        : undefined;
-    if (!hit) return;
+    const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
+    if (!pair) {
+      if (!target.draftId && target.eventId && cityDrafts.some((draft) => draft.eventId === target.eventId)) {
+        pendingHandoffRef.current = null;
+        setScreen("hub");
+        setHubTab("drafts");
+        showToast(t("studio.chooseSpeaker"));
+      }
+      return;
+    }
     pendingHandoffRef.current = null;
     deepLinkOpenedRef.current = true;
-    handleOpenCityDraft(hit);
-  }, [cityDrafts, handleOpenCityDraft]);
+    handleOpenCityDraft(pair.primary);
+  }, [cityDrafts, handleOpenCityDraft, showToast, t]);
 
-  const deepLinkOpenedRef = useRef(false);
   useEffect(() => {
     if (deepLinkOpenedRef.current) return;
     if (initialConvertId && materials.length > 0) {
@@ -1016,16 +1033,11 @@ export function StudioApp(): ReactNode {
       }
     }
     if (!initialDraftQuery) return;
-    const localHit = localDrafts.find((d) => d.id === initialDraftQuery);
-    if (localHit) {
+    const localHit = visibleDrafts.find((d) => d.id === initialDraftQuery);
+    if (localHit && (!initialEventQuery || initialEventQuery === localHit.eventId)) {
+      pendingHandoffRef.current = null;
       deepLinkOpenedRef.current = true;
       openDraftRecord(localHit);
-      return;
-    }
-    const cityHit = cityDrafts.find((d) => d.id === initialDraftQuery);
-    if (cityHit) {
-      deepLinkOpenedRef.current = true;
-      handleOpenCityDraft(cityHit);
     }
   }, [
     cityDrafts,
@@ -1034,7 +1046,8 @@ export function StudioApp(): ReactNode {
     initialConvertId,
     initialDraftQuery,
     initialOpenId,
-    localDrafts,
+    initialEventQuery,
+    visibleDrafts,
     materials,
     openDraftRecord,
   ]);
@@ -1202,7 +1215,8 @@ export function StudioApp(): ReactNode {
         tags: [],
       };
     }
-    const allAssets = attachedMedia.map((m) => m.asset);
+    const allAssets = attachedMedia.map((m) => m.asset).filter((asset) =>
+      !activeSource?.structured || bodyHtml.includes('data-cid="' + escapeHtml(asset.cid) + '"'));
     const { cleanHtml: fallbackHtml } = manuscriptToCleanHtml(plainText, title);
     const extracted = extractInlineFiguresFromHtml({
       rawHtml: bodyHtml,
@@ -1231,7 +1245,8 @@ export function StudioApp(): ReactNode {
       links: [],
       figures: extracted.figures,
       ...(activeDeckSections.length > 0 ? { deckSections: activeDeckSections } : {}),
-      ...(nonEmptySegments.some((s) => s.text.length > 0) ? { shortSegments: nonEmptySegments } : {}),
+      ...(!activeSource?.edition && nonEmptySegments.some((s) => s.text.length > 0)
+        ? { shortSegments: nonEmptySegments } : {}),
     };
 
     if (composerFormat === "short" || composerFormat === "carousel") {
@@ -1247,6 +1262,7 @@ export function StudioApp(): ReactNode {
     return articleWork;
   }, [
     activeDeckSections,
+    activeSource,
     attachedMedia,
     bodyHtml,
     citySession.cityHost,
@@ -1265,14 +1281,19 @@ export function StudioApp(): ReactNode {
   const handleStartDelivery = useCallback(
     async (targetAccounts: readonly ConnectedChannelAccount[]): Promise<void> => {
       if (targetAccounts.length === 0) return;
+      const generation = draftGeneration.current;
       const channels = targetAccounts.map((acc) => acc.defaultChannel);
+      if (activeSource && (activeSource.scope !== currentScope || activeDraftEntityId !== activeEntityId)) {
+        showToast(t("studio.sourceChanged"));
+        return;
+      }
       const granted = await requestChannelHostPermissions(channels);
       if (!granted) {
         showToast(t("dist.permDeclined"));
         return;
       }
       void refreshSessions();
-      const canonical = channels.includes("substack") ? "substack" : undefined;
+      const canonical = !activeSource?.edition && channels.includes("substack") ? "substack" : undefined;
       const jobExpectedHandles: Record<ChannelId, string> = {};
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
 
@@ -1304,8 +1325,10 @@ export function StudioApp(): ReactNode {
         origin: "extension",
         surface: "studio",
         cityHost: citySession.cityHost,
+        ...(citySession.cityDid && !activeEntityId.startsWith("local-entity:") ? { cityDid: citySession.cityDid } : {}),
         authorDid: citySession.viewerDid || "did:zu:local",
-        entityId: activeEntityId,
+        entityId: activeDraftEntityId ?? activeEntityId,
+        owner: activeSource?.owner ?? activeEntity?.kind ?? citySession.activeEntityKind,
         expectedHandles: jobExpectedHandles,
         draftId: activeCityDraftId ?? activeDraftId,
         ...(activeEventId ? { eventId: activeEventId } : {}),
@@ -1316,7 +1339,10 @@ export function StudioApp(): ReactNode {
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
-      const run = await startDeliveryJob(job);
+      const preparedJob = await prepareSlideImages(job);
+      if (generation !== draftGeneration.current) return;
+      const run = await startDeliveryJob(preparedJob);
+      if (generation !== draftGeneration.current) return;
       if (run) {
         setActiveRun(run);
         showToast(t("studio.prepareDrafts", { count: channels.length }));
@@ -1326,6 +1352,11 @@ export function StudioApp(): ReactNode {
     },
     [
       activeCityDraftId,
+      activeSource,
+      activeEntity,
+      activeDraftEntityId,
+      currentScope,
+      citySession,
       activeDraftId,
       activeEntityId,
       activeEventId,
@@ -1418,8 +1449,10 @@ export function StudioApp(): ReactNode {
 
   const localDraftItems: readonly LocalDraftListItem[] = useMemo(
     () =>
-      localDrafts.map((d) => ({
+      visibleDrafts.map((d) => ({
         id: d.id,
+        ...(d.citySource ? { sourceDraftId: d.citySource.draftId, sourceRevision: d.citySource.revision } : {}),
+        ...(d.citySource?.edition ? { edition: d.citySource.edition } : {}),
         ...(d.entityId ? { entityId: d.entityId } : {}),
         ...(d.eventId ? { eventId: d.eventId } : {}),
         format: d.format,
@@ -1430,7 +1463,7 @@ export function StudioApp(): ReactNode {
         fromRefs: d.sourceRefs,
         updatedAt: d.updatedAt,
       })),
-    [localDrafts],
+    [visibleDrafts],
   );
 
   const readMinutes = Math.max(1, Math.round(plainText.trim().length / 360));
@@ -1496,7 +1529,7 @@ export function StudioApp(): ReactNode {
           onRefreshCity={() => void handleRefreshCity()}
           onNewDraft={handleNewDraft}
           onOpenLocalDraft={(id) => {
-            const hit = localDrafts.find((d) => d.id === id);
+            const hit = visibleDrafts.find((d) => d.id === id);
             if (hit) openDraftRecord(hit);
           }}
           onDeleteLocalDraft={(id) => {
@@ -1552,7 +1585,7 @@ export function StudioApp(): ReactNode {
           locale={locale}
           draftTitle={title}
           draftLead={lead}
-          draftHtml={bodyHtml}
+          draftHtml={previewBodyHtml(bodyHtml, attachedMedia)}
           work={currentWork}
           coverMedia={coverMedia}
           attachedMedia={attachedMedia}
@@ -1561,7 +1594,8 @@ export function StudioApp(): ReactNode {
           selectedAccountIds={selectedAccountIds}
           sessions={sessions}
           overrides={overrides}
-          activeRun={activeRun}
+          activeRun={activeRun?.job.draftId === (activeCityDraftId ?? activeDraftId) &&
+            canAccessDelivery(activeRun.job, citySession) ? activeRun : null}
           usedMaterials={usedMaterialsForCurrent}
           t={t}
           onBackToEditor={() => setScreen("editor")}
@@ -1590,14 +1624,20 @@ export function StudioApp(): ReactNode {
               void refreshSessions();
             }
           }}
-          onStartDelivery={(accounts) => void handleStartDelivery(accounts)}
+          prepareTogether={Boolean(activeSource?.edition)}
+          preparing={preparing}
+          onStartDelivery={(accounts) => {
+            if (preparing) return;
+            setPreparing(true);
+            void handleStartDelivery(accounts)
+              .catch(() => showToast(t("dist.prepareFailed")))
+              .finally(() => setPreparing(false));
+          }}
           onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
-          onConfirmPublished={(ch) =>
-            void sendExtensionRequest({ type: "CONFIRM_CHANNEL_PUBLISHED", channel: ch }).then((res) => {
-              if (res.ok && "run" in res) setActiveRun(res.run);
-              void fetchCityBridgeState().then(({ bundle }) => applyCityBundle(bundle));
-            })
-          }
+          onConfirmPublished={(run) => {
+            setActiveRun(run);
+            void fetchCityBridgeState().then(({ bundle }) => applyCityBundle(bundle));
+          }}
           onRetryChannel={(ch, opts) =>
             void requestChannelHostPermissions([ch]).then((granted) => {
               if (!granted) {
@@ -1790,6 +1830,30 @@ export function StudioApp(): ReactNode {
           <div className="zp-editor-shell">
             <main className="zp-stage">
               <article className="zp-doc">
+                {activeSource?.edition && activePair ? (
+                  <div className="zp-doc-meta">
+                    <div className="zp-seg" role="group" aria-label={t("studio.edition")}>
+                      {[activePair.deckDraft, activePair.articleDraft].map((draft) =>
+                        draft?.edition ? (
+                          <button
+                            type="button"
+                            key={draft.id}
+                            className={draft.id === activeCityDraftId ? "zp-seg-btn on" : "zp-seg-btn"}
+                            aria-pressed={draft.id === activeCityDraftId}
+                            onClick={() => {
+                              if (draft.id !== activeCityDraftId) handleOpenCityDraft(draft);
+                            }}
+                          >
+                            {t(draft.edition === "story" ? "studio.story" : "studio.manuscript")}
+                          </button>
+                        ) : null
+                      )}
+                    </div>
+                    <button type="button" className="zp-ghost" onClick={() => setRightPanel("settings")}>
+                      {t("pub.materialsHead", { count: sourceRefs.length })}
+                    </button>
+                  </div>
+                ) : null}
                 {composerFormat === "article" ? (
                   <>
                     {coverMedia ? (
@@ -1873,6 +1937,7 @@ export function StudioApp(): ReactNode {
                       key={editorMountKey}
                       loroDoc={editorLoroDoc}
                       initialHtml={bodyHtml}
+                      previews={attachedMedia}
                       placeholder={t("studio.editorPlaceholder")}
                       acceptLabel={t("suggest.accept")}
                       dismissLabel={t("suggest.dismiss")}
@@ -2226,6 +2291,7 @@ export function StudioApp(): ReactNode {
                   <div className="zp-pset-label">{t("studio.settingsEventHead")}</div>
                   <select
                     className="zp-pset-select"
+                    disabled={Boolean(activeSource?.edition)}
                     value={activeEventId}
                     onChange={(ev) => setActiveEventId(ev.target.value)}
                   >

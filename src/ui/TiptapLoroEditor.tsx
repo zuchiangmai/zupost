@@ -1,4 +1,5 @@
-import { Extension, mergeAttributes, Node } from "@tiptap/core";
+import { Extension } from "@tiptap/core";
+import { ArticleImageNode } from "./article-image.ts";
 import Placeholder from "@tiptap/extension-placeholder";
 import { type Editor, EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -11,32 +12,10 @@ import {
   suggestionsPluginKey,
 } from "./suggestions-plugin.ts";
 
-const ArticleImageNode = Node.create({
-  name: "image",
-  group: "block",
-  atom: true,
-  draggable: true,
-  selectable: true,
-  addAttributes() {
-    return {
-      src: { default: null },
-      alt: { default: "" },
-      title: { default: "" },
-      "data-cid": { default: null },
-      "data-slide": { default: null },
-    };
-  },
-  parseHTML() {
-    return [{ tag: "img[src]" }];
-  },
-  renderHTML({ HTMLAttributes }) {
-    return ["img", mergeAttributes({ class: "zp-inline-slide-img" }, HTMLAttributes)];
-  },
-});
-
 export interface TiptapLoroEditorProps {
   readonly loroDoc: LoroDocType;
   readonly initialHtml: string;
+  readonly previews?: readonly { readonly asset: { readonly cid: string }; readonly previewUrl?: string }[];
   readonly placeholder: string;
   readonly acceptLabel: string;
   readonly dismissLabel: string;
@@ -51,6 +30,7 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
   const {
     loroDoc,
     initialHtml,
+    previews,
     placeholder,
     acceptLabel,
     dismissLabel,
@@ -117,6 +97,21 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
       });
     }
   }, [editor, initialHtml, onEditorReady]);
+
+  useEffect(() => {
+    if (!editor || !previews?.length) return;
+    const urls = new Map(previews.map((item) => [item.asset.cid, item.previewUrl]));
+    queueMicrotask(() => {
+      if (editor.isDestroyed) return;
+      const update = editor.state.tr;
+      editor.state.doc.descendants((node, position) => {
+        if (node.type.name !== "image") return;
+        const src = urls.get(node.attrs["data-cid"]);
+        if (src && src !== node.attrs.src) update.setNodeMarkup(position, undefined, { ...node.attrs, src });
+      });
+      if (update.docChanged) editor.view.dispatch(update.setMeta("addToHistory", false));
+    });
+  }, [editor, previews]);
 
   useEffect(() => {
     if (!editor) return;
