@@ -4,7 +4,11 @@ import type {
   CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
+  EditorialSuggestRequest,
+  ServerScheduleRequest,
+  ServerScheduleResult,
 } from "../contracts/composer.ts";
+import type { StoredSuggestion } from "./manuscript-loro.ts";
 import type {
   ActiveDeliveryRun,
   BrowserDiscoveredAccount,
@@ -298,6 +302,7 @@ export async function fetchCityBridgeState(): Promise<{
         drafts: res.drafts,
         posted: res.posted,
         materials: res.materials,
+        ...(res.schedulableAccounts ? { schedulableAccounts: res.schedulableAccounts } : {}),
       },
       connected: Boolean(res.connected ?? (res.session && res.session.viewerDid.length > 0)),
       handoff: res.handoff ?? null,
@@ -363,6 +368,7 @@ export async function refreshCityBridgeState(): Promise<{
         drafts: res.drafts,
         posted: res.posted,
         materials: res.materials,
+        ...(res.schedulableAccounts ? { schedulableAccounts: res.schedulableAccounts } : {}),
       },
       connected: Boolean(res.connected ?? (res.session && res.session.viewerDid.length > 0)),
       runtimeAvailable: true,
@@ -683,14 +689,15 @@ export function subscribeCityBridgeUpdates(onUpdate: (bundle: CityBridgeBundle) 
     if (!isRecord(raw) || raw.type !== "CITY_STATE_UPDATED") return;
     const parsed = parseCityStatePayload(raw);
     if (!parsed) return;
-    onUpdate({
-      session: parsed.session,
-      entities: parsed.entities.length > 0 ? parsed.entities : buildFallbackEntities(parsed.session),
-      events: parsed.events.length > 0 ? parsed.events : deriveEventsFromMaterials(parsed.materials),
-      drafts: parsed.drafts,
-      posted: parsed.posted,
-      materials: parsed.materials,
-    });
+      onUpdate({
+        session: parsed.session,
+        entities: parsed.entities.length > 0 ? parsed.entities : buildFallbackEntities(parsed.session),
+        events: parsed.events.length > 0 ? parsed.events : deriveEventsFromMaterials(parsed.materials),
+        drafts: parsed.drafts,
+        posted: parsed.posted,
+        materials: parsed.materials,
+        ...(parsed.schedulableAccounts ? { schedulableAccounts: parsed.schedulableAccounts } : {}),
+      });
   };
   chrome.runtime.onMessage.addListener(listener);
   return () => chrome.runtime.onMessage.removeListener(listener);
@@ -735,7 +742,17 @@ export async function probeChannelSessions(channels: readonly string[]): Promise
   const res = await sendExtensionRequest({ type: "PROBE_SESSIONS", channels });
   if (res.ok && "sessions" in res) return res.sessions;
   if (isDemoPreviewMode()) {
-    const signedSet = new Set(["substack", "substack-note", "x-article", "x", "x-long", "linkedin", "linkedin-article"]);
+    const signedSet = new Set([
+      "substack",
+      "substack-note",
+      "x-article",
+      "x",
+      "x-long",
+      "linkedin",
+      "linkedin-article",
+      "bsky",
+      "farcaster",
+    ]);
     return channels.map((ch) => ({ channel: ch, signedIn: signedSet.has(ch) }));
   }
   return channels.map((ch) => ({ channel: ch, signedIn: false }));
@@ -797,4 +814,97 @@ export async function requestDeliveries(
 ): Promise<readonly ActiveDeliveryRun[] | null> {
   const res = await sendExtensionRequest(req);
   return res.ok && "runs" in res ? res.runs : null;
+}
+
+export async function schedulePostOnCityServer(req: ServerScheduleRequest): Promise<
+  | { readonly ok: true; readonly scheduled: ServerScheduleResult }
+  | { readonly ok: false; readonly error: string }
+> {
+  if (isDemoPreviewMode() && !hasChromeRuntime()) {
+    if (req.runAt <= Date.now()) {
+      return { ok: false, error: "Choose a time in the future." };
+    }
+    if (req.targets.length === 0) {
+      return { ok: false, error: "Choose at least one destination." };
+    }
+    return {
+      ok: true,
+      scheduled: {
+        draftId: `demo-sched-${Date.now()}`,
+        runAt: Math.round(req.runAt),
+        sentCount: req.targets.length,
+        errors: [],
+      },
+    };
+  }
+  const res = await sendExtensionRequest({ type: "SCHEDULE_ON_CITY", req });
+  if (res.ok && "scheduled" in res) {
+    return { ok: true, scheduled: res.scheduled };
+  }
+  return { ok: false, error: !res.ok ? res.error : "Couldn’t schedule on city server." };
+}
+
+export async function requestCityEditorialSuggestions(req: EditorialSuggestRequest): Promise<
+  | { readonly ok: true; readonly suggestions: readonly StoredSuggestion[] }
+  | { readonly ok: false; readonly error: string }
+> {
+  if (isDemoPreviewMode() && !hasChromeRuntime()) {
+    const demo = buildDemoCityBundle();
+    const paragraphs = req.plainText
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    const used = new Set(req.usedCids ?? []);
+    const out: StoredSuggestion[] = [];
+
+    const firstLong = paragraphs.find((p) => p.length >= 18);
+    if (firstLong) {
+      const hasCjk = /[\u4e00-\u9fff]/.test(firstLong);
+      const isLongevity = /血糖|ApoB|glucose|metabolic/i.test(`${req.title ?? ""} ${firstLong}`);
+      const proposed = isLongevity
+        ? hasCjk
+          ? `${firstLong.replace(/[。！!]+$/, "")}——两周连续血糖斜率与季度 ApoB 联测，能比常规空腹体检更早捕捉代谢拐点。`
+          : `${firstLong.replace(/[.!]+$/, "")} — pairing two-week CGM slopes with quarterly ApoB catches metabolic drift ahead of annual fasting panels.`
+        : hasCjk
+          ? `${firstLong.replace(/[。！!]+$/, "")}，现场完全离线仍保持毫秒级响应。`
+          : `${firstLong.replace(/[.!]+$/, "")}, keeping sub-second response times completely offline.`;
+      out.push({
+        id: `demo-sug-text-${Date.now()}`,
+        authorLabel: "City Editor",
+        kind: "replace-text",
+        summary: hasCjk ? "润色首段核心现场细节" : "Tighten opening detail",
+        targetText: firstLong,
+        proposedText: proposed,
+        createdAt: Date.now(),
+      });
+    }
+
+    const unusedPhoto = demo.materials.find(
+      (m) =>
+        m.kind === "image" &&
+        m.asset?.cid &&
+        !used.has(m.asset.cid) &&
+        (!req.eventId || m.eventId === req.eventId),
+    );
+    if (unusedPhoto?.asset) {
+      const anchor = paragraphs[Math.min(1, Math.max(0, paragraphs.length - 1))];
+      out.push({
+        id: `demo-sug-fig-${unusedPhoto.asset.cid}`,
+        authorLabel: "City Archive",
+        kind: "insert-figure",
+        summary: `${/[\u4e00-\u9fff]/.test(req.plainText) ? "插入新入库现场图" : "Add Archive photo"}: ${unusedPhoto.title}`,
+        ...(anchor ? { targetText: anchor } : {}),
+        figureCid: unusedPhoto.asset.cid,
+        figureLabel: unusedPhoto.title,
+        createdAt: Date.now(),
+      });
+    }
+
+    return { ok: true, suggestions: out };
+  }
+  const res = await sendExtensionRequest({ type: "SUGGEST_CITY_EDITS", req });
+  if (res.ok && "suggestions" in res) {
+    return { ok: true, suggestions: res.suggestions };
+  }
+  return { ok: false, error: !res.ok ? res.error : "Couldn’t generate editorial suggestions." };
 }

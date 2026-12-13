@@ -9,8 +9,17 @@ import type { StoredSuggestion } from "../core/manuscript-loro.ts";
 import {
   buildSuggestionDecorations,
   createSuggestionsPlugin,
+  findTextSpanInDoc,
   suggestionsPluginKey,
 } from "./suggestions-plugin.ts";
+
+function escapeAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 export interface TiptapLoroEditorProps {
   readonly loroDoc: LoroDocType;
@@ -122,8 +131,35 @@ export function TiptapLoroEditor(props: TiptapLoroEditorProps): ReactNode {
         suggestions,
         (id, accept) => {
           const target = suggestions.find((s) => s.id === id);
-          if (accept && target?.proposedText) {
-            editor.chain().focus().insertContent(`<p>${target.proposedText}</p>`).run();
+          if (accept && target) {
+            if (target.kind === "replace-text" && target.proposedText) {
+              const span = target.targetText ? findTextSpanInDoc(editor.state.doc, target.targetText) : null;
+              if (span && span.to > span.from) {
+                editor.chain().focus().insertContentAt({ from: span.from, to: span.to }, target.proposedText).run();
+              } else {
+                editor
+                  .chain()
+                  .focus()
+                  .insertContentAt(editor.state.doc.content.size, `<p>${escapeAttr(target.proposedText)}</p>`)
+                  .run();
+              }
+            } else if (target.kind === "insert-figure" && target.figureCid) {
+              const span = target.targetText ? findTextSpanInDoc(editor.state.doc, target.targetText) : null;
+              let insertPos = editor.state.doc.content.size;
+              if (span) {
+                const resolved = editor.state.doc.resolve(span.to);
+                insertPos = resolved.depth >= 1 ? resolved.after(1) : span.to;
+              }
+              const alt = escapeAttr(target.figureLabel ?? "");
+              const cid = escapeAttr(target.figureCid);
+              const previewUrl = previews?.find((p) => p.asset.cid === target.figureCid)?.previewUrl;
+              const srcAttr = previewUrl ? ` src="${escapeAttr(previewUrl)}"` : "";
+              editor
+                .chain()
+                .focus()
+                .insertContentAt(insertPos, `<img data-cid="${cid}" alt="${alt}"${srcAttr} />`)
+                .run();
+            }
           }
           onResolveSuggestion(id, accept);
         },

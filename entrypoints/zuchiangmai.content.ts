@@ -31,7 +31,10 @@ export default defineContentScript({
     const callCityRpc = (type: string, extra: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> =>
       new Promise((resolve) => {
         const reqId = `zupost-rpc-${Date.now()}-${++seq}`;
-        const timeoutMs = type === "ZUPOST_READ_BLOB" ? 45_000 : 15_000;
+        const timeoutMs =
+          type === "ZUPOST_READ_BLOB" || type === "ZUPOST_SCHEDULE_DRAFT" || type === "ZUPOST_SUGGEST_EDITS"
+            ? 45_000
+            : 15_000;
         const timer = setTimeout(() => {
           pendingRpc.delete(reqId);
           resolve({ ok: false, error: "City bridge timed out." });
@@ -72,6 +75,7 @@ export default defineContentScript({
             drafts: bundle.drafts,
             posted: bundle.posted,
             materials: bundle.materials,
+            ...(bundle.schedulableAccounts ? { schedulableAccounts: bundle.schedulableAccounts } : {}),
           })
           .catch(() => {});
         return;
@@ -140,6 +144,36 @@ export default defineContentScript({
           return false;
         }
         void callCityRpc("ZUPOST_UPSERT_RECEIPT", { payload: rawMsg.payload }).then(sendResponse);
+        return true;
+      }
+      if (rawMsg.type === "CITY_RPC_SCHEDULE_DRAFT" && isRecord(rawMsg.payload)) {
+        const { cityHost, cityDid, viewerDid } = rawMsg.payload;
+        if (
+          typeof viewerDid !== "string" ||
+          cityHost !== window.location.host ||
+          (typeof cityDid === "string" &&
+            cityDid.length > 0 &&
+            !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid }))
+        ) {
+          sendResponse({ ok: false, error: "Schedule request belongs to a different city or user." });
+          return false;
+        }
+        void callCityRpc("ZUPOST_SCHEDULE_DRAFT", { payload: rawMsg.payload }).then(sendResponse);
+        return true;
+      }
+      if (rawMsg.type === "CITY_RPC_SUGGEST_EDITS" && isRecord(rawMsg.payload)) {
+        const { cityHost, cityDid, viewerDid } = rawMsg.payload;
+        if (
+          typeof viewerDid !== "string" ||
+          cityHost !== window.location.host ||
+          (typeof cityDid === "string" &&
+            cityDid.length > 0 &&
+            !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid }))
+        ) {
+          sendResponse({ ok: false, error: "Editorial suggestions belong to a different city or user." });
+          return false;
+        }
+        void callCityRpc("ZUPOST_SUGGEST_EDITS", { payload: rawMsg.payload }).then(sendResponse);
         return true;
       }
       return false;

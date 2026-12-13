@@ -278,6 +278,7 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       activeEntityKind: "city",
       activeEntityName: "ZuChiangMai",
       autoCredit: true,
+      aiAvailable: true,
       expectedHandles: {
         substack: "zuchiangmai",
         "x-article": "@zuchiangmai",
@@ -285,6 +286,8 @@ export function buildDemoCityBundle(): CityBridgeBundle {
         "x-long": "@zuchiangmai",
         linkedin: "ZuChiangMai",
         "linkedin-article": "ZuChiangMai",
+        bsky: "zuchiangmai.bsky.social",
+        farcaster: "zuchiangmai",
       },
     },
     entities: [
@@ -644,5 +647,39 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       },
     ],
     materials,
+    schedulableAccounts: [
+      {
+        platform: "x",
+        id: "city-x",
+        owner: "city",
+        handle: "zuchiangmai",
+        name: "ZuChiangMai",
+        entityIds: ["city:zuchiangmai"],
+      },
+      {
+        platform: "bsky",
+        id: "city-bsky",
+        owner: "city",
+        handle: "zuchiangmai.bsky.social",
+        name: "ZuChiangMai",
+        entityIds: ["city:zuchiangmai"],
+      },
+      {
+        platform: "farcaster",
+        id: "city-fc",
+        owner: "city",
+        handle: "zuchiangmai",
+        name: "ZuChiangMai",
+        entityIds: ["city:zuchiangmai"],
+      },
+      {
+        platform: "x",
+        id: "me-x",
+        owner: "me",
+        handle: "alex_zcm",
+        name: "Alex",
+        entityIds: ["me:alex"],
+      },
+    ],
   };
 }

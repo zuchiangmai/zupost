@@ -14,8 +14,11 @@ import type {
   CityMaterialItem,
   CityPostedNote,
   CityPostedReceipt,
+  CitySchedulableAccount,
+  CitySchedulablePlatform,
 } from "../contracts/composer.ts";
 import { sameCityScope } from "./city-scope.ts";
+import type { StoredSuggestion } from "./manuscript-loro.ts";
 import type { StudioHandoffState } from "../contracts/messages.ts";
 
 const VALID_ASPECT_SLOTS: ReadonlySet<string> = new Set([
@@ -72,7 +75,59 @@ export function parseSession(raw: unknown): CityIdentitySession | null {
     activeEntityKind: raw.activeEntityKind === "city" ? "city" : raw.activeEntityKind === "delegated" ? "delegated" : "me",
     activeEntityName: raw.activeEntityName,
     autoCredit: typeof raw.autoCredit === "boolean" ? raw.autoCredit : true,
+    ...(typeof raw.aiAvailable === "boolean" ? { aiAvailable: raw.aiAvailable } : {}),
     expectedHandles: parseHandles(raw.expectedHandles),
+  };
+}
+
+const VALID_SCHEDULABLE_PLATFORMS: ReadonlySet<string> = new Set([
+  "x",
+  "ins",
+  "fb",
+  "threads",
+  "bsky",
+  "farcaster",
+]);
+
+function isSchedulablePlatform(val: string): val is CitySchedulablePlatform {
+  return VALID_SCHEDULABLE_PLATFORMS.has(val);
+}
+
+export function parseSchedulableAccount(raw: unknown): CitySchedulableAccount | null {
+  if (!isRecord(raw) || typeof raw.platform !== "string" || !isSchedulablePlatform(raw.platform)) {
+    return null;
+  }
+  if (typeof raw.id !== "string" || !raw.id.trim()) return null;
+  const owner = raw.owner === "city" ? "city" : raw.owner === "delegated" ? "delegated" : raw.owner === "me" ? "me" : null;
+  if (!owner) return null;
+  const entityIds = Array.isArray(raw.entityIds)
+    ? raw.entityIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  return {
+    platform: raw.platform,
+    id: raw.id.trim(),
+    owner,
+    ...(typeof raw.holder === "string" && raw.holder.trim() ? { holder: raw.holder.trim() } : {}),
+    ...(typeof raw.handle === "string" && raw.handle.trim() ? { handle: raw.handle.trim() } : {}),
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : raw.id.trim(),
+    entityIds,
+  };
+}
+
+export function parseStoredSuggestion(raw: unknown): StoredSuggestion | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id.trim()) return null;
+  const kind = raw.kind === "replace-text" ? "replace-text" : raw.kind === "insert-figure" ? "insert-figure" : null;
+  if (!kind || typeof raw.summary !== "string" || !raw.summary.trim()) return null;
+  return {
+    id: raw.id.trim(),
+    authorLabel: typeof raw.authorLabel === "string" && raw.authorLabel.trim() ? raw.authorLabel.trim() : "City Editor",
+    kind,
+    summary: raw.summary.trim(),
+    ...(typeof raw.targetText === "string" && raw.targetText ? { targetText: raw.targetText } : {}),
+    ...(typeof raw.proposedText === "string" && raw.proposedText ? { proposedText: raw.proposedText } : {}),
+    ...(typeof raw.figureLabel === "string" && raw.figureLabel ? { figureLabel: raw.figureLabel } : {}),
+    ...(typeof raw.figureCid === "string" && raw.figureCid ? { figureCid: raw.figureCid } : {}),
+    createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
   };
 }
 
@@ -495,6 +550,9 @@ export function parseCityStatePayload(raw: unknown): CityBridgeBundle | null {
   const posted = (Array.isArray(raw.posted) ? raw.posted : [])
     .map(parsePosted)
     .filter((p): p is CityPostedNote => p !== null);
+  const schedulableAccounts = (Array.isArray(raw.schedulableAccounts) ? raw.schedulableAccounts : [])
+    .map(parseSchedulableAccount)
+    .filter((a): a is CitySchedulableAccount => a !== null);
 
   return {
     session,
@@ -503,6 +561,7 @@ export function parseCityStatePayload(raw: unknown): CityBridgeBundle | null {
     drafts,
     posted,
     materials,
+    ...(schedulableAccounts.length > 0 ? { schedulableAccounts } : {}),
   };
 }
 
@@ -671,6 +730,7 @@ export async function runOpenStudioHandoff(
     const cached = await deps.readCityCache();
     const prevCity = !parsed.bundle || sameCityScope(cached?.session, parsed.bundle.session) ? cached : undefined;
     const mergedDrafts = mergeCityDraftLists(prevCity?.drafts ?? [], incomingDrafts);
+    const nextSchedulable = parsed.bundle?.schedulableAccounts ?? prevCity?.schedulableAccounts;
     const nextCity = {
       session: parsed.bundle?.session ?? prevCity?.session ?? deps.defaultSession,
       entities: parsed.bundle?.entities ?? prevCity?.entities ?? [],
@@ -678,6 +738,7 @@ export async function runOpenStudioHandoff(
       drafts: mergedDrafts,
       posted: parsed.bundle?.posted ?? prevCity?.posted ?? [],
       materials: parsed.bundle?.materials ?? prevCity?.materials ?? [],
+      ...(nextSchedulable ? { schedulableAccounts: nextSchedulable } : {}),
       syncedAt: deps.nowMs(),
     };
     await deps.writeCityCache(nextCity);
