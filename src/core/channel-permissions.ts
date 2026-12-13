@@ -13,6 +13,7 @@ const CHANNEL_HOST_ORIGINS: Readonly<Partial<Record<ChannelId, readonly string[]
   bsky: ["https://bsky.app/*"],
   instagram: ["https://www.instagram.com/*"],
   reddit: ["https://www.reddit.com/*"],
+  farcaster: ["https://farcaster.xyz/*", "https://warpcast.com/*"],
 };
 
 export function getHostOriginsForChannels(channels: readonly ChannelId[]): string[] {

@@ -230,7 +230,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             : t("ch.linkedinOrg")
           : family.id === "reddit" && account.subtarget
             ? account.subtarget
-            : "";
+            : family.id === "farcaster" && account.subtarget
+              ? `/${account.subtarget.replace(/^\/+/, "")}`
+              : "";
 
     let subText = needsAuth
       ? [presetTargetLabel, t("dist.authOnSend")].filter(Boolean).join(" · ")
@@ -775,7 +777,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           : "";
     const editableText = focusOverride?.segments?.[0]?.text ?? derivedText;
     const isLinkedInFeed = focusChannel === "linkedin";
-    const isThread = focusChannel === "x" && resolvedPreview.kind === "thread" && resolvedPreview.segments.length > 1;
+    const isThread =
+      (focusChannel === "x" || focusChannel === "farcaster" || focusChannel === "bsky" || focusChannel === "threads") &&
+      resolvedPreview.kind === "thread" &&
+      resolvedPreview.segments.length > 1;
 
     return (
       <div className="zp-dist-stage">
@@ -867,12 +872,12 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </button>
           </div>
 
-          {focusChannel === "reddit" ? (
+          {focusChannel === "reddit" || focusChannel === "farcaster" ? (
             <input
               className="zp-subtarget-input"
               type="text"
               value={focusOverride?.destinationSubtarget ?? ""}
-              placeholder={t("dist.redditSub")}
+              placeholder={focusChannel === "reddit" ? t("dist.redditSub") : t("dist.farcasterChannel")}
               onChange={(ev) =>
                 onUpdateOverride(focusChannel, {
                   mode: "customized",

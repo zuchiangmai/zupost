@@ -167,6 +167,20 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       },
     ],
   },
+  {
+    id: "farcaster",
+    name: "Farcaster",
+    group: "social",
+    defaultChannel: "farcaster",
+    formats: [
+      {
+        channel: "farcaster",
+        isLongForm: false,
+        labelZh: "Cast 与连帖",
+        labelEn: "Cast & Thread",
+      },
+    ],
+  },
 ];
 
 export const ALL_PROBE_CHANNELS: readonly ChannelId[] = PLATFORM_FAMILIES.flatMap((f) =>

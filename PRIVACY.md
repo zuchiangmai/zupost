@@ -12,7 +12,7 @@ ZuPost is a local-first browser extension bridged with `zuchiangmai.com` for com
 ## 2. User-Initiated Draft Preparation Only
 
 - ZuPost accesses `zuchiangmai.com` (and `*.zuzalu.ink`) to display your authorized Archive materials and sync your drafts when you sign in.
-- On supported third-party publishing platforms (X, Substack, Medium, LinkedIn, Threads, Bluesky, Instagram, Reddit, Warpcast), ZuPost runs scripts **only when you explicitly initiate a draft delivery run**, populating your authored text and media into the platform's draft composer without automatically clicking public publish buttons.
+- On supported third-party publishing platforms (X, Substack, Medium, LinkedIn, Threads, Bluesky, Instagram, Reddit, Farcaster), ZuPost runs scripts **only when you explicitly initiate a draft delivery run**, populating your authored text and media into the platform's draft composer without automatically clicking public publish buttons.
 
 ## 3. Local Browser Storage
 

@@ -50,6 +50,7 @@ const FAMILY_MODAL_ORDER: readonly string[] = [
   "substack",
   "linkedin",
   "bsky",
+  "farcaster",
   "threads",
   "instagram",
   "medium",
@@ -65,6 +66,7 @@ function familyDescKey(familyId: string): MessageKey {
   if (familyId === "x") return "ch.desc.x";
   if (familyId === "linkedin") return "ch.desc.linkedin";
   if (familyId === "bsky") return "ch.desc.bsky";
+  if (familyId === "farcaster") return "ch.desc.farcaster";
   if (familyId === "threads") return "ch.desc.threads";
   if (familyId === "instagram") return "ch.desc.instagram";
   if (familyId === "medium") return "ch.desc.medium";
@@ -219,6 +221,8 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
       parts.push(account.subtarget === "personal" ? t("ch.linkedinPersonal") : t("ch.linkedinOrg"));
     } else if (family.id === "reddit" && account.subtarget) {
       parts.push(account.subtarget);
+    } else if (family.id === "farcaster" && account.subtarget) {
+      parts.push(`/${account.subtarget.replace(/^\/+/, "")}`);
     }
     if (account.handle) {
       parts.push(`@${account.handle}`);

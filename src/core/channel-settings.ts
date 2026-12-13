@@ -22,6 +22,7 @@ export const DEFAULT_FAMILY_FORMATS: Readonly<Record<string, ChannelId>> = {
   instagram: "instagram",
   reddit: "reddit",
   medium: "medium",
+  farcaster: "farcaster",
 };
 
 export const FAMILY_LOGIN_URLS: Readonly<Record<string, string>> = {
@@ -33,6 +34,7 @@ export const FAMILY_LOGIN_URLS: Readonly<Record<string, string>> = {
   instagram: "https://www.instagram.com/accounts/login/",
   reddit: "https://www.reddit.com/login/",
   medium: "https://medium.com/m/signin",
+  farcaster: "https://farcaster.xyz",
 };
 
 export const FAMILY_SWITCH_URLS: Readonly<Record<string, string>> = {
@@ -44,6 +46,7 @@ export const FAMILY_SWITCH_URLS: Readonly<Record<string, string>> = {
   instagram: "https://www.instagram.com/",
   reddit: "https://www.reddit.com/",
   medium: "https://medium.com/",
+  farcaster: "https://farcaster.xyz/~/settings",
 };
 
 export interface EntityChannelPreset {
