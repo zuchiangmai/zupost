@@ -144,7 +144,72 @@ export interface CityIdentitySession {
   readonly activeEntityKind: "city" | "delegated" | "me";
   readonly activeEntityName: string;
   readonly autoCredit: boolean;
+  readonly aiAvailable?: boolean;
   readonly expectedHandles: Readonly<Partial<Record<ChannelId, string>>>;
+}
+
+export type CitySchedulablePlatform = "x" | "ins" | "fb" | "threads" | "bsky" | "farcaster";
+
+export interface CitySchedulableAccount {
+  readonly platform: CitySchedulablePlatform;
+  readonly id: string;
+  readonly owner: "me" | "city" | "delegated";
+  readonly holder?: string;
+  readonly handle?: string;
+  readonly name: string;
+  readonly entityIds: readonly string[];
+}
+
+export interface ServerScheduleMediaInput {
+  readonly cid?: string;
+  readonly bytesBase64?: string;
+  readonly mime: string;
+  readonly alt?: string;
+  readonly origin?: "archive" | "pod" | "local";
+  readonly fromRef?: string;
+}
+
+export interface ServerScheduleSegmentInput {
+  readonly text: string;
+  readonly media?: readonly ServerScheduleMediaInput[];
+}
+
+export interface ServerScheduleTargetInput {
+  readonly platform: CitySchedulablePlatform;
+  readonly account: string;
+  readonly owner: "me" | "city" | "delegated";
+  readonly holder?: string;
+}
+
+export interface ServerScheduleRequest {
+  readonly cityHost: string;
+  readonly cityDid?: string;
+  readonly viewerDid: string;
+  readonly runAt: number;
+  readonly title?: string;
+  readonly eventId?: string;
+  readonly fromRefs?: readonly string[];
+  readonly channel?: string;
+  readonly targets: readonly ServerScheduleTargetInput[];
+  readonly segments: readonly ServerScheduleSegmentInput[];
+}
+
+export interface ServerScheduleResult {
+  readonly draftId: string;
+  readonly runAt: number;
+  readonly sentCount: number;
+  readonly errors: readonly string[];
+}
+
+export interface EditorialSuggestRequest {
+  readonly cityHost: string;
+  readonly cityDid?: string;
+  readonly viewerDid: string;
+  readonly title?: string;
+  readonly plainText: string;
+  readonly eventId?: string;
+  readonly usedCids?: readonly string[];
+  readonly fromRefs?: readonly string[];
 }
 
 export interface CityBridgeBundle {
@@ -154,6 +219,7 @@ export interface CityBridgeBundle {
   readonly drafts: readonly CityDraftSummary[];
   readonly posted: readonly CityPostedNote[];
   readonly materials: readonly CityMaterialItem[];
+  readonly schedulableAccounts?: readonly CitySchedulableAccount[];
 }
 
 export interface DeckChapterSummary {

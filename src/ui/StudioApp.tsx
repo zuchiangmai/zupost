@@ -14,6 +14,7 @@ import type {
   CityIdentitySession,
   CityMaterialItem,
   CityPostedNote,
+  CitySchedulableAccount,
   DeliveryTarget,
   PublishJob,
   PublishWork,
@@ -73,8 +74,10 @@ import {
   probeChannelSessions,
   readLocalMediaObjectUrl,
   refreshCityBridgeState,
+  requestCityEditorialSuggestions,
   resolveMaterialPreviewUrl,
   requestDeliveries,
+  schedulePostOnCityServer,
   sendExtensionRequest,
   storeLocalMediaBytes,
   subscribeChannelSessionChanges,
@@ -83,6 +86,7 @@ import {
 } from "../core/pol-bridge.ts";
 import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/recap-media.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
+import { buildServerScheduleRequest, matchSchedulableTargets } from "../core/server-schedule.ts";
 import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
@@ -235,6 +239,7 @@ export function StudioApp(): ReactNode {
   const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
   const [postedNotes, setPostedNotes] = useState<readonly CityPostedNote[]>([]);
   const [materials, setMaterials] = useState<readonly CityMaterialItem[]>([]);
+  const [schedulableAccounts, setSchedulableAccounts] = useState<readonly CitySchedulableAccount[]>([]);
   const [pickedIds, setPickedIds] = useState<string[]>([]);
 
   const pendingHandoffRef = useRef<{ readonly eventId?: string; readonly draftId?: string } | null>(
@@ -299,6 +304,8 @@ export function StudioApp(): ReactNode {
   const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
   const [preparing, setPreparing] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [deliveries, setDeliveries] = useState<readonly ActiveDeliveryRun[]>([]);
   const [closedRunId, setClosedRunId] = useState<string>("");
 
@@ -334,6 +341,7 @@ export function StudioApp(): ReactNode {
       readonly drafts: readonly CityDraftSummary[];
       readonly posted: readonly CityPostedNote[];
       readonly materials: readonly CityMaterialItem[];
+      readonly schedulableAccounts?: readonly CitySchedulableAccount[];
     }) => {
       setCitySession(bundle.session);
       setCityEntities(bundle.entities);
@@ -346,6 +354,7 @@ export function StudioApp(): ReactNode {
       setCityDrafts(bundle.drafts);
       setPostedNotes(bundle.posted);
       setMaterials(bundle.materials);
+      setSchedulableAccounts(bundle.schedulableAccounts ?? []);
     },
     [],
   );
@@ -1379,6 +1388,123 @@ export function StudioApp(): ReactNode {
     ],
   );
 
+  const selectedAccountsForSchedule = useMemo(
+    () => connectedAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
+    [connectedAccounts, selectedAccountIds],
+  );
+
+  const matchedSchedulable = useMemo(
+    () => matchSchedulableTargets(selectedAccountsForSchedule, schedulableAccounts, activeEntityId),
+    [activeEntityId, schedulableAccounts, selectedAccountsForSchedule],
+  );
+
+  const handleScheduleOnServer = useCallback(
+    async (runAtMs: number): Promise<void> => {
+      if (scheduling || matchedSchedulable.length === 0) return;
+      if (runAtMs <= Date.now()) {
+        showToast(t("dist.scheduleFutureErr"));
+        return;
+      }
+      setScheduling(true);
+      try {
+        const req = await buildServerScheduleRequest({
+          session: citySession,
+          runAt: runAtMs,
+          ...(title.trim() ? { title: title.trim() } : {}),
+          ...(activeEventId ? { eventId: activeEventId } : {}),
+          ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
+          work: currentWork,
+          overrides,
+          matched: matchedSchedulable,
+        });
+        const res = await schedulePostOnCityServer(req);
+        if (!res.ok) {
+          showToast(res.error);
+          return;
+        }
+        if (res.scheduled.errors.length > 0 && res.scheduled.sentCount === 0) {
+          showToast(res.scheduled.errors[0] ?? t("dist.prepareFailed"));
+          return;
+        }
+        showToast(t("dist.scheduledOk", { count: res.scheduled.sentCount || matchedSchedulable.length }));
+      } catch {
+        showToast(t("dist.prepareFailed"));
+      } finally {
+        setScheduling(false);
+      }
+    },
+    [
+      activeEventId,
+      citySession,
+      currentWork,
+      matchedSchedulable,
+      overrides,
+      scheduling,
+      showToast,
+      sourceRefs,
+      t,
+      title,
+    ],
+  );
+
+  const handleRequestSuggestions = useCallback(async (): Promise<void> => {
+    if (suggesting) return;
+    if (!plainText.trim() && !title.trim()) return;
+    setSuggesting(true);
+    try {
+      const usedCids = [
+        ...(coverMedia ? [coverMedia.asset.cid] : []),
+        ...attachedMedia.map((m) => m.asset.cid),
+      ];
+      const res = await requestCityEditorialSuggestions({
+        cityHost: citySession.cityHost,
+        ...(citySession.cityDid ? { cityDid: citySession.cityDid } : {}),
+        viewerDid: citySession.viewerDid || "did:zu:local",
+        ...(title.trim() ? { title: title.trim() } : {}),
+        plainText,
+        ...(activeEventId ? { eventId: activeEventId } : {}),
+        usedCids,
+        ...(sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
+      });
+      if (!res.ok) {
+        showToast(res.error);
+        return;
+      }
+      const existing = manuscript.snapshot().suggestions;
+      let added = 0;
+      for (const item of res.suggestions) {
+        const dup = existing.some(
+          (prev) =>
+            prev.kind === item.kind &&
+            prev.targetText === item.targetText &&
+            prev.figureCid === item.figureCid,
+        );
+        if (!dup) {
+          manuscript.proposeSuggestion(item);
+          added += 1;
+        }
+      }
+      setSuggestions(manuscript.snapshot().suggestions);
+      showToast(added > 0 ? t("suggest.readyCount", { count: added }) : t("suggest.noneNew"));
+    } finally {
+      setSuggesting(false);
+    }
+  }, [
+    activeEventId,
+    attachedMedia,
+    citySession.cityDid,
+    citySession.cityHost,
+    citySession.viewerDid,
+    coverMedia,
+    manuscript,
+    plainText,
+    showToast,
+    sourceRefs,
+    suggesting,
+    t,
+    title,
+  ]);
+
   const handleConnectCity = useCallback(async (): Promise<void> => {
     const ok = await openCityLoginTab();
     showToast(ok ? t("city.openedLogin") : t("city.standaloneHint"));
@@ -1633,6 +1759,9 @@ export function StudioApp(): ReactNode {
           }}
           prepareTogether={Boolean(activeSource?.edition)}
           preparing={preparing}
+          schedulableCount={matchedSchedulable.length}
+          scheduling={scheduling}
+          onScheduleOnServer={(runAtMs) => void handleScheduleOnServer(runAtMs)}
           onStartDelivery={(accounts) => {
             if (preparing) return;
             setPreparing(true);
@@ -1792,6 +1921,20 @@ export function StudioApp(): ReactNode {
               >
                 {t("lang.toggle")}
               </button>
+              {composerFormat === "article" ? (
+                <button
+                  type="button"
+                  className={`zp-ghost ${suggestions.length > 0 ? "on" : ""}`}
+                  disabled={suggesting || (!plainText.trim() && !title.trim())}
+                  onClick={() => void handleRequestSuggestions()}
+                >
+                  {suggesting
+                    ? t("suggest.loading")
+                    : suggestions.length > 0
+                      ? `${t("suggest.btn")} (${suggestions.length})`
+                      : t("suggest.btn")}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={`zp-ghost ${rightPanel === "media" ? "on" : ""}`}
@@ -1948,7 +2091,21 @@ export function StudioApp(): ReactNode {
                         setPlainText(txt);
                       }}
                       onResolveSuggestion={(id, accept) => {
-                        manuscript.resolveSuggestion(id, accept);
+                        const resolved = manuscript.resolveSuggestion(id, accept);
+                        if (accept && resolved?.kind === "insert-figure" && resolved.figureCid) {
+                          const mat = materials.find((m) => m.asset?.cid === resolved.figureCid);
+                          if (mat?.asset) {
+                            const asset = mat.asset;
+                            void resolveMaterialPreviewUrl(mat, 1280, citySession.cityHost).then((previewUrl) => {
+                              setAttachedMedia((prev) =>
+                                prev.some((item) => item.asset.cid === asset.cid)
+                                  ? prev
+                                  : [...prev, { asset, ...(previewUrl ? { previewUrl } : {}) }],
+                              );
+                            });
+                            setSourceRefs((prev) => (prev.includes(mat.ref) ? prev : [...prev, mat.ref]));
+                          }
+                        }
                         setSuggestions(manuscript.snapshot().suggestions);
                       }}
                     />

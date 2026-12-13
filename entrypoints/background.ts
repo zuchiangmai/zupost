@@ -6,6 +6,10 @@ import type {
   CityIdentitySession,
   CityMaterialItem,
   CityPostedNote,
+  CitySchedulableAccount,
+  EditorialSuggestRequest,
+  ServerScheduleRequest,
+  ServerScheduleResult,
   UpsertReceiptRequest,
 } from "../src/contracts/composer.ts";
 import type {
@@ -19,9 +23,11 @@ import {
   parseCityStatePayload,
   parseDraft,
   parseSession,
+  parseStoredSuggestion,
   parseStudioHandoff,
   runOpenStudioHandoff,
 } from "../src/core/city-bridge-parser.ts";
+import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
 import { canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
 import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
 import {
@@ -54,6 +60,7 @@ interface CachedCityPayload {
   readonly drafts: readonly CityDraftSummary[];
   readonly posted: readonly CityPostedNote[];
   readonly materials: readonly CityMaterialItem[];
+  readonly schedulableAccounts?: readonly CitySchedulableAccount[];
   readonly syncedAt?: number;
 }
 
@@ -357,6 +364,90 @@ async function upsertReceiptOnCityTab(
   return null;
 }
 
+async function callOrderedCityTabRpc(
+  cityHost: string,
+  message: Readonly<Record<string, unknown>>,
+): Promise<Readonly<Record<string, unknown>> | null> {
+  const tabs = await findCityTabs();
+  const ordered = [...tabs].sort((a, b) => {
+    const aPost = typeof a.url === "string" && a.url.includes("/post") ? 0 : 1;
+    const bPost = typeof b.url === "string" && b.url.includes("/post") ? 0 : 1;
+    return aPost - bPost;
+  });
+  for (const tab of ordered) {
+    if (tab.id === undefined) continue;
+    try {
+      if (!tab.url || new URL(tab.url).host !== cityHost) continue;
+      let resp: unknown;
+      try {
+        resp = await chrome.tabs.sendMessage(tab.id, message);
+      } catch {
+        await ensureCityBridgeInjected(tab.id);
+        resp = await chrome.tabs.sendMessage(tab.id, message).catch(() => undefined);
+      }
+      if (isRecord(resp)) return resp;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
+  | { readonly ok: true; readonly scheduled: ServerScheduleResult }
+  | { readonly ok: false; readonly error: string }
+> {
+  const resp = await callOrderedCityTabRpc(req.cityHost, {
+    type: "CITY_RPC_SCHEDULE_DRAFT",
+    payload: req,
+  });
+  if (!resp) {
+    return { ok: false, error: "Open zuchiangmai.com/post in a browser tab first." };
+  }
+  if (resp.ok && isRecord(resp.data) && typeof resp.data.draftId === "string" && typeof resp.data.runAt === "number") {
+    const errors = Array.isArray(resp.data.errors)
+      ? resp.data.errors.filter((x): x is string => typeof x === "string")
+      : [];
+    const sentCount = typeof resp.data.sentCount === "number" ? resp.data.sentCount : 0;
+    return {
+      ok: true,
+      scheduled: {
+        draftId: resp.data.draftId,
+        runAt: resp.data.runAt,
+        sentCount,
+        errors,
+      },
+    };
+  }
+  return {
+    ok: false,
+    error: typeof resp.error === "string" && resp.error ? resp.error : "Couldn’t schedule on city server.",
+  };
+}
+
+async function suggestEditsOnCityTab(req: EditorialSuggestRequest): Promise<
+  | { readonly ok: true; readonly suggestions: readonly StoredSuggestion[] }
+  | { readonly ok: false; readonly error: string }
+> {
+  const resp = await callOrderedCityTabRpc(req.cityHost, {
+    type: "CITY_RPC_SUGGEST_EDITS",
+    payload: req,
+  });
+  if (!resp) {
+    return { ok: false, error: "Open zuchiangmai.com/post in a browser tab first." };
+  }
+  if (resp.ok && isRecord(resp.data) && Array.isArray(resp.data.suggestions)) {
+    const suggestions = resp.data.suggestions
+      .map(parseStoredSuggestion)
+      .filter((s): s is StoredSuggestion => s !== null);
+    return { ok: true, suggestions };
+  }
+  return {
+    ok: false,
+    error: typeof resp.error === "string" && resp.error ? resp.error : "Couldn’t generate editorial suggestions.",
+  };
+}
+
 async function ensureCityBridgeInjected(tabId: number): Promise<void> {
   try {
     await chrome.tabs.sendMessage(tabId, { type: "CITY_PULL_STATE" });
@@ -622,6 +713,7 @@ export default defineBackground(() => {
           drafts: mergedDrafts,
           posted: mergedPosted,
           materials: normalizedMaterials,
+          ...(req.schedulableAccounts ? { schedulableAccounts: req.schedulableAccounts } : {}),
           syncedAt: Date.now(),
         };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
@@ -639,6 +731,7 @@ export default defineBackground(() => {
           drafts: payload.drafts,
           posted: payload.posted,
           materials: payload.materials,
+          ...(payload.schedulableAccounts ? { schedulableAccounts: payload.schedulableAccounts } : {}),
           connected: isAuthenticatedSession(payload.session),
           handoff,
         };
@@ -660,6 +753,7 @@ export default defineBackground(() => {
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
           materials: normalizedMaterials,
+          ...(cached?.schedulableAccounts ? { schedulableAccounts: cached.schedulableAccounts } : {}),
           connected: isAuthenticatedSession(cached?.session),
           handoff,
         };
@@ -698,6 +792,7 @@ export default defineBackground(() => {
           drafts: cached?.drafts ?? [],
           posted: mergedPosted,
           materials: normalizedMaterials,
+          ...(cached?.schedulableAccounts ? { schedulableAccounts: cached.schedulableAccounts } : {}),
           connected: isAuthenticatedSession(cached?.session),
           handoff,
         };
@@ -770,6 +865,10 @@ export default defineBackground(() => {
         }
         return { ok: false, error: "Blob unavailable." };
       }
+      case "SCHEDULE_ON_CITY":
+        return scheduleOnCityTab(req.req);
+      case "SUGGEST_CITY_EDITS":
+        return suggestEditsOnCityTab(req.req);
     }
   }
 

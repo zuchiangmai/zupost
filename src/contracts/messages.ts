@@ -8,8 +8,13 @@ import type {
   CityIdentitySession,
   CityMaterialItem,
   CityPostedNote,
+  CitySchedulableAccount,
+  EditorialSuggestRequest,
   PublishJob,
+  ServerScheduleRequest,
+  ServerScheduleResult,
 } from "./composer.ts";
+import type { StoredSuggestion } from "../core/manuscript-loro.ts";
 
 export interface BrowserDiscoveredAccount {
   readonly familyId: string;
@@ -84,12 +89,15 @@ export type ExtensionRequest =
       readonly drafts?: readonly CityDraftSummary[];
       readonly posted?: readonly CityPostedNote[];
       readonly materials: readonly CityMaterialItem[];
+      readonly schedulableAccounts?: readonly CitySchedulableAccount[];
     }
   | { readonly type: "GET_CACHED_CITY" }
   | { readonly type: "OPEN_CITY_LOGIN"; readonly cityUrl?: string }
   | { readonly type: "REFRESH_CITY_BRIDGE" }
   | { readonly type: "READ_CITY_THUMB"; readonly cid: string; readonly mime?: string; readonly maxDim?: number }
-  | { readonly type: "READ_CITY_BLOB"; readonly cid: string; readonly mime?: string };
+  | { readonly type: "READ_CITY_BLOB"; readonly cid: string; readonly mime?: string }
+  | { readonly type: "SCHEDULE_ON_CITY"; readonly req: ServerScheduleRequest }
+  | { readonly type: "SUGGEST_CITY_EDITS"; readonly req: EditorialSuggestRequest };
 
 export type ExtensionResponse =
   | { readonly ok: true; readonly version: string; readonly extensionId: string }
@@ -109,6 +117,7 @@ export type ExtensionResponse =
       readonly drafts: readonly CityDraftSummary[];
       readonly posted: readonly CityPostedNote[];
       readonly materials: readonly CityMaterialItem[];
+      readonly schedulableAccounts?: readonly CitySchedulableAccount[];
       readonly connected?: boolean;
       readonly handoff?: StudioHandoffState | null;
     }
@@ -116,4 +125,6 @@ export type ExtensionResponse =
   | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: true; readonly dataUrl: string }
   | { readonly ok: true; readonly bytesBase64?: string; readonly cachedInMediaStore?: boolean; readonly mime: string }
+  | { readonly ok: true; readonly scheduled: ServerScheduleResult }
+  | { readonly ok: true; readonly suggestions: readonly StoredSuggestion[] }
   | { readonly ok: false; readonly error: string };

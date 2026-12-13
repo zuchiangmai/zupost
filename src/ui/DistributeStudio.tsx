@@ -64,6 +64,9 @@ export interface DistributeStudioProps {
   readonly onRecheckSessions: (channel?: ChannelId) => void;
   readonly prepareTogether: boolean;
   readonly preparing: boolean;
+  readonly schedulableCount?: number;
+  readonly scheduling?: boolean;
+  readonly onScheduleOnServer?: (runAtMs: number) => void;
   readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
   readonly onFocusTab: (ref: DeliveryTargetRef) => void;
   readonly onConfirmPublished: (runs: readonly ActiveDeliveryRun[]) => void;
@@ -125,6 +128,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onRecheckSessions,
     preparing,
     prepareTogether,
+    schedulableCount = 0,
+    scheduling = false,
+    onScheduleOnServer,
     onStartDelivery,
     onFocusTab,
     onConfirmPublished,
@@ -139,6 +145,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   } = props;
 
   const [focusAccountId, setFocusAccountId] = useState<string>("");
+  const [showSchedulePicker, setShowSchedulePicker] = useState<boolean>(false);
+  const [scheduleInput, setScheduleInput] = useState<string>(() => {
+    const nextHour = new Date(Date.now() + 2 * 3600_000);
+    nextHour.setMinutes(0, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${nextHour.getFullYear()}-${pad(nextHour.getMonth() + 1)}-${pad(nextHour.getDate())}T${pad(nextHour.getHours())}:${pad(nextHour.getMinutes())}`;
+  });
 
   const accountEntries = useMemo(
     () =>
@@ -989,15 +1002,62 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <span className="zp-saved-hint">{t("dist.reviewReminder")}</span>
             ) : null}
             {!isRunningView ? (
-              <button
-                type="button"
-                className="zp-cta"
-                style={{ width: "100%" }}
-                disabled={preparing || selectedAccounts.length === 0}
-                onClick={() => onStartDelivery(selectedAccounts)}
-              >
-                {preparing ? t("dist.preparing") : t("dist.fillQueue", { count: selectedAccounts.length })}
-              </button>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
+                <button
+                  type="button"
+                  className="zp-cta"
+                  style={{ width: "100%" }}
+                  disabled={preparing || selectedAccounts.length === 0}
+                  onClick={() => onStartDelivery(selectedAccounts)}
+                >
+                  {preparing ? t("dist.preparing") : t("dist.fillQueue", { count: selectedAccounts.length })}
+                </button>
+                {onScheduleOnServer && schedulableCount > 0 ? (
+                  showSchedulePicker ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <input
+                        type="datetime-local"
+                        className="zp-subtarget-input"
+                        style={{ margin: 0 }}
+                        value={scheduleInput}
+                        onChange={(ev) => setScheduleInput(ev.target.value)}
+                      />
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="zp-ghost on"
+                          style={{ flex: 1 }}
+                          disabled={scheduling || !scheduleInput}
+                          onClick={() => {
+                            const ts = new Date(scheduleInput).getTime();
+                            if (!Number.isFinite(ts)) return;
+                            onScheduleOnServer(ts);
+                          }}
+                        >
+                          {scheduling ? t("dist.scheduling") : t("dist.scheduleSubmit", { count: schedulableCount })}
+                        </button>
+                        <button
+                          type="button"
+                          className="zp-ghost"
+                          disabled={scheduling}
+                          onClick={() => setShowSchedulePicker(false)}
+                        >
+                          {t("dist.scheduleCancel")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="zp-ghost"
+                      style={{ width: "100%" }}
+                      onClick={() => setShowSchedulePicker(true)}
+                    >
+                      {t("dist.scheduleToggle")}
+                    </button>
+                  )
+                ) : null}
+              </div>
             ) : allPublished ? (
               <button
                 type="button"

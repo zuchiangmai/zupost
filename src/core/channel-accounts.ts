@@ -83,6 +83,25 @@ export const DEMO_CONNECTED_ACCOUNTS: readonly ConnectedChannelAccount[] = [
     subtarget: "organization",
     addedAt: 1733500003000,
   },
+  {
+    id: "bsky::zuchiangmai",
+    familyId: "bsky",
+    defaultChannel: "bsky",
+    handle: "zuchiangmai.bsky.social",
+    displayName: "ZuChiangMai",
+    kind: "primary",
+    addedAt: 1733500004000,
+  },
+  {
+    id: "farcaster::zuchiangmai",
+    familyId: "farcaster",
+    defaultChannel: "farcaster",
+    handle: "zuchiangmai",
+    displayName: "ZuChiangMai",
+    kind: "primary",
+    subtarget: "/zuzalu",
+    addedAt: 1733500005000,
+  },
 ];
 
 function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
