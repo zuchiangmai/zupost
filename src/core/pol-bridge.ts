@@ -4,13 +4,12 @@ import type {
   CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
-  PublishJob,
 } from "../contracts/composer.ts";
 import type {
   ActiveDeliveryRun,
   BrowserDiscoveredAccount,
   ChannelSessionInfo,
-  ClippedSnippet,
+  DeliveryTargetRef,
   ExtensionRequest,
   ExtensionResponse,
   StudioHandoffState,
@@ -20,6 +19,16 @@ import {
   parseCityStatePayload,
   parseStudioHandoff,
 } from "./city-bridge-parser.ts";
+import {
+  canonicalTargetId,
+  cleanHandle,
+  enqueueJob,
+  nextFillable,
+  patchRun,
+  patchTarget,
+  withWaitReasons,
+  workTitle,
+} from "./delivery-run.ts";
 import { buildDemoCityBundle } from "./demo-seed.ts";
 
 function isDemoPreviewMode(): boolean {
@@ -134,7 +143,7 @@ function hasChromeRuntime(): boolean {
   return typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
 }
 
-let demoActiveRun: ActiveDeliveryRun | null = null;
+let demoRuns: readonly ActiveDeliveryRun[] = [];
 const demoExtraPosted: Array<CityBridgeBundle["posted"][number]> = [];
 
 function resolveDemoOwner(entityId: string): "me" | "city" | "delegated" {
@@ -143,156 +152,83 @@ function resolveDemoOwner(entityId: string): "me" | "city" | "delegated" {
   return "me";
 }
 
-function advanceDemoWave(run: ActiveDeliveryRun): ActiveDeliveryRun {
-  const nextStates = { ...run.states };
-  const readySet = new Set<string>();
-  const canonical = run.job.canonicalSourceChannel;
-  const canonicalDone =
-    !canonical ||
-    nextStates[canonical]?.state === "published" ||
-    nextStates[canonical]?.state === "skipped";
+let demoTabSeq = 0;
 
-  for (const ch of run.job.targets) {
-    const cur = nextStates[ch];
-    if (!cur) continue;
-    if (cur.state === "idle" || (cur.state === "awaiting-canonical" && canonicalDone)) {
-      nextStates[ch] = {
-        state: "draft-ready",
-        draftUrl: `https://example.com/draft/${encodeURIComponent(ch)}`,
-        tabId: 1,
-        activeHandle: run.job.expectedHandles?.[ch] ?? "zuchiangmai",
-      };
-      readySet.add(ch);
-    }
+function fillDemoTargets(runs: readonly ActiveDeliveryRun[]): readonly ActiveDeliveryRun[] {
+  let next = runs;
+  for (let ref = nextFillable(next); ref; ref = nextFillable(next)) {
+    const target = next
+      .find((run) => run.job.jobId === ref?.runId)
+      ?.job.targets.find((item) => item.id === ref?.targetId);
+    demoTabSeq += 1;
+    next = patchTarget(next, ref, {
+      state: "draft-ready",
+      draftUrl: `https://example.com/draft/${demoTabSeq}`,
+      tabId: demoTabSeq,
+      activeHandle: cleanHandle(target?.expectedHandle) || "zuchiangmai",
+    });
   }
-  if (readySet.size === 0) return run;
-  return {
-    ...run,
-    states: nextStates,
+  return withWaitReasons(next);
+}
+
+function recordDemoPublished(ref: DeliveryTargetRef, explicitUrl: string | undefined): void {
+  const run = demoRuns.find((item) => item.job.jobId === ref.runId);
+  const target = run?.job.targets.find((item) => item.id === ref.targetId);
+  if (!run || !target) return;
+  const { job } = run;
+  const publishedUrl =
+    explicitUrl ?? `https://${target.channel}.example.com/zuchiangmai/${Date.now().toString(36)}`;
+  const handle = cleanHandle(target.expectedHandle) || "zuchiangmai";
+  const noteKey = run.noteKey ?? `demo-note-${job.jobId}`;
+  const receipt = {
+    platform: target.channel,
+    url: publishedUrl,
+    handle,
+    owner: resolveDemoOwner(job.entityId),
   };
+  const existingIdx = demoExtraPosted.findIndex((post) => post.key === noteKey);
+  const existing = demoExtraPosted[existingIdx];
+  if (existing) {
+    demoExtraPosted[existingIdx] = { ...existing, receipts: [...existing.receipts, receipt] };
+  } else {
+    demoExtraPosted.unshift({
+      key: noteKey,
+      at: Date.now(),
+      title: workTitle(job.work) || "Published Post",
+      excerpt:
+        job.work.kind === "article"
+          ? job.work.lead ?? job.work.plainText.slice(0, 180)
+          : job.work.kind === "short"
+            ? job.work.segments.map((s) => s.text).join(" ").slice(0, 180)
+            : "",
+      entityId: job.entityId,
+      ...(job.eventId ? { eventId: job.eventId } : {}),
+      ...(job.sourceRefs ? { fromRefs: job.sourceRefs } : {}),
+      receipts: [receipt],
+    });
+  }
+  demoRuns = patchRun(
+    patchTarget(demoRuns, ref, { state: "published", publishedUrl, noteKey, activeHandle: handle }),
+    ref.runId,
+    (item) => ({
+      ...item,
+      noteKey,
+      receiptCount: item.receiptCount + 1,
+      ...(canonicalTargetId(job) === target.id ? { canonicalUrl: publishedUrl } : {}),
+    }),
+  );
 }
 
 function handleDemoExtensionRequest(req: ExtensionRequest): ExtensionResponse | null {
   if (!isDemoPreviewMode() || hasChromeRuntime()) return null;
-  if (req.type === "START_DELIVERY") {
-    const initialStates: Record<string, ActiveDeliveryRun["states"][string]> = {};
-    const canonical = req.job.canonicalSourceChannel;
-    for (const ch of req.job.targets) {
-      if (canonical && ch !== canonical) {
-        initialStates[ch] = { state: "awaiting-canonical", waitingOn: canonical };
-      } else {
-        initialStates[ch] = {
-          state: "draft-ready",
-          draftUrl: `https://example.com/draft/${encodeURIComponent(ch)}`,
-          tabId: 1,
-          activeHandle: req.job.expectedHandles?.[ch] ?? "zuchiangmai",
-        };
-      }
-    }
-    demoActiveRun = {
-      job: req.job,
-      startedAt: Date.now(),
-      states: initialStates,
-      noteKey: `demo-note-${Date.now()}`,
-      receiptCount: 0,
-    };
-    return { ok: true, run: demoActiveRun };
-  }
-  if (req.type === "GET_DELIVERY_STATE") {
-    return { ok: true, run: demoActiveRun };
-  }
-  if (req.type === "FOCUS_CHANNEL_TAB") {
-    return { ok: true, openedTabId: 1 };
-  }
-  if (req.type === "SKIP_CHANNEL" && demoActiveRun) {
-    const nextStates = {
-      ...demoActiveRun.states,
-      [req.channel]: { state: "skipped" as const },
-    };
-    demoActiveRun = advanceDemoWave({
-      ...demoActiveRun,
-      states: nextStates,
-    });
-    return { ok: true, run: demoActiveRun };
-  }
-  if (req.type === "RETRY_CHANNEL" && demoActiveRun) {
-    const nextStates = {
-      ...demoActiveRun.states,
-      [req.channel]: {
-        state: "draft-ready" as const,
-        draftUrl: `https://example.com/draft/${encodeURIComponent(req.channel)}`,
-        tabId: 1,
-      },
-    };
-    demoActiveRun = {
-      ...demoActiveRun,
-      states: nextStates,
-    };
-    return { ok: true, run: demoActiveRun };
-  }
-  if (req.type === "CONFIRM_CHANNEL_PUBLISHED" && demoActiveRun) {
-    const job = demoActiveRun.job;
-    const pubUrl =
-      req.publishedUrl ?? `https://${req.channel}.example.com/zuchiangmai/${Date.now().toString(36)}`;
-    const activeHandle = job.expectedHandles?.[req.channel]?.replace(/^@/, "") ?? "zuchiangmai";
-    const noteKey = demoActiveRun.noteKey ?? `demo-note-${job.draftId}`;
-    const nextStates = {
-      ...demoActiveRun.states,
-      [req.channel]: {
-        state: "published" as const,
-        publishedUrl: pubUrl,
-        noteKey,
-        activeHandle,
-      },
-    };
-    const title =
-      job.work.kind === "article"
-        ? job.work.title
-        : job.work.kind === "short"
-          ? job.work.title ?? (job.work.segments[0]?.text.slice(0, 60) || "Published Post")
-          : job.work.title;
-    const excerpt =
-      job.work.kind === "article"
-        ? job.work.lead ?? job.work.plainText.slice(0, 180)
-        : job.work.kind === "short"
-          ? job.work.segments.map((s) => s.text).join(" ").slice(0, 180)
-          : "";
-    const existingIdx = demoExtraPosted.findIndex((p) => p.key === noteKey);
-    const receipt = {
-      platform: req.channel,
-      url: pubUrl,
-      handle: activeHandle,
-      owner: resolveDemoOwner(job.entityId),
-    };
-    if (existingIdx >= 0) {
-      const prev = demoExtraPosted[existingIdx];
-      if (prev) {
-        demoExtraPosted[existingIdx] = {
-          ...prev,
-          receipts: [...prev.receipts, receipt],
-        };
-      }
-    } else {
-      demoExtraPosted.unshift({
-        key: noteKey,
-        at: Date.now(),
-        title,
-        excerpt,
-        entityId: job.entityId,
-        ...(job.eventId ? { eventId: job.eventId } : {}),
-        ...(job.sourceRefs ? { fromRefs: job.sourceRefs } : {}),
-        receipts: [receipt],
-      });
-    }
-    demoActiveRun = advanceDemoWave({
-      ...demoActiveRun,
-      ...(req.channel === job.canonicalSourceChannel ? { canonicalUrl: pubUrl } : {}),
-      states: nextStates,
-      receiptCount: demoActiveRun.receiptCount + 1,
-    });
-    return { ok: true, run: demoActiveRun };
-  }
-  return null;
+  if (req.type === "START_DELIVERY") demoRuns = enqueueJob(demoRuns, req.job, Date.now()).runs;
+  else if (req.type === "SKIP_TARGET") demoRuns = patchTarget(demoRuns, req.ref, { state: "skipped" });
+  else if (req.type === "RETRY_TARGET") demoRuns = patchTarget(demoRuns, req.ref, { state: "queued" });
+  else if (req.type === "CONFIRM_TARGET_PUBLISHED") recordDemoPublished(req.ref, req.publishedUrl);
+  else if (req.type === "END_DELIVERY") demoRuns = demoRuns.filter((run) => run.job.jobId !== req.runId);
+  else if (req.type !== "GET_DELIVERIES" && req.type !== "FOCUS_TARGET_TAB") return null;
+  demoRuns = fillDemoTargets(demoRuns);
+  return { ok: true, runs: demoRuns };
 }
 
 export async function sendExtensionRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
@@ -856,20 +792,9 @@ export async function discoverPlatformAccounts(
   return { signedIn: false, accounts: [] };
 }
 
-export async function startDeliveryJob(job: PublishJob): Promise<ActiveDeliveryRun | null> {
-  const res = await sendExtensionRequest({ type: "START_DELIVERY", job });
-  if (res.ok && "run" in res) return res.run;
-  return null;
-}
-
-export async function fetchDeliveryState(): Promise<ActiveDeliveryRun | null> {
-  const res = await sendExtensionRequest({ type: "GET_DELIVERY_STATE" });
-  if (res.ok && "run" in res) return res.run;
-  return null;
-}
-
-export async function fetchClippedSnippets(): Promise<readonly ClippedSnippet[]> {
-  const res = await sendExtensionRequest({ type: "GET_CLIPS" });
-  if (res.ok && "clips" in res) return res.clips;
-  return [];
+export async function requestDeliveries(
+  req: ExtensionRequest,
+): Promise<readonly ActiveDeliveryRun[] | null> {
+  const res = await sendExtensionRequest(req);
+  return res.ok && "runs" in res ? res.runs : null;
 }

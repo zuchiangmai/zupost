@@ -15,10 +15,10 @@ export type {
 } from "./inject-types.ts";
 
 export {
-  discoverXAccountsMainWorld,
   injectXArticleMainWorld,
   injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
+  runXAccountMenuMainWorld,
   waitForXArticleDraftSavedMainWorld,
 } from "./x-mainworld.ts";
 

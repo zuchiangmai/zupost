@@ -13,7 +13,12 @@ const slide: AssetRef = {
 const photo: AssetRef = { ...slide, cid: "photo", mime: "image/jpeg", name: "Picture.jpg" };
 const job: PublishJob = {
   jobId: "1", origin: "extension", cityHost: "city.example.org", authorDid: "did:zu:editor", entityId: "city",
-  draftId: "story", contentCid: "rev", targets: ["x", "medium"],
+  draftId: "story",
+  contentCid: "rev",
+  targets: [
+    { id: "acc-x", channel: "x" },
+    { id: "acc-medium", channel: "medium" },
+  ],
   work: {
     kind: "article", title: "Story", cleanHtml: "<p>Hello</p>", plainText: "Hello", links: [],
     cover: slide,

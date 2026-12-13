@@ -23,6 +23,7 @@ import {
   type VideoInjectPayload,
   type XMediaInjectPayload,
 } from "./overseas-injectors.ts";
+import { switchXAccount } from "./x-account.ts";
 
 export class AdapterStopError extends Error {
   readonly code: ChannelStopCode;
@@ -127,31 +128,21 @@ async function fillXArticleText(tabId: number, payload: ArticleInjectPayload): P
   const attempt = async (next: ArticleInjectPayload, timeoutMs: number): Promise<InjectResult> =>
     runInjected(tabId, injectXArticleMainWorld, next, timeoutMs);
 
-  let activePayload = payload;
   let result: InjectResult;
   try {
-    result = await attempt(activePayload, 18000);
+    result = await attempt(payload, 18000);
   } catch (err) {
-    if (!(err instanceof AdapterStopError) || activePayload.skipOpen || !/timed out/i.test(err.message)) throw err;
+    if (!(err instanceof AdapterStopError) || payload.skipOpen || !/timed out/i.test(err.message)) throw err;
     await waitForTabComplete(tabId, 8000);
-    result = await attempt({ ...activePayload, skipOpen: true }, 18000);
+    result = await attempt({ ...payload, skipOpen: true }, 18000);
   }
 
-  if (!result.ok && result.switchedAccount && !activePayload.alreadySwitchedAccount) {
-    await new Promise((resolve) => setTimeout(resolve, 1600));
-    await waitForTabComplete(tabId, 12000);
-    await chrome.tabs.update(tabId, { url: result.reopenUrl || "https://x.com/compose/articles", active: true }).catch(() => {});
-    await waitForTabComplete(tabId, 12000);
-    activePayload = { ...activePayload, alreadySwitchedAccount: true, skipOpen: false };
-    result = await attempt(activePayload, 18000);
-  }
-
-  if (!result.ok && result.reopenUrl !== undefined && !activePayload.skipOpen) {
+  if (!result.ok && result.reopenUrl !== undefined && !payload.skipOpen) {
     if (result.reopenUrl) {
       await chrome.tabs.update(tabId, { url: result.reopenUrl, active: true }).catch(() => {});
     }
     await waitForTabComplete(tabId, 10000);
-    result = await attempt({ ...activePayload, skipOpen: true }, 18000);
+    result = await attempt({ ...payload, skipOpen: true }, 18000);
   }
   return result;
 }
@@ -160,20 +151,7 @@ async function fillXThreadDraft(
   tabId: number,
   payload: ThreadInjectPayload,
 ): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
-  let result = await runInjected(tabId, injectXThreadMainWorld, payload, 45000);
-  if (!result.ok && result.switchedAccount && !payload.alreadySwitchedAccount) {
-    await new Promise((resolve) => setTimeout(resolve, 1600));
-    await waitForTabComplete(tabId, 12000);
-    await chrome.tabs.update(tabId, { url: result.reopenUrl || "https://x.com/compose/post", active: true }).catch(() => {});
-    await waitForTabComplete(tabId, 12000);
-    result = await runInjected(
-      tabId,
-      injectXThreadMainWorld,
-      { ...payload, alreadySwitchedAccount: true },
-      45000,
-    );
-  }
-  return settledInject(result);
+  return settledInject(await runInjected(tabId, injectXThreadMainWorld, payload, 45000));
 }
 
 async function fillXArticleDraft(
@@ -186,7 +164,7 @@ async function fillXArticleDraft(
   if (delivery.kind !== "article") {
     throw new Error("This channel requires an article manuscript.");
   }
-  const expectedHandle = ctx.job.expectedHandles?.["x-article"] ?? ctx.job.expectedHandles?.x;
+  const { expectedHandle } = ctx.target;
   const textPayload: ArticleInjectPayload = {
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
@@ -270,9 +248,7 @@ async function prepareArticleInjectPayload(
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
-  const expectedHandle =
-    ctx.job.expectedHandles?.[channel] ??
-    (channel === "x-article" ? ctx.job.expectedHandles?.x : undefined);
+  const { expectedHandle } = ctx.target;
   return {
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
@@ -298,9 +274,7 @@ async function prepareThreadInjectPayload(
     ...(adapter.maxMediaPerSegment !== undefined ? { maxMediaPerSegment: adapter.maxMediaPerSegment } : {}),
   });
 
-  const expectedHandle =
-    ctx.job.expectedHandles?.[channel] ??
-    (channel === "x-long" ? ctx.job.expectedHandles?.x : undefined);
+  const { expectedHandle } = ctx.target;
 
   if (delivery.kind === "carousel") {
     const total = delivery.slides.length + (delivery.deckPdf ? 1 : 0);
@@ -360,6 +334,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     supportedKinds: ["article"],
     composeUrl: "https://x.com/compose/articles",
     loginCookie: { url: "https://x.com", name: "auth_token" },
+    switchAccount: switchXAccount,
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       return fillXArticleDraft(ctx);
@@ -427,6 +402,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     supportedKinds: ["article", "short"],
     composeUrl: "https://x.com/compose/post",
     loginCookie: { url: "https://x.com", name: "auth_token" },
+    switchAccount: switchXAccount,
     maxSegmentChars: 280,
     maxMediaPerSegment: 4,
     preferredAspect: "16:9",
@@ -447,6 +423,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     supportedKinds: ["article", "short"],
     composeUrl: "https://x.com/compose/post",
     loginCookie: { url: "https://x.com", name: "auth_token" },
+    switchAccount: switchXAccount,
     maxSegmentChars: 25000,
     maxMediaPerSegment: 4,
     preferredAspect: "16:9",

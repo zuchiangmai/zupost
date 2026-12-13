@@ -2116,6 +2116,35 @@ a {
   margin-bottom: 14px;
 }
 
+.zp-sp-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--zp-ink-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.zp-sp-run-row.on {
+  background: var(--zp-raised);
+  color: var(--zp-ink);
+}
+
+.zp-sp-run-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 620;
+}
+
 .zp-sp-done-row {
   display: flex;
   align-items: center;

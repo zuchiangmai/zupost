@@ -14,11 +14,12 @@ import type {
   CityIdentitySession,
   CityMaterialItem,
   CityPostedNote,
+  DeliveryTarget,
   PublishJob,
   PublishWork,
   ShortSegment,
 } from "../contracts/composer.ts";
-import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
+import type { ActiveDeliveryRun, ChannelSessionInfo, ExtensionRequest } from "../contracts/messages.ts";
 import {
   canReopenCityEdit,
   cityArticleContent,
@@ -28,6 +29,7 @@ import {
   type CityDraftSource,
 } from "../core/city-article.ts";
 import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
+import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
   type ConnectedChannelAccount,
@@ -65,7 +67,6 @@ import {
   EMPTY_CITY_SESSION,
   fetchCityBridgeState,
   fetchCityThumbnail,
-  fetchDeliveryState,
   localMediaCacheUrl,
   openChannelBrowserTab,
   openCityLoginTab,
@@ -73,8 +74,8 @@ import {
   readLocalMediaObjectUrl,
   refreshCityBridgeState,
   resolveMaterialPreviewUrl,
+  requestDeliveries,
   sendExtensionRequest,
-  startDeliveryJob,
   storeLocalMediaBytes,
   subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
@@ -298,7 +299,8 @@ export function StudioApp(): ReactNode {
   const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
   const [preparing, setPreparing] = useState(false);
-  const [activeRun, setActiveRun] = useState<ActiveDeliveryRun | null>(null);
+  const [deliveries, setDeliveries] = useState<readonly ActiveDeliveryRun[]>([]);
+  const [closedRunId, setClosedRunId] = useState<string>("");
 
   const [lightbox, setLightbox] = useState<{
     readonly item: CityMaterialItem;
@@ -370,8 +372,8 @@ export function StudioApp(): ReactNode {
       setCityConnected(connected);
     });
     void refreshSessions();
-    void fetchDeliveryState().then((run) => {
-      if (run) setActiveRun(run);
+    void requestDeliveries({ type: "GET_DELIVERIES" }).then((runs) => {
+      if (runs) setDeliveries(runs);
     });
 
     const unsubCity = subscribeCityBridgeUpdates((bundle) => {
@@ -397,10 +399,10 @@ export function StudioApp(): ReactNode {
       void refreshSessions();
     });
     const timer = window.setInterval(() => {
-      void fetchDeliveryState().then((run) => {
-        if (run) setActiveRun(run);
+      void requestDeliveries({ type: "GET_DELIVERIES" }).then((runs) => {
+        if (runs) setDeliveries(runs);
       });
-    }, 2500);
+    }, 1500);
     return () => {
       unsubCity();
       unsubHandoff();
@@ -434,7 +436,7 @@ export function StudioApp(): ReactNode {
     if (screen !== "editor" && screen !== "distribute") return;
     if (activeSource && activeSource.scope !== currentScope) {
       draftGeneration.current += 1;
-      setActiveRun(null);
+      setClosedRunId("");
       setScreen("hub");
       return;
     }
@@ -485,6 +487,21 @@ export function StudioApp(): ReactNode {
     sourceRefs,
     title,
   ]);
+
+  const draftRun = runForDraft(deliveries, activeCityDraftId ?? activeDraftId);
+  const activeRun = draftRun && draftRun.job.jobId !== closedRunId ? draftRun : null;
+
+  const openDistribute = useCallback((): void => {
+    setClosedRunId(draftRun && isRunFinished(draftRun) ? draftRun.job.jobId : "");
+    void refreshSessions();
+    setScreen("distribute");
+  }, [draftRun, refreshSessions]);
+
+  const updateDeliveries = useCallback(async (req: ExtensionRequest): Promise<boolean> => {
+    const runs = await requestDeliveries(req);
+    if (runs) setDeliveries(runs);
+    return Boolean(runs);
+  }, []);
 
   const activeEntity = useMemo(
     () => entities.find((e) => e.id === activeEntityId),
@@ -592,11 +609,7 @@ export function StudioApp(): ReactNode {
         if (prev.includes(accountId)) {
           return prev.filter((id) => id !== accountId);
         }
-        const withoutSameFamily = prev.filter((id) => {
-          const hit = connectedAccounts.find((a) => a.id === id);
-          return hit ? hit.familyId !== target.familyId : true;
-        });
-        return [...withoutSameFamily, accountId];
+        return [...prev, accountId];
       });
     },
     [connectedAccounts],
@@ -661,7 +674,7 @@ export function StudioApp(): ReactNode {
       const generation = ++draftGeneration.current;
       setActiveSource(rec.citySource);
       if (rec.entityId) setActiveEntityId(rec.entityId);
-      setActiveRun(null);
+      setClosedRunId("");
       setOverrides({});
       setVideoMedia(null);
       setActiveDeckSections([]);
@@ -1294,31 +1307,26 @@ export function StudioApp(): ReactNode {
       }
       void refreshSessions();
       const canonical = !activeSource?.edition && channels.includes("substack") ? "substack" : undefined;
-      const jobExpectedHandles: Record<ChannelId, string> = {};
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
-
-      for (const acc of targetAccounts) {
-        const ch = acc.defaultChannel;
-        if (acc.handle) {
-          jobExpectedHandles[ch] = acc.handle;
-          if (acc.familyId === "x") {
-            jobExpectedHandles.x = acc.handle;
-            jobExpectedHandles["x-article"] = acc.handle;
-            jobExpectedHandles["x-long"] = acc.handle;
-          }
-        }
-        const base = overrides[ch];
-        const subtarget = base?.destinationSubtarget || acc.subtarget;
-        const shouldRelay = Boolean(canonical && ch !== canonical);
-        if (base || subtarget || shouldRelay) {
-          mergedOverrides[ch] = {
-            mode: base?.mode ?? "synced",
+      const targets = targetAccounts.map((acc): DeliveryTarget => {
+        const channel = acc.defaultChannel;
+        const base = overrides[channel];
+        const relays = Boolean(canonical && channel !== canonical);
+        if (base || relays) {
+          mergedOverrides[channel] = {
+            mode: "synced",
             ...base,
-            ...(subtarget ? { destinationSubtarget: subtarget } : {}),
-            ...(shouldRelay && canonical ? { appendCanonicalFrom: canonical } : {}),
+            ...(relays && canonical ? { appendCanonicalFrom: canonical } : {}),
           };
         }
-      }
+        const destinationSubtarget = base?.destinationSubtarget || acc.subtarget;
+        return {
+          id: acc.id,
+          channel,
+          ...(acc.handle ? { expectedHandle: acc.handle } : {}),
+          ...(destinationSubtarget ? { destinationSubtarget } : {}),
+        };
+      });
 
       const job: PublishJob = {
         jobId: `job-${Date.now()}`,
@@ -1329,22 +1337,21 @@ export function StudioApp(): ReactNode {
         authorDid: citySession.viewerDid || "did:zu:local",
         entityId: activeDraftEntityId ?? activeEntityId,
         owner: activeSource?.owner ?? activeEntity?.kind ?? citySession.activeEntityKind,
-        expectedHandles: jobExpectedHandles,
         draftId: activeCityDraftId ?? activeDraftId,
         ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
         contentCid: `draft-${activeCityDraftId ?? activeDraftId}-${Date.now()}`,
         ...(canonical ? { canonicalSourceChannel: canonical } : {}),
-        targets: channels,
+        targets,
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
       const preparedJob = await prepareSlideImages(job);
       if (generation !== draftGeneration.current) return;
-      const run = await startDeliveryJob(preparedJob);
+      setClosedRunId("");
+      const started = await updateDeliveries({ type: "START_DELIVERY", job: preparedJob });
       if (generation !== draftGeneration.current) return;
-      if (run) {
-        setActiveRun(run);
+      if (started) {
         showToast(t("studio.prepareDrafts", { count: channels.length }));
       } else {
         showToast(t("studio.loadExtHint"));
@@ -1368,6 +1375,7 @@ export function StudioApp(): ReactNode {
       showToast,
       sourceRefs,
       t,
+      updateDeliveries,
     ],
   );
 
@@ -1554,7 +1562,6 @@ export function StudioApp(): ReactNode {
               updatedAt: Date.now(),
             };
             openDraftRecord(rec);
-            setActiveRun(null);
             setScreen("distribute");
           }}
           onCopyLinks={(urls) =>
@@ -1633,34 +1640,28 @@ export function StudioApp(): ReactNode {
               .catch(() => showToast(t("dist.prepareFailed")))
               .finally(() => setPreparing(false));
           }}
-          onFocusTab={(ch) => void sendExtensionRequest({ type: "FOCUS_CHANNEL_TAB", channel: ch })}
-          onConfirmPublished={(run) => {
-            setActiveRun(run);
+          onFocusTab={(ref) => void updateDeliveries({ type: "FOCUS_TARGET_TAB", ref })}
+          onConfirmPublished={(nextRuns) => {
+            setDeliveries(nextRuns);
             void fetchCityBridgeState().then(({ bundle }) => applyCityBundle(bundle));
           }}
-          onRetryChannel={(ch, opts) =>
-            void requestChannelHostPermissions([ch]).then((granted) => {
+          onRetryTarget={(ref, channel, opts) =>
+            void requestChannelHostPermissions([channel]).then((granted) => {
               if (!granted) {
                 showToast(t("dist.permDeclined"));
                 return;
               }
               void refreshSessions();
-              void sendExtensionRequest({
-                type: "RETRY_CHANNEL",
-                channel: ch,
+              void updateDeliveries({
+                type: "RETRY_TARGET",
+                ref,
                 ...(opts?.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : {}),
-              }).then((res) => {
-                if (res.ok && "run" in res) setActiveRun(res.run);
               });
             })
           }
-          onSkipChannel={(ch) =>
-            void sendExtensionRequest({ type: "SKIP_CHANNEL", channel: ch }).then((res) => {
-              if (res.ok && "run" in res) setActiveRun(res.run);
-            })
-          }
+          onSkipTarget={(ref) => void updateDeliveries({ type: "SKIP_TARGET", ref })}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
-          onResetRunView={() => setActiveRun(null)}
+          onResetRunView={() => setClosedRunId(activeRun?.job.jobId ?? "")}
           onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
           onCopyRich={(html, plain, msg) => void handleCopyRich(html, plain, msg)}
           onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}
@@ -1816,11 +1817,7 @@ export function StudioApp(): ReactNode {
               <button
                 type="button"
                 className="zp-cta"
-                onClick={() => {
-                  setActiveRun(null);
-                  void refreshSessions();
-                  setScreen("distribute");
-                }}
+                onClick={openDistribute}
               >
                 {t("studio.goDistribute")}
               </button>
@@ -2336,11 +2333,7 @@ export function StudioApp(): ReactNode {
                     type="button"
                     className="zp-cta"
                     style={{ width: "100%" }}
-                    onClick={() => {
-                      setActiveRun(null);
-                      void refreshSessions();
-                      setScreen("distribute");
-                    }}
+                    onClick={openDistribute}
                   >
                     {t("studio.goDistribute")}
                   </button>

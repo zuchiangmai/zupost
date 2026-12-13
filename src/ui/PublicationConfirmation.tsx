@@ -1,31 +1,31 @@
 import { useState, type ReactNode } from "react";
-import { sendExtensionRequest } from "../core/pol-bridge.ts";
-import type { ActiveDeliveryRun } from "../contracts/messages.ts";
-import type { ChannelId } from "../contracts/composer.ts";
+import { requestDeliveries } from "../core/pol-bridge.ts";
+import type { ActiveDeliveryRun, DeliveryTargetRef } from "../contracts/messages.ts";
 import type { MessageKey } from "./i18n.ts";
 
 export function PublicationConfirmation(props: {
-  readonly channel: ChannelId;
+  readonly targetRef: DeliveryTargetRef;
   readonly last: boolean;
-  readonly onConfirmed: (run: ActiveDeliveryRun) => void;
+  readonly onConfirmed: (runs: readonly ActiveDeliveryRun[]) => void;
   readonly compact?: boolean;
   readonly t: (key: MessageKey) => string;
 }): ReactNode {
-  const { channel, last, onConfirmed, compact, t } = props;
+  const { targetRef, last, onConfirmed, compact, t } = props;
   const [link, setLink] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [invalid, setInvalid] = useState(false);
 
   async function confirm(): Promise<void> {
     setWaiting(true);
-    const response = await sendExtensionRequest({
-      type: "CONFIRM_CHANNEL_PUBLISHED",
-      channel,
+    const runs = await requestDeliveries({
+      type: "CONFIRM_TARGET_PUBLISHED",
+      ref: targetRef,
       ...(link ? { publishedUrl: link.trim() } : {}),
     });
     setWaiting(false);
-    if (response.ok && "run" in response && response.run?.states[channel]?.state === "published") {
-      onConfirmed(response.run);
+    const matchedRun = runs?.find((item) => item.job.jobId === targetRef.runId);
+    if (runs && matchedRun?.states[targetRef.targetId]?.state === "published") {
+      onConfirmed(runs);
       return;
     }
     if (link === null) setLink("");

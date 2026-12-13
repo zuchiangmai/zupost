@@ -29,12 +29,6 @@ test("PublishJob and UpsertReceiptRequest preserve Pol provenance, canonical cro
     cityHost: "zuchiangmai.com",
     authorDid: "did:zu:alice",
     entityId: "city:zuchiangmai",
-    expectedHandles: {
-      "x-article": "@zuchiangmai",
-      x: "@zuchiangmai",
-      substack: "zuchiangmai",
-      linkedin: "zuchiangmai",
-    },
     draftId: "draft-01",
     noteKey: "20261209-longevity",
     eventId: "ev-longevity-roundtable",
@@ -42,7 +36,12 @@ test("PublishJob and UpsertReceiptRequest preserve Pol provenance, canonical cro
     contentCid: "bafkreiexample",
     loroFrontiers: [{ peer: "1029384756", counter: 42 }],
     canonicalSourceChannel: "substack",
-    targets: ["substack", "x-article", "medium", "x", "linkedin", "bsky", "reddit"],
+    targets: [
+      { id: "acc-substack", channel: "substack", expectedHandle: "zuchiangmai" },
+      { id: "acc-x-city", channel: "x", expectedHandle: "@zuchiangmai" },
+      { id: "acc-x-alice", channel: "x", expectedHandle: "@alice" },
+      { id: "acc-reddit", channel: "reddit", destinationSubtarget: "r/longevity" },
+    ],
     work: {
       kind: "article",
       title: "Longevity Biomarkers in Clinical Practice",

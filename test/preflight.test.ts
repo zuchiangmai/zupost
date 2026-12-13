@@ -10,13 +10,13 @@ const BASE_JOB: PublishJob = {
   cityHost: "zuchiangmai.com",
   authorDid: "did:zu:alice",
   entityId: "city:zuchiangmai",
-  expectedHandles: {
-    x: "@zuchiangmai",
-    instagram: "@zuchiangmai",
-  },
   draftId: "draft-01",
   contentCid: "cid-01",
-  targets: ["x", "instagram", "reddit"],
+  targets: [
+    { id: "acc-x", channel: "x", expectedHandle: "@zuchiangmai" },
+    { id: "acc-instagram", channel: "instagram", expectedHandle: "@zuchiangmai" },
+    { id: "acc-reddit", channel: "reddit" },
+  ],
   work: {
     kind: "article",
     title: "Longevity Roundtable",

@@ -1,154 +1,121 @@
 import type { BrowserDiscoveredAccount } from "../contracts/messages.ts";
-import type { ArticleInjectPayload, InjectResult, ThreadInjectPayload, XMediaInjectPayload } from "./inject-types.ts";
+import type {
+  ArticleInjectPayload,
+  InjectResult,
+  ThreadInjectPayload,
+  XAccountMenuRequest,
+  XAccountMenuResult,
+  XMediaInjectPayload,
+} from "./inject-types.ts";
 
-export async function discoverXAccountsMainWorld(): Promise<{
-  readonly signedIn: boolean;
-  readonly accounts: readonly BrowserDiscoveredAccount[];
-}> {
-  function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
+export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Promise<XAccountMenuResult> {
+  const MENU_SETTLE_MS = 10000;
+  const SECTION_EXPAND_MS = 1500;
+  const CONFIRM_SHEET_MS = 6000;
+  const AVATAR_PREFIX = "UserAvatar-Container-";
+  const CELL = '[data-testid="UserCell"]';
 
-  function extractHandle(text: string): string {
-    const m = /@([A-Za-z0-9_]{1,30})/.exec(text);
-    return m?.[1] ?? "";
-  }
-
-  function extractName(rawText: string, handle: string): string {
-    const cleaned = rawText
-      .replace(new RegExp(`@${handle}\\b`, "i"), "")
-      .replace(/\s+/g, " ")
-      .trim();
-    return cleaned || `@${handle}`;
-  }
-
-  if (location.pathname.startsWith("/i/flow/login") || location.pathname === "/login") {
-    return { signedIn: false, accounts: [] };
-  }
-
-  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-  if (!(switcher instanceof HTMLElement)) {
-    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    if (profileLink instanceof HTMLAnchorElement) {
-      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
-        return {
-          signedIn: true,
-          accounts: [
-            {
-              familyId: "x",
-              handle: seg,
-              displayName: seg,
-              kind: "primary",
-              isActive: true,
-            },
-          ],
-        };
-      }
-    }
-    return { signedIn: false, accounts: [] };
-  }
-
-  const activeText = switcher.innerText || switcher.textContent || "";
-  const activeHandle = extractHandle(activeText);
-  const found = new Map<string, BrowserDiscoveredAccount>();
-  if (activeHandle) {
-    found.set(activeHandle.toLowerCase(), {
-      familyId: "x",
-      handle: activeHandle,
-      displayName: extractName(activeText, activeHandle),
-      kind: "primary",
-      isActive: true,
+  function waitFor<T>(read: () => T | null, timeoutMs: number): Promise<T | null> {
+    const ready = read();
+    if (ready !== null) return Promise.resolve(ready);
+    return new Promise((resolve) => {
+      const finish = (value: T | null): void => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const observer = new MutationObserver(() => {
+        const value = read();
+        if (value !== null) finish(value);
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+      const timer = setTimeout(() => finish(read()), timeoutMs);
     });
   }
 
-  const findMenuRoot = (): HTMLElement | null => {
-    const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
-    if (logoutBtn instanceof HTMLElement) {
-      const parent =
-        logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
-        logoutBtn.parentElement?.parentElement;
-      if (parent instanceof HTMLElement) return parent;
+  function handleOf(el: Element): string {
+    const avatar = el.querySelector(`[data-testid^="${AVATAR_PREFIX}"]`);
+    return avatar?.getAttribute("data-testid")?.slice(AVATAR_PREFIX.length) ?? "";
+  }
+
+  function activeHandle(): string {
+    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const fromSwitcher = switcher ? handleOf(switcher) : "";
+    if (fromSwitcher) return fromSwitcher;
+    const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    const seg = profile instanceof HTMLAnchorElement ? profile.pathname.replace(/^\/+|\/+$/g, "") : "";
+    return /^[A-Za-z0-9_]{1,30}$/.test(seg) ? seg : "";
+  }
+
+  function menuList(): HTMLElement | null {
+    return document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]')?.parentElement ?? null;
+  }
+
+  function settledList(): HTMLElement | null {
+    const list = menuList();
+    return list?.querySelector(CELL) && !list.querySelector('[role="progressbar"]') ? list : null;
+  }
+
+  function collapsedHeaders(list: HTMLElement): readonly HTMLElement[] {
+    const headers: HTMLElement[] = [];
+    for (const child of list.children) {
+      if (!(child instanceof HTMLElement) || child.matches(`[role], ${CELL}`)) continue;
+      const hasChevron = Array.from(child.children).some((part) => part.tagName.toLowerCase() === "svg");
+      if (hasChevron && !child.nextElementSibling?.matches(CELL)) headers.push(child);
     }
-    const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
-    for (const m of menus) {
-      if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) {
-        return m;
-      }
+    return headers;
+  }
+
+  function kindOf(cell: Element, handle: string): "primary" | "delegated" | "multi" {
+    const label = cell.getAttribute("aria-label");
+    if (!label) return "primary";
+    return label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? "multi" : "delegated";
+  }
+
+  function confirmButton(): HTMLElement | null {
+    if (!location.pathname.startsWith("/i/delegate/switch")) return null;
+    for (const button of document.querySelectorAll('[data-testid="sheetDialog"] button')) {
+      if (button instanceof HTMLElement && !button.hasAttribute("data-testid")) return button;
     }
     return null;
-  };
+  }
 
-  const wasOpen = Boolean(findMenuRoot());
-  if (!wasOpen) {
-    switcher.click();
-    const deadline = Date.now() + 2200;
-    while (Date.now() < deadline && !findMenuRoot()) {
-      await sleep(80);
+  if (location.pathname.startsWith("/i/flow/login") || location.pathname === "/login") {
+    return { signedIn: false, accounts: [], switching: false };
+  }
+
+  const active = activeHandle();
+  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  const wasOpen = Boolean(menuList());
+  if (!wasOpen && switcher instanceof HTMLElement) switcher.click();
+  const list = switcher ? ((await waitFor(settledList, MENU_SETTLE_MS)) ?? menuList()) : null;
+
+  if (list) {
+    for (const header of collapsedHeaders(list)) header.click();
+    await waitFor(() => (collapsedHeaders(list).length === 0 ? true : null), SECTION_EXPAND_MS);
+  }
+
+  const wanted = (request.switchTo ?? "").trim().replace(/^@+/, "").toLowerCase();
+  const accounts: BrowserDiscoveredAccount[] = [];
+  for (const cell of list?.querySelectorAll(CELL) ?? []) {
+    const handle = handleOf(cell);
+    if (!handle) continue;
+    const kind = kindOf(cell, handle);
+    const isActive = handle.toLowerCase() === active.toLowerCase();
+    const displayName = (cell.textContent ?? "").split(`@${handle}`)[0]?.replace(/\s+/g, " ").trim();
+    accounts.push({ familyId: "x", handle, displayName: displayName || `@${handle}`, kind, isActive });
+    if (!isActive && handle.toLowerCase() === wanted && cell instanceof HTMLElement) {
+      cell.click();
+      if (kind === "delegated") (await waitFor(confirmButton, CONFIRM_SHEET_MS))?.click();
+      return { signedIn: true, accounts, switching: true };
     }
   }
 
-  const menu = findMenuRoot();
-  if (menu) {
-    const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
-    for (const header of collapsed) {
-      if (header instanceof HTMLElement) header.click();
-    }
-    if (collapsed.length > 0) {
-      await sleep(180);
-    }
-
-    const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号|切换账号设置/i;
-    let currentKind: "primary" | "delegated" | "multi" = "multi";
-    const candidates = menu.querySelectorAll(
-      '[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"], h2, h3, span, div',
-    );
-    for (const el of candidates) {
-      if (!(el instanceof HTMLElement)) continue;
-      const ownText = (el.innerText || el.textContent || "").trim();
-      if (!ownText || ownText.length > 140) continue;
-      if (/^(?:委派账号|delegate accounts?|delegated accounts?)$/i.test(ownText)) {
-        currentKind = "delegated";
-        continue;
-      }
-      if (/^(?:个人账号|personal accounts?|your accounts?)$/i.test(ownText)) {
-        currentKind = "multi";
-        continue;
-      }
-      const isRow =
-        el.matches('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]') ||
-        Boolean(el.getAttribute("data-testid")?.includes("AccountSwitcher"));
-      if (!isRow) continue;
-      if (forbidden.test(ownText)) continue;
-      const handle = extractHandle(ownText);
-      if (!handle) continue;
-      const key = handle.toLowerCase();
-      const isActive = activeHandle.toLowerCase() === key;
-      const existing = found.get(key);
-      if (!existing || (existing.kind === "multi" && currentKind === "delegated")) {
-        found.set(key, {
-          familyId: "x",
-          handle,
-          displayName: extractName(ownText, handle),
-          kind: isActive ? "primary" : currentKind,
-          isActive,
-        });
-      }
-    }
-
-    if (!wasOpen) {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await sleep(60);
-      if (findMenuRoot()) {
-        switcher.click();
-      }
-    }
+  if (!wasOpen && menuList() && switcher instanceof HTMLElement) switcher.click();
+  if (accounts.length === 0 && active) {
+    accounts.push({ familyId: "x", handle: active, displayName: `@${active}`, kind: "primary", isActive: true });
   }
-
-  return {
-    signedIn: found.size > 0 || Boolean(activeHandle),
-    accounts: [...found.values()],
-  };
+  return { signedIn: accounts.length > 0, accounts, switching: false };
 }
 
 export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult> {
@@ -405,60 +372,6 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     const activeHandle = detectActiveXHandle();
     const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
     if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
-      if (!payload.alreadySwitchedAccount) {
-        const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-        if (switcher instanceof HTMLElement) {
-          switcher.click();
-          const findMenu = (): HTMLElement | null => {
-            const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
-            if (logoutBtn instanceof HTMLElement) {
-              const host =
-                logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
-                logoutBtn.parentElement?.parentElement;
-              if (host instanceof HTMLElement) return host;
-            }
-            const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
-            for (const m of menus) {
-              if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) return m;
-            }
-            return null;
-          };
-          const menuDeadline = Date.now() + 2500;
-          while (Date.now() < menuDeadline && !findMenu()) {
-            await sleep(80);
-          }
-          const menu = findMenu();
-          if (menu) {
-            const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
-            for (const hdr of collapsed) {
-              if (hdr instanceof HTMLElement) hdr.click();
-            }
-            if (collapsed.length > 0) await sleep(180);
-            const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号/i;
-            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const handleRe = new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i");
-            const rows = menu.querySelectorAll('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]');
-            for (const row of rows) {
-              if (!(row instanceof HTMLElement)) continue;
-              const txt = (row.innerText || row.textContent || "").trim();
-              if (!txt || forbidden.test(txt)) continue;
-              if (handleRe.test(txt)) {
-                row.click();
-                return {
-                  ok: false,
-                  code: "account-mismatch",
-                  switchedAccount: true,
-                  reopenUrl: "https://x.com/compose/articles",
-                  activeHandle,
-                  draftUrl: location.href,
-                  detail: `Switching X account from @${activeHandle} to @${expected}…`,
-                };
-              }
-            }
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          }
-        }
-      }
       return {
         ok: false,
         code: "account-mismatch",
@@ -1062,60 +975,6 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     const activeHandle = detectActiveXHandle();
     const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
     if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
-      if (!payload.alreadySwitchedAccount) {
-        const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-        if (switcher instanceof HTMLElement) {
-          switcher.click();
-          const findMenu = (): HTMLElement | null => {
-            const logoutBtn = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
-            if (logoutBtn instanceof HTMLElement) {
-              const host =
-                logoutBtn.closest('[role="menu"], [data-testid="Dropdown"], [role="dialog"]') ??
-                logoutBtn.parentElement?.parentElement;
-              if (host instanceof HTMLElement) return host;
-            }
-            const menus = document.querySelectorAll('#layers [role="menu"], #layers [data-testid="Dropdown"], [role="menu"]');
-            for (const m of menus) {
-              if (m instanceof HTMLElement && /@[A-Za-z0-9_]{1,30}/.test(m.textContent ?? "")) return m;
-            }
-            return null;
-          };
-          const menuDeadline = Date.now() + 2500;
-          while (Date.now() < menuDeadline && !findMenu()) {
-            await sleep(80);
-          }
-          const menu = findMenu();
-          if (menu) {
-            const collapsed = menu.querySelectorAll('[aria-expanded="false"]');
-            for (const hdr of collapsed) {
-              if (hdr instanceof HTMLElement) hdr.click();
-            }
-            if (collapsed.length > 0) await sleep(180);
-            const forbidden = /log\s*out|sign\s*out|add an existing|manage accounts|登出|退出|添加现有|管理账号/i;
-            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const handleRe = new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i");
-            const rows = menu.querySelectorAll('[role="menuitem"], [role="button"], button, a, [data-testid="UserCell"]');
-            for (const row of rows) {
-              if (!(row instanceof HTMLElement)) continue;
-              const txt = (row.innerText || row.textContent || "").trim();
-              if (!txt || forbidden.test(txt)) continue;
-              if (handleRe.test(txt)) {
-                row.click();
-                return {
-                  ok: false,
-                  code: "account-mismatch",
-                  switchedAccount: true,
-                  reopenUrl: "https://x.com/compose/post",
-                  activeHandle,
-                  draftUrl: location.href,
-                  detail: `Switching X account from @${activeHandle} to @${expected}…`,
-                };
-              }
-            }
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          }
-        }
-      }
       return {
         ok: false,
         code: "account-mismatch",

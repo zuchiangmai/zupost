@@ -31,7 +31,7 @@ export function runChannelPreflight(input: {
     });
   }
 
-  const expected = normalizeHandle(job.expectedHandles?.[channel]);
+  const expected = normalizeHandle(job.targets.find((target) => target.channel === channel)?.expectedHandle);
   const actual = normalizeHandle(session?.activeHandle);
   if (session?.signedIn && expected && actual && expected !== actual) {
     issues.push({
