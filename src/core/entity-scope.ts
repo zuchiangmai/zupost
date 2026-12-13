@@ -18,6 +18,7 @@ export function platformToFamilyId(platform: string): string {
   if (low === "threads") return "threads";
   if (low === "reddit") return "reddit";
   if (low === "medium") return "medium";
+  if (low === "farcaster" || low === "warpcast") return "farcaster";
   if (low === "fb" || low === "facebook") return "fb";
   return low;
 }

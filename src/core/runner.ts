@@ -50,6 +50,7 @@ const CHANNEL_TAB_PATTERNS: Readonly<Record<string, readonly string[]>> = {
   instagram: ["https://www.instagram.com/*"],
   reddit: ["https://www.reddit.com/*"],
   medium: ["https://medium.com/*"],
+  farcaster: ["https://farcaster.xyz/*", "https://warpcast.com/*"],
 };
 
 const SWITCHABLE_HANDLE_WAIT_MS = 12000;
@@ -83,6 +84,19 @@ function buildComposeUrl(
       return `https://${pub}.substack.com/publish/post`;
     }
   }
+  if (adapter.channel === "farcaster") {
+    const rawChannel =
+      override?.destinationSubtarget ??
+      (job.work.kind === "short" ? job.work.destinationSubtarget : undefined) ??
+      "";
+    const channelKey = rawChannel.trim().replace(/^\/+/, "");
+    const params = new URLSearchParams();
+    if (channelKey && /^[A-Za-z0-9_-]{1,64}$/.test(channelKey)) {
+      params.set("channelKey", channelKey);
+    }
+    const qs = params.toString();
+    return qs ? `https://farcaster.xyz/~/compose?${qs}` : adapter.composeUrl;
+  }
   return adapter.composeUrl;
 }
 
@@ -97,6 +111,10 @@ function inferHandleFromPublishedUrl(channel: ChannelId, url: string): string | 
   }
   if (channel === "medium") {
     const m = /^https:\/\/medium\.com\/@([^\/?#]+)\//.exec(url);
+    if (m?.[1]) return m[1];
+  }
+  if (channel === "farcaster") {
+    const m = /^https:\/\/(?:farcaster\.xyz|warpcast\.com)\/([^\/~?#][^\/?#]*)\/0x[a-f0-9]+/i.exec(url);
     if (m?.[1]) return m[1];
   }
   return undefined;

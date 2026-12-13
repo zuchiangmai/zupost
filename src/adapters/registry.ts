@@ -4,6 +4,7 @@ import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { isPageAccessError, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import {
   injectBlueskyMainWorld,
+  injectFarcasterMainWorld,
   injectInstagramMainWorld,
   injectLinkedInArticleMainWorld,
   injectLinkedInMainWorld,
@@ -549,17 +550,19 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     label: "Farcaster",
     region: "overseas",
     supportedKinds: ["article", "short"],
-    composeUrl: "https://warpcast.com/",
-    loginCookie: { url: "https://warpcast.com", name: "farcaster_session" },
+    composeUrl: "https://farcaster.xyz/~/compose",
+    loginCookie: { url: "https://farcaster.xyz", name: "auth_token" },
     maxSegmentChars: 320,
     maxMediaPerSegment: 2,
     preferredAspect: "16:9",
     async fillDraft(ctx) {
       const payload = await prepareThreadInjectPayload("farcaster", ctx, this);
-      return execMainWorld(ctx.tabId, injectBlueskyMainWorld, payload);
+      return execMainWorld(ctx.tabId, injectFarcasterMainWorld, payload);
     },
     matchPublishedUrl(url) {
-      return /^https:\/\/warpcast\.com\/[^/]+\/0x[a-f0-9]+/.test(url) ? url : undefined;
+      return /^https:\/\/(?:farcaster\.xyz|warpcast\.com)\/[^/~?#][^/?#]*\/0x[a-f0-9]+/i.test(url)
+        ? url
+        : undefined;
     },
   },
   {

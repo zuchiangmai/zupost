@@ -86,6 +86,35 @@ export function probePageActiveHandleMainWorld(): string {
     }
     return "";
   }
+  if (host.endsWith("farcaster.xyz") || host.endsWith("warpcast.com")) {
+    const reserved = new Set([
+      "",
+      "~",
+      "home",
+      "explore",
+      "notifications",
+      "bookmarks",
+      "direct-casts",
+      "invites",
+      "channels",
+      "wallet",
+      "settings",
+    ]);
+    const prof =
+      document.querySelector('a[title="Profile"][href^="/"], a[aria-label="Profile"][href^="/"]') ??
+      Array.from(document.querySelectorAll('nav a[href^="/"], aside a[href^="/"]')).find((el) => {
+        if (!(el instanceof HTMLAnchorElement)) return false;
+        const seg = el.pathname.replace(/^\/+|\/+$/g, "");
+        return Boolean(seg && !seg.includes("/") && !reserved.has(seg.toLowerCase()));
+      });
+    if (prof instanceof HTMLAnchorElement) {
+      const seg = prof.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !reserved.has(seg.toLowerCase()) && /^[A-Za-z0-9_.-]{1,32}$/.test(seg)) {
+        return seg;
+      }
+    }
+    return "";
+  }
   return "";
 }
 
@@ -570,6 +599,187 @@ export async function injectBlueskyMainWorld(payload: ThreadInjectPayload): Prom
       ok: false,
       draftUrl: location.href,
       detail: err instanceof Error ? err.message : "Couldn’t fill Bluesky.",
+    };
+  }
+}
+
+export async function injectFarcasterMainWorld(payload: ThreadInjectPayload): Promise<InjectResult> {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function decodeFile(entry: SerializedFileTransfer): File {
+    const bin = atob(entry.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new File([bytes], entry.name, { type: entry.mime });
+  }
+
+  function detectActiveHandle(): string {
+    const reserved = new Set([
+      "",
+      "~",
+      "home",
+      "explore",
+      "notifications",
+      "bookmarks",
+      "direct-casts",
+      "invites",
+      "channels",
+      "wallet",
+      "settings",
+    ]);
+    const prof =
+      document.querySelector('a[title="Profile"][href^="/"], a[aria-label="Profile"][href^="/"]') ??
+      Array.from(document.querySelectorAll('nav a[href^="/"], aside a[href^="/"]')).find((el) => {
+        if (!(el instanceof HTMLAnchorElement)) return false;
+        const seg = el.pathname.replace(/^\/+|\/+$/g, "");
+        return Boolean(seg && !seg.includes("/") && !reserved.has(seg.toLowerCase()));
+      });
+    if (prof instanceof HTMLAnchorElement) {
+      const seg = prof.pathname.replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !reserved.has(seg.toLowerCase()) && /^[A-Za-z0-9_.-]{1,32}$/.test(seg)) {
+        return seg;
+      }
+    }
+    return "";
+  }
+
+  function listEditors(root: ParentNode): HTMLElement[] {
+    const nodes = Array.from(
+      root.querySelectorAll(
+        'div[role="textbox"][contenteditable="true"], div[data-slate-editor="true"][contenteditable="true"], div.ProseMirror[contenteditable="true"], div[contenteditable="true"], textarea[placeholder*="cast" i], textarea[placeholder*="What" i]',
+      ),
+    );
+    return nodes.filter((el): el is HTMLElement => el instanceof HTMLElement);
+  }
+
+  function writeEditorText(editor: HTMLElement, text: string): void {
+    editor.click();
+    editor.focus();
+    const current = (
+      editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent ?? ""
+    ).trim();
+    if (current === text.trim() && current.length > 0) return;
+    if (editor instanceof HTMLTextAreaElement) {
+      editor.value = text;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    const paste = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    editor.dispatchEvent(paste);
+    if ((editor.textContent ?? "").trim().length === 0 && text.trim().length > 0) {
+      editor.textContent = text;
+      editor.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
+    }
+  }
+
+  try {
+    await sleep(900);
+    const activeHandle = detectActiveHandle();
+    if (payload.expectedHandle) {
+      const expected = payload.expectedHandle.trim().replace(/^@+/, "");
+      if (activeHandle && expected && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+        return {
+          ok: false,
+          code: "account-mismatch",
+          activeHandle,
+          draftUrl: location.href,
+          detail: `Signed in as @${activeHandle}, expected @${expected}.`,
+        };
+      }
+    }
+
+    let root: ParentNode = document.querySelector('div[role="dialog"]') ?? document;
+    let editors = listEditors(root);
+    if (editors.length === 0) {
+      const openBtn =
+        document.querySelector('button[aria-label="Cast" i], button[title="Cast" i], a[href^="/~/compose"]') ??
+        Array.from(document.querySelectorAll("aside button, nav button, header button")).find(
+          (el) => (el.textContent ?? "").trim().toLowerCase() === "cast",
+        );
+      if (openBtn instanceof HTMLElement) {
+        openBtn.click();
+        await sleep(700);
+      }
+      root = document.querySelector('div[role="dialog"]') ?? document;
+      editors = listEditors(root);
+    }
+
+    if (editors.length === 0) {
+      const signInWall = Array.from(document.querySelectorAll("button, a")).some((el) =>
+        /^(sign in|log in|connect)$/i.test((el.textContent ?? "").trim()),
+      );
+      return {
+        ok: false,
+        code: signInWall ? "not-signed-in" : "dom-changed",
+        ...(activeHandle ? { activeHandle } : {}),
+        draftUrl: location.href,
+        detail: signInWall
+          ? "Sign in to Farcaster in this browser and retry."
+          : "Couldn’t find the Farcaster cast composer.",
+      };
+    }
+
+    for (let i = 0; i < payload.segments.length; i += 1) {
+      const seg = payload.segments[i];
+      if (!seg) continue;
+      if (i > 0) {
+        const dialogScope = document.querySelector('div[role="dialog"]') ?? document;
+        const addBtn = Array.from(dialogScope.querySelectorAll("button")).find((btn) => {
+          const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.getAttribute("title") ?? ""} ${btn.textContent ?? ""}`.trim();
+          if (/^(cast|publish|post|schedule|cancel|close)$/i.test(label)) return false;
+          return /add cast|add another|reply|thread/i.test(label) || label === "+";
+        });
+        if (addBtn instanceof HTMLElement) {
+          addBtn.click();
+          await sleep(450);
+        }
+        root = document.querySelector('div[role="dialog"]') ?? document;
+        editors = listEditors(root);
+      }
+      const targetEditor = editors[Math.min(i, editors.length - 1)];
+      if (!targetEditor) break;
+      writeEditorText(targetEditor, seg.text);
+
+      const files = seg.files.slice(0, 2);
+      if (files.length > 0) {
+        const scope = document.querySelector('div[role="dialog"]') ?? document;
+        const inputs = Array.from(scope.querySelectorAll('input[type="file"]')).filter(
+          (el): el is HTMLInputElement =>
+            el instanceof HTMLInputElement && (!el.accept || el.accept.includes("image") || el.accept.includes("*")),
+        );
+        const fileInput = inputs[Math.min(i, Math.max(0, inputs.length - 1))];
+        if (fileInput) {
+          const dt = new DataTransfer();
+          for (const f of files) dt.items.add(decodeFile(f));
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+          fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+          await sleep(450);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      draftUrl: location.href,
+      ...(activeHandle ? { activeHandle } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      draftUrl: location.href,
+      detail: err instanceof Error ? err.message : "Couldn’t fill Farcaster.",
     };
   }
 }

@@ -67,6 +67,8 @@ export default defineConfig({
         "https://bsky.app/*",
         "https://www.instagram.com/*",
         "https://www.reddit.com/*",
+        "https://farcaster.xyz/*",
+        "https://warpcast.com/*",
       ],
       externally_connectable: {
         matches: [

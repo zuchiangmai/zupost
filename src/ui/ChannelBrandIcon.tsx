@@ -168,6 +168,20 @@ export function ChannelBrandIcon(props: ChannelBrandIconProps): ReactNode {
     );
   }
 
+  if (family === "farcaster") {
+    return (
+      <span
+        className={`zp-brand-icon ${size}`}
+        style={{ width: px, height: px, borderRadius: radius, background: "#855DCD", color: "#FFFFFF" }}
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 24 24" width={Math.round(px * 0.58)} height={Math.round(px * 0.58)} fill="currentColor">
+          <path d="M6.4 4.5h11.2v2.4h1.6v2.3h-1.4v8.1h1.2v2.2h-5.2v-2.2h1.2v-4.8c0-1.7-1.3-3-3-3s-3 1.3-3 3v4.8h1.2v2.2H5v-2.2h1.2V9.2H4.8V6.9h1.6V4.5z" />
+        </svg>
+      </span>
+    );
+  }
+
   if (family === "fb") {
     return (
       <span
