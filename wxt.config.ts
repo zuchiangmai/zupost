@@ -50,7 +50,6 @@ export default defineConfig({
         "storage",
         "cookies",
         "sidePanel",
-        "contextMenus",
       ],
       host_permissions: [
         "https://zuchiangmai.com/*",

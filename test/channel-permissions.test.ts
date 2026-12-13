@@ -35,7 +35,7 @@ test("preflight does not flag not-signed-in before optional host permission is g
     entityId: "me",
     draftId: "draft-1",
     contentCid: "cid-1",
-    targets: ["x"],
+    targets: [{ id: "acc-x", channel: "x" }],
     work: {
       kind: "short",
       segments: [{ text: "Hello Zuzalu", media: [] }],

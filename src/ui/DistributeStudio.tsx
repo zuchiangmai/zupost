@@ -5,9 +5,11 @@ import type {
   ChannelId,
   ChannelOverride,
   CityMaterialItem,
+  DeliveryTarget,
   PublishWork,
 } from "../contracts/composer.ts";
-import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
+import type { ActiveDeliveryRun, ChannelSessionInfo, DeliveryTargetRef } from "../contracts/messages.ts";
+import { currentTarget, familyOfChannel, isRunFinished } from "../core/delivery-run.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { buildRichClipboardParts } from "../core/rich-clipboard.ts";
 import {
@@ -27,6 +29,7 @@ import {
 } from "../core/material-usage.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
+import { targetName, waitText } from "./delivery-text.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
@@ -62,13 +65,14 @@ export interface DistributeStudioProps {
   readonly prepareTogether: boolean;
   readonly preparing: boolean;
   readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
-  readonly onFocusTab: (channel: ChannelId) => void;
-  readonly onConfirmPublished: (run: ActiveDeliveryRun) => void;
-  readonly onRetryChannel: (
+  readonly onFocusTab: (ref: DeliveryTargetRef) => void;
+  readonly onConfirmPublished: (runs: readonly ActiveDeliveryRun[]) => void;
+  readonly onRetryTarget: (
+    ref: DeliveryTargetRef,
     channel: ChannelId,
     options?: { readonly ignoreExpectedHandle?: boolean },
   ) => void;
-  readonly onSkipChannel: (channel: ChannelId) => void;
+  readonly onSkipTarget: (ref: DeliveryTargetRef) => void;
   readonly onOpenExternalUrl: (url: string) => void;
   readonly onResetRunView: () => void;
   readonly onCopyText: (text: string, toastMsg: string) => void;
@@ -124,8 +128,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onStartDelivery,
     onFocusTab,
     onConfirmPublished,
-    onRetryChannel,
-    onSkipChannel,
+    onRetryTarget,
+    onSkipTarget,
     onOpenExternalUrl,
     onResetRunView,
     onCopyText,
@@ -180,29 +184,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const focusOverride = focusChannel ? overrides[focusChannel] : undefined;
 
   const isRunningView = Boolean(activeRun);
-  const allTargets = activeRun?.job.targets ?? [];
-  const allPublished =
-    isRunningView &&
-    allTargets.length > 0 &&
-    allTargets.every((ch) => {
-      const st = activeRun?.states[ch]?.state;
-      return st === "published" || st === "skipped";
-    }) &&
-    allTargets.some((ch) => activeRun?.states[ch]?.state === "published");
-
-  const currentRunChannel = useMemo(() => {
-    if (!activeRun) return undefined;
-    const ready = activeRun.job.targets.find((ch) => activeRun.states[ch]?.state === "draft-ready");
-    if (ready) return ready;
-    const running = activeRun.job.targets.find((ch) => activeRun.states[ch]?.state === "running");
-    if (running) return running;
-    const stopped = activeRun.job.targets.find((ch) => activeRun.states[ch]?.state === "stopped");
-    if (stopped) return stopped;
-    return activeRun.job.targets.find((ch) => {
-      const st = activeRun.states[ch]?.state;
-      return st !== "published" && st !== "skipped";
-    });
-  }, [activeRun]);
+  const publishedCount = activeRun
+    ? activeRun.job.targets.filter((target) => activeRun.states[target.id]?.state === "published").length
+    : 0;
+  const allPublished = Boolean(activeRun && isRunFinished(activeRun) && publishedCount > 0);
+  const runTarget = activeRun ? currentTarget(activeRun) : undefined;
 
   const resolvedPreview = useMemo(() => {
     if (!focusChannel) return null;
@@ -229,10 +215,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const signedIn = sess ? sess.signedIn : false;
     const expected = account.handle;
 
-    const runState = activeRun?.states[ch];
+    const runState = activeRun?.states[account.id];
     const isDone = runState?.state === "published";
     const isSkipped = runState?.state === "skipped";
-    const isCurrent = isRunningView && currentRunChannel === ch;
+    const isCurrent = isRunningView && runTarget?.id === account.id;
     const isActive = isRunningView ? isCurrent : focusEntry?.account.id === account.id;
 
     const presetTargetLabel =
@@ -282,8 +268,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       } else if (runState?.state === "running") {
         subText = t("dist.statusRunning", { done: runState.uploaded, total: runState.total });
         statusCls = "";
-      } else if (runState?.state === "awaiting-canonical") {
-        subText = t("dist.statusWaiting");
+      } else if (runState?.state === "queued") {
+        subText = waitText(runState.waitingOn, t);
         statusCls = "off";
       } else if (runState?.state === "stopped") {
         subText = t("dist.statusStopped");
@@ -340,11 +326,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     if (isRunningView && activeRun) {
       if (allPublished) {
         const pubLinks = activeRun.job.targets
-          .map((ch) => {
-            const st = activeRun.states[ch];
-            return st?.state === "published" ? { ch, url: st.publishedUrl } : null;
+          .map((target) => {
+            const st = activeRun.states[target.id];
+            return st?.state === "published" ? { target, url: st.publishedUrl } : null;
           })
-          .filter((x): x is { readonly ch: ChannelId; readonly url: string } => Boolean(x));
+          .filter((x): x is { readonly target: DeliveryTarget; readonly url: string } => Boolean(x));
 
         return (
           <div className="zp-dist-stage">
@@ -362,13 +348,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <div className="zp-pub-links" style={{ marginBottom: 20 }}>
                 {pubLinks.map((item) => (
                   <a
-                    key={item.ch}
+                    key={item.target.id}
                     className="zp-ext-tag"
                     href={item.url}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    {getComposerAdapter(item.ch)?.label ?? item.ch} ↗
+                    {targetName(item.target)} ↗
                   </a>
                 ))}
               </div>
@@ -418,32 +404,44 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         );
       }
 
-      const curCh = currentRunChannel ?? activeRun.job.targets[0]!;
-      const curIdx = Math.max(0, activeRun.job.targets.indexOf(curCh)) + 1;
-      const curAdapter = getComposerAdapter(curCh);
-      const curState = activeRun.states[curCh];
-      const curName = curAdapter?.label ?? curCh;
+      const current = runTarget ?? activeRun.job.targets[0];
+      if (!current) return null;
+      const curRef: DeliveryTargetRef = { runId: activeRun.job.jobId, targetId: current.id };
+      const curIdx = activeRun.job.targets.indexOf(current) + 1;
+      const curState = activeRun.states[current.id];
+      const curName = targetName(current);
+      const curFamily = familyOfChannel(current.channel);
+      const waitsForAccount = curState?.state === "queued" && curState.waitingOn?.reason !== "link";
 
       return (
         <div className="zp-dist-stage">
           <div className="zp-run-card">
             <div style={{ fontSize: 12.5, fontWeight: 680, color: "var(--zp-accent)", marginBottom: 8 }}>
-              {t("dist.runStepTag", { cur: curIdx, total: activeRun.job.targets.length, name: curName, format: curCh })}
+              {t("dist.runStepTag", { cur: curIdx, total: activeRun.job.targets.length, name: curName })}
             </div>
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 24, fontWeight: 700, margin: "0 0 8px" }}>
               {curState?.state === "draft-ready"
                 ? t("dist.runReadyTitle", { name: curName })
-                : curState?.state === "awaiting-canonical"
-                  ? t("dist.runWaitTitle", { source: curState.waitingOn })
+                : curState?.state === "queued"
+                  ? waitsForAccount
+                    ? t("dist.runQueuedTitle", { name: curName })
+                    : t("dist.runWaitTitle", {
+                        source:
+                          getComposerAdapter(activeRun.job.canonicalSourceChannel ?? "")?.label ?? "",
+                      })
                   : curState?.state === "stopped"
                     ? t("dist.runStoppedTitle", { name: curName })
                     : t("dist.runFillingTitle", { name: curName })}
             </h2>
             <p style={{ fontSize: 14.5, color: "var(--zp-ink-2)", margin: "0 0 8px" }}>
               {curState?.state === "stopped"
-                ? curState.detail
+                ? curState.code === "tab-closed"
+                  ? t("dist.tabClosed")
+                  : curState.detail
                 : curState?.state === "running"
                   ? t("dist.runFillingDesc", { name: curName })
+                  : waitsForAccount
+                    ? t("dist.runQueuedDesc")
                   : t("dist.runReadyDesc", { name: curName })}
             </p>
             {curState?.state === "running" || curState?.state === "stopped" ? (
@@ -466,7 +464,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     >
                       {t("dist.copyFallback")}
                     </button>
-                    <button type="button" className="zp-link-btn" onClick={() => onSkipChannel(curCh)}>
+                    <button type="button" className="zp-link-btn" onClick={() => onSkipTarget(curRef)}>
                       {t("dist.skipChannel")}
                     </button>
                   </div>
@@ -476,14 +474,14 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                         <button
                           type="button"
                           className="zp-cta"
-                          onClick={() => onRetryChannel(curCh, { ignoreExpectedHandle: true })}
+                          onClick={() => onRetryTarget(curRef, current.channel, { ignoreExpectedHandle: true })}
                         >
                           {t("dist.useCurrentAccount")}
                         </button>
                         <button
                           type="button"
                           className="zp-ghost on"
-                          onClick={() => onOpenExternalUrl(FAMILY_SWITCH_URLS.x ?? "https://x.com/home")}
+                          onClick={() => onOpenExternalUrl(FAMILY_SWITCH_URLS[curFamily] ?? "https://x.com/home")}
                         >
                           {t("ch.switchAccount")}
                         </button>
@@ -492,7 +490,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       <button
                         type="button"
                         className="zp-ghost on"
-                        onClick={() => onOpenExternalUrl(FAMILY_LOGIN_URLS.x ?? "https://x.com/i/flow/login")}
+                        onClick={() => onOpenExternalUrl(FAMILY_LOGIN_URLS[curFamily] ?? "https://x.com/i/flow/login")}
                       >
                         {t("ch.openLogin")}
                       </button>
@@ -500,7 +498,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     <button
                       type="button"
                       className={curState.code === "account-mismatch" ? "zp-ghost" : "zp-cta"}
-                      onClick={() => onRetryChannel(curCh)}
+                      onClick={() => onRetryTarget(curRef, current.channel)}
                     >
                       {t("dist.retryChannel", { name: curName })}
                     </button>
@@ -522,18 +520,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     <button type="button" className="zp-link-btn" onClick={onResetRunView}>
                       {t("dist.pauseBack")}
                     </button>
-                    <button type="button" className="zp-link-btn" onClick={() => onSkipChannel(curCh)}>
+                    <button type="button" className="zp-link-btn" onClick={() => onSkipTarget(curRef)}>
                       {t("dist.skipChannel")}
                     </button>
                   </div>
                   {curState?.state === "draft-ready" ? (
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <button type="button" className="zp-ghost on" onClick={() => onFocusTab(curCh)}>
+                      <button type="button" className="zp-ghost on" onClick={() => onFocusTab(curRef)}>
                         {t("dist.focusTab", { name: curName })}
                       </button>
                       <PublicationConfirmation
-                        key={activeRun.job.jobId + curCh}
-                        channel={curCh}
+                        key={activeRun.job.jobId + current.id}
+                        targetRef={curRef}
                         t={t}
                         last={curIdx >= activeRun.job.targets.length}
                         onConfirmed={onConfirmPublished}

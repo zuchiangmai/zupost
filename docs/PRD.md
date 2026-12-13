@@ -69,7 +69,10 @@ flowchart TB
    - `Instagram`：纯文字帖勾选 IG 时，发前直接提示 `Needs 1 image` 并提供一键选用 `Archive` 首图或生成 `Quote Card`。
 5. **常驻 `Chrome Side Panel` 指挥台 + 单并发静默标签组（杜绝闪屏风暴）**：
    - 点 `Prepare Drafts` 时自动呼出浏览器右侧原生 `Side Panel` 并锁定为全局指挥台，无论左侧切到哪个社交平台标签页，指挥台始终不动；
-   - 新建标签页折叠进 `ZuPost` 标签组并严格按 `concurrency = 1` 顺序后台填稿，未登录的平台在发前直接标 `Sign In` 拦截，绝不乱弹一堆无效登录页。
+   - 每次分发独立成一轮，按账号而非平台记状态：同一平台可选多个账号，每个账号各开一个新标签页，需要切号时在该标签页内完成；
+   - 浏览器在同一平台只有一个登录态，因此同平台的不同账号依次进行：前一个账号发布、跳过或关闭标签页后，才打开下一个账号的标签页；
+   - 重试与跳过会关闭原标签页，新内容不沿用旧内容的标签页；`Side Panel` 只显示分发进度；
+   - 新建标签页折叠进以内容标题命名的标签组并严格按 `concurrency = 1` 顺序后台填稿，未登录的平台在发前直接标 `Sign In` 拦截，绝不乱弹一堆无效登录页。
 6. **统一回执归并与服务端定时分工**：
    - 多端发布链接全部聚合回 `zuchiangmai.com` 同一条 `post/note`（活动页与 `Garden` 显示干净的一帖多标：`Substack ↗ · X Article ↗ · LinkedIn ↗ · Bluesky ↗`）；
    - 需要半夜合盖定时发的纯短帖（已绑城邦 OAuth 的 X / Bluesky / Farcaster），提供 `Schedule on Server` 一键转交 `pol` 现有 `svc-social` 队列，职责清晰不重造轮子。
@@ -92,6 +95,6 @@ flowchart TB
 | 阶段 | 范围 | 核心交付与验收门槛 |
 |---|---|---|
 | **M1 · `Pol` 五处契约对齐 + 扩展双形态 + 四大海外主力端** | `pol`（`units.ts` v3 任意 `ChannelId`、`upsertPublishedReceipt` 不误删草稿、`PolDataIdentityBridge`、`Open in ZuPost` 按钮）+ `zupost`（`Studio` 完整继承 5 大素材库交互、`Side Panel`、`Tiptap + Loro`、**`x-article`**、**`x` 串推**、**`substack`**、**`linkedin` PDF 轮播**） | 从 `zuchiangmai.com` 活动页点 `Open in ZuPost`，把讲者 PPT 转长文并挑金句卡，开启长文链接接力，一键备好 Substack、X 长文、X 串推与 LinkedIn 轮播，全部发布后在城邦 `Garden` 聚合为同一条带 4 平台徽章与 `Archive` 溯源链的回执。 |
-| **M2 · 海外 11 渠道全满贯与网页右键摘录** | `zupost` 补齐 **`medium`**、**`linkedin-article`**、**`threads`**、**`bsky`**、**`instagram`**、**`reddit`（含 Subreddit 选择）**、**`substack-note`**、**`farcaster`** + 外部网页右键摘录引文/图片入母稿。 | 11 个海外渠道全通，单并发静默填稿不闪屏，单端报错原地 `Retry / Copy` 兜底。 |
+| **M2 · 海外 11 渠道全满贯** | `zupost` 补齐 **`medium`**、**`linkedin-article`**、**`threads`**、**`bsky`**、**`instagram`**、**`reddit`（含 Subreddit 选择）**、**`substack-note`**、**`farcaster`**。 | 11 个海外渠道全通，单并发静默填稿不闪屏，单端报错原地 `Retry / Copy` 兜底。 |
 | **M3 · 常驻沙盒 `svc-agent` 协同建议与唤醒** | `svc-agent` 通过 `Loro` 稳定游标向母稿挂出新入库照片与串推润色建议（`Accept / Dismiss`），支持签名任务唤醒扩展备稿。 | 活动刚结束沙盒已在后台拼好图文初稿与双轨草案，人打开 `Studio` 审阅点一次即发遍海外。 |
 | **M4（v2）· 国内平台（公众号 / 小红书 + `PreflightHook`）与音视频流** | 挂载国内敏感词/二维码图 `PreflightHook`，接入 `wechat-mp` 与 `rednote` 适配器；启用 `AssetRef.stream` 音视频上传。 | 核心架构、城邦数据桥与 `Studio / Side Panel` 零返工扩展至国内与音视频平台。 |

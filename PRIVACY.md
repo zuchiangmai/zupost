@@ -16,7 +16,7 @@ ZuPost is a local-first browser extension bridged with `zuchiangmai.com` for com
 
 ## 3. Local Browser Storage
 
-- Draft manuscripts, clipped snippets, publication receipts and cached media previews are stored locally in your browser (local storage, `chrome.storage.local` and Cache Storage). You can clear them at any time by removing the extension or clearing extension site data.
+- Draft manuscripts, delivery progress, publication receipts and cached media previews are stored locally in your browser (local storage, `chrome.storage` and Cache Storage). You can clear them at any time by removing the extension or clearing extension site data.
 
 - After publication, ZuPost sends the post link, platform, handle, title, excerpt and relevant draft, event and material references to your Pol city. The city and viewer identifiers bind a receipt to its account. If Pol does not confirm it, ZuPost retries on a matching city and account sync.
 

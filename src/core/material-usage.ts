@@ -4,7 +4,6 @@ import type {
   CityMaterialItem,
   CityPostedNote,
 } from "../contracts/composer.ts";
-import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 
 export interface PlatformFormatOption {
   readonly channel: ChannelId;
@@ -235,7 +234,6 @@ export function buildMaterialUsageIndex(input: {
   readonly cityDrafts: readonly CityDraftSummary[];
   readonly localDrafts: readonly UsageSourceDraft[];
   readonly posted: readonly CityPostedNote[];
-  readonly activeRun?: ActiveDeliveryRun | null;
 }): ReadonlyMap<string, MaterialUsageSummary> {
   const pubMap = new Map<string, MaterialPublishedRecord[]>();
   const draftMap = new Map<string, MaterialDraftRecord[]>();
@@ -266,29 +264,6 @@ export function buildMaterialUsageIndex(input: {
     };
     for (const ref of refs) {
       addPub(ref, rec);
-    }
-  }
-
-  if (input.activeRun && input.activeRun.receiptCount > 0) {
-    const publishedEntries = Object.entries(input.activeRun.states)
-      .filter((entry): entry is [string, { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string }] =>
-        entry[1]?.state === "published",
-      )
-      .map(([platform, st]) => ({ platform, url: st.publishedUrl }));
-    if (publishedEntries.length > 0) {
-      const workTitle =
-        input.activeRun.job.work.kind === "article"
-          ? input.activeRun.job.work.title
-          : input.activeRun.job.work.title ?? "Published Post";
-      const rec: MaterialPublishedRecord = {
-        key: input.activeRun.noteKey ?? input.activeRun.job.draftId,
-        title: workTitle,
-        at: input.activeRun.startedAt,
-        channels: publishedEntries,
-      };
-      for (const ref of input.activeRun.job.sourceRefs ?? []) {
-        addPub(ref, rec);
-      }
     }
   }
 

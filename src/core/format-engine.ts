@@ -1196,13 +1196,15 @@ export function buildVenuePublishJob(input: {
     authorDid: session.viewerDid || "did:zu:local",
     entityId: hydrated.pair.primary.entityId ?? session.activeEntityId,
     owner: hydrated.pair.primary.owner ?? session.activeEntityKind,
-    expectedHandles: session.expectedHandles,
     draftId: hydrated.draftId,
     ...(hydrated.eventId ? { eventId: hydrated.eventId } : {}),
     sourceRefs: hydrated.sourceRefs,
     contentCid: `cid-${hydrated.draftId}-${hydrated.title.length}-${hydrated.plainText.length}-${hydrated.curatedAssets.length}`,
     ...(relayCanonical && canonicalSource ? { canonicalSourceChannel: canonicalSource } : {}),
-    targets,
+    targets: targets.map((channel) => {
+      const expectedHandle = session.expectedHandles[channel];
+      return { id: channel, channel, ...(expectedHandle ? { expectedHandle } : {}) };
+    }),
     work: hydrated.articleWork,
     overrides: mergedOverrides,
   };

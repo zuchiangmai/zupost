@@ -32,17 +32,14 @@ export interface ActiveDeliveryRun {
   readonly startedAt: number;
   readonly tabGroupId?: number;
   readonly canonicalUrl?: string;
-  readonly states: Readonly<Record<ChannelId, ChannelRunState>>;
+  readonly states: Readonly<Record<string, ChannelRunState>>;
   readonly noteKey?: string;
   readonly receiptCount: number;
 }
 
-export interface ClippedSnippet {
-  readonly id: string;
-  readonly text: string;
-  readonly sourceUrl: string;
-  readonly sourceTitle: string;
-  readonly capturedAt: number;
+export interface DeliveryTargetRef {
+  readonly runId: string;
+  readonly targetId: string;
 }
 
 export interface StudioHandoffState {
@@ -62,12 +59,13 @@ export type ExtensionRequest =
       readonly openTabIfMissing?: boolean;
     }
   | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
-  | { readonly type: "RETRY_CHANNEL"; readonly channel: ChannelId; readonly ignoreExpectedHandle?: boolean }
-  | { readonly type: "SKIP_CHANNEL"; readonly channel: ChannelId }
-  | { readonly type: "FOCUS_CHANNEL_TAB"; readonly channel: ChannelId }
-  | { readonly type: "CONFIRM_CHANNEL_PUBLISHED"; readonly channel: ChannelId; readonly publishedUrl?: string }
+  | { readonly type: "RETRY_TARGET"; readonly ref: DeliveryTargetRef; readonly ignoreExpectedHandle?: boolean }
+  | { readonly type: "SKIP_TARGET"; readonly ref: DeliveryTargetRef }
+  | { readonly type: "FOCUS_TARGET_TAB"; readonly ref: DeliveryTargetRef }
+  | { readonly type: "CONFIRM_TARGET_PUBLISHED"; readonly ref: DeliveryTargetRef; readonly publishedUrl?: string }
+  | { readonly type: "END_DELIVERY"; readonly runId: string }
   | { readonly type: "OPEN_CHANNEL_URL"; readonly url: string }
-  | { readonly type: "GET_DELIVERY_STATE" }
+  | { readonly type: "GET_DELIVERIES" }
   | {
       readonly type: "OPEN_STUDIO";
       readonly eventId?: string;
@@ -78,8 +76,6 @@ export type ExtensionRequest =
       readonly clipText?: string;
     }
   | { readonly type: "CONSUME_STUDIO_HANDOFF"; readonly handoffId?: string }
-  | { readonly type: "GET_CLIPS" }
-  | { readonly type: "CLEAR_CLIP"; readonly id: string }
   | {
       readonly type: "BRIDGE_SYNC_CITY";
       readonly session: CityIdentitySession;
@@ -104,8 +100,7 @@ export type ExtensionResponse =
       readonly accounts: readonly BrowserDiscoveredAccount[];
       readonly openedTab?: boolean;
     }
-  | { readonly ok: true; readonly run: ActiveDeliveryRun | null }
-  | { readonly ok: true; readonly clips: readonly ClippedSnippet[] }
+  | { readonly ok: true; readonly runs: readonly ActiveDeliveryRun[] }
   | {
       readonly ok: true;
       readonly session: CityIdentitySession | null;

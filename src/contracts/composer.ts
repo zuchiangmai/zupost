@@ -304,6 +304,13 @@ export interface ChannelOverride {
 
 export type JobOrigin = "extension" | "web" | "agent";
 
+export interface DeliveryTarget {
+  readonly id: string;
+  readonly channel: ChannelId;
+  readonly expectedHandle?: string;
+  readonly destinationSubtarget?: string;
+}
+
 export interface PublishJob {
   readonly jobId: string;
   readonly origin: JobOrigin;
@@ -313,7 +320,6 @@ export interface PublishJob {
   readonly owner?: "me" | "city" | "delegated";
   readonly authorDid: string;
   readonly entityId: string;
-  readonly expectedHandles?: Readonly<Partial<Record<ChannelId, string>>>;
   readonly draftId: string;
   readonly noteKey?: string;
   readonly eventId?: string;
@@ -321,7 +327,7 @@ export interface PublishJob {
   readonly contentCid: string;
   readonly loroFrontiers?: readonly LoroFrontierRef[];
   readonly canonicalSourceChannel?: ChannelId;
-  readonly targets: readonly ChannelId[];
+  readonly targets: readonly DeliveryTarget[];
   readonly work: PublishWork;
   readonly overrides?: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly signature?: string;
@@ -347,16 +353,32 @@ export interface PreflightHook {
   inspect(job: PublishJob, channel: ChannelId): readonly PreflightIssue[];
 }
 
-export type ChannelStopCode = "not-signed-in" | "account-mismatch" | "rate-limited" | "dom-changed";
+export type ChannelStopCode =
+  | "not-signed-in"
+  | "account-mismatch"
+  | "rate-limited"
+  | "dom-changed"
+  | "tab-closed";
+
+export interface DeliveryWait {
+  readonly reason: "link" | "account";
+  readonly channel: ChannelId;
+  readonly handle?: string;
+}
 
 export type ChannelRunState =
-  | { readonly state: "idle"; readonly signedIn: boolean; readonly activeHandle?: string; readonly handleMismatch?: boolean }
-  | { readonly state: "awaiting-canonical"; readonly waitingOn: ChannelId }
-  | { readonly state: "running"; readonly uploaded: number; readonly total: number }
+  | { readonly state: "queued"; readonly waitingOn?: DeliveryWait }
+  | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number }
   | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number; readonly activeHandle?: string }
   | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string; readonly activeHandle?: string }
   | { readonly state: "skipped" }
-  | { readonly state: "stopped"; readonly code: ChannelStopCode; readonly detail: string; readonly activeHandle?: string };
+  | {
+      readonly state: "stopped";
+      readonly code: ChannelStopCode;
+      readonly detail: string;
+      readonly tabId?: number;
+      readonly activeHandle?: string;
+    };
 
 export interface UpsertReceiptRequest {
   readonly cityDid?: string;
@@ -396,6 +418,7 @@ export interface PolDataIdentityBridge {
 export interface ComposerContext {
   readonly tabId: number;
   readonly job: PublishJob;
+  readonly target: DeliveryTarget;
   readonly override: ChannelOverride | undefined;
   readonly canonicalUrl?: string;
   resolveAsset(ref: AssetRef, preferredAspect?: AspectSlot): Promise<File>;
@@ -416,6 +439,7 @@ export interface ComposerAdapter {
   readonly maxMediaPerSegment?: number;
   readonly preferredAspect?: AspectSlot;
   fillDraft(ctx: ComposerContext): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }>;
+  switchAccount?(tabId: number, handle: string): Promise<boolean>;
   matchPublishedUrl?(url: string): string | undefined;
 }
 

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
 import {
-  discoverXAccountsMainWorld,
   injectXArticleMainWorld,
   injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
@@ -417,85 +416,6 @@ test("injector source preloads DataTransfer and a stalled script is bounded", as
   );
   assert.equal(isPageAccessError(new Error("Cannot access contents of the page.")), true);
   assert.equal(isPageAccessError(new Error("Editor missing")), false);
-});
-
-test("discoverXAccountsMainWorld scrapes active, delegated, and multi-login X accounts from Chinese switcher", async () => {
-  const win = new Window({ url: "https://x.com/home" });
-  win.document.body.innerHTML = [
-    '<button type="button" data-testid="SideNav_AccountSwitcher_Button">Alice @alice</button>',
-    '<div id="layers"></div>',
-  ].join("");
-  const switcher = win.document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-  switcher?.addEventListener("click", () => {
-    const layers = win.document.getElementById("layers");
-    if (!layers) return;
-    layers.innerHTML = [
-      '<div role="menu">',
-      '  <div role="menuitem">Alice @alice</div>',
-      '  <div role="button" aria-expanded="true">委派账号</div>',
-      '  <div role="menuitem">4Seas @4seasDeSoc</div>',
-      '  <div role="button" aria-expanded="true">个人账号</div>',
-      '  <div role="menuitem">ZuChiangMai @ZuChiangMai</div>',
-      '  <div data-testid="AccountSwitcher_Logout_Button" role="menuitem">登出 @alice</div>',
-      "</div>",
-    ].join("");
-  });
-
-  const factory = win.Function(`return (${discoverXAccountsMainWorld.toString()});`);
-  const evaluated = factory() as () => Promise<{
-    readonly signedIn: boolean;
-    readonly accounts: ReadonlyArray<{
-      readonly handle: string;
-      readonly displayName: string;
-      readonly kind: string;
-      readonly isActive: boolean;
-    }>;
-  }>;
-  const discovered = await evaluated();
-  assert.equal(discovered.signedIn, true);
-  assert.deepEqual(
-    Array.from(discovered.accounts, (a) => ({ handle: a.handle, kind: a.kind, isActive: a.isActive })),
-    [
-      { handle: "alice", kind: "primary", isActive: true },
-      { handle: "4seasDeSoc", kind: "delegated", isActive: false },
-      { handle: "ZuChiangMai", kind: "multi", isActive: false },
-    ],
-  );
-  await win.happyDOM.abort();
-});
-
-test("X Articles auto-switches to delegated or multi-login account when found in X switcher menu", async () => {
-  const win = new Window({ url: "https://x.com/compose/articles" });
-  win.document.body.innerHTML = [
-    '<button type="button" data-testid="SideNav_AccountSwitcher_Button">Alice @alice</button>',
-    '<div id="layers"></div>',
-  ].join("");
-  let clickedTarget = false;
-  const switcher = win.document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-  switcher?.addEventListener("click", () => {
-    const layers = win.document.getElementById("layers");
-    if (!layers) return;
-    layers.innerHTML = [
-      '<div role="menu">',
-      '  <div role="menuitem" id="row-4seas">4Seas @4seasDeSoc</div>',
-      '  <div data-testid="AccountSwitcher_Logout_Button" role="menuitem">登出 @alice</div>',
-      "</div>",
-    ].join("");
-    win.document.getElementById("row-4seas")?.addEventListener("click", () => {
-      clickedTarget = true;
-    });
-  });
-
-  const res = await runInPage(
-    win,
-    injectXArticleMainWorld,
-    articlePayload({ expectedHandle: "@4seasDeSoc" }),
-  );
-  assert.equal(res.ok, false);
-  assert.equal(res.switchedAccount, true);
-  assert.equal(res.reopenUrl, "https://x.com/compose/articles");
-  assert.equal(clickedTarget, true);
-  await win.happyDOM.abort();
 });
 
 test("X Articles inline media intercepts 插入 -> 媒体 hidden file input even when paste preventDefault ignores files", async () => {

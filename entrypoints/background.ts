@@ -9,7 +9,7 @@ import type {
   UpsertReceiptRequest,
 } from "../src/contracts/composer.ts";
 import type {
-  ClippedSnippet,
+  ActiveDeliveryRun,
   ExtensionRequest,
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
@@ -32,7 +32,7 @@ import {
 } from "../src/core/receipt-ledger.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 
-const STORAGE_CLIPS_KEY = "zupost_clips_v1";
+const STORAGE_DELIVERIES_KEY = "zupost_deliveries_v1";
 const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
 const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
@@ -404,6 +404,16 @@ export default defineBackground(() => {
   });
 
   const runner = new SequentialRunner({
+    loadRuns: async () => {
+      if (!chrome.storage.session?.get) return [];
+      const raw = await chrome.storage.session.get<{ [STORAGE_DELIVERIES_KEY]?: readonly ActiveDeliveryRun[] }>(
+        STORAGE_DELIVERIES_KEY,
+      );
+      return raw[STORAGE_DELIVERIES_KEY] ?? [];
+    },
+    saveRuns: async (runs) => {
+      await chrome.storage.session?.set?.({ [STORAGE_DELIVERIES_KEY]: runs });
+    },
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
       if (localBytes) return localBytes;
@@ -435,37 +445,16 @@ export default defineBackground(() => {
 
   chrome.runtime.onInstalled.addListener(() => {
     chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
-    const isZh = chrome.i18n?.getUILanguage?.().toLowerCase().startsWith("zh") ?? false;
-    const menuTitle =
-      chrome.i18n?.getMessage?.("contextSaveClip") ||
-      (isZh ? "保存到 ZuPost 草稿" : "Save to ZuPost Draft");
-    chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({
-        id: "zupost-clip-selection",
-        title: menuTitle,
-        contexts: ["selection"],
-      });
-    });
-  });
-
-  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-    if (info.menuItemId !== "zupost-clip-selection" || !info.selectionText) return;
-    const raw = await chrome.storage.local.get(STORAGE_CLIPS_KEY);
-    const prev: ClippedSnippet[] = Array.isArray(raw[STORAGE_CLIPS_KEY]) ? raw[STORAGE_CLIPS_KEY] : [];
-    const entry: ClippedSnippet = {
-      id: `clip-${Date.now()}`,
-      text: info.selectionText.trim().slice(0, 1400),
-      sourceUrl: tab?.url ?? "",
-      sourceTitle: tab?.title ?? "Web Clip",
-      capturedAt: Date.now(),
-    };
-    await chrome.storage.local.set({ [STORAGE_CLIPS_KEY]: [entry, ...prev].slice(0, 40) });
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.url) {
       void runner.handleTabUpdated(tabId, changeInfo.url);
     }
+  });
+
+  chrome.tabs.onRemoved?.addListener((tabId) => {
+    void runner.handleTabRemoved(tabId);
   });
 
   const WATCHED_AUTH_COOKIES = new Set([
@@ -488,18 +477,29 @@ export default defineBackground(() => {
   });
 
   async function handleRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
-    if (req.type === "START_DELIVERY" || req.type === "RETRY_CHANNEL" || req.type === "CONFIRM_CHANNEL_PUBLISHED" ||
-        req.type === "SKIP_CHANNEL" || req.type === "GET_DELIVERY_STATE" || req.type === "FOCUS_CHANNEL_TAB") {
-      const job = req.type === "START_DELIVERY" ? req.job : runner.getState()?.job;
-      if (job) {
-        const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
-        const stored: unknown = raw[STORAGE_CITY_KEY];
-        const session = isRecord(stored) ? parseSession(stored.session) : null;
-        if (!canAccessDelivery(job, session ?? undefined)) {
-          return req.type === "GET_DELIVERY_STATE"
-            ? { ok: true, run: null }
-            : { ok: false, error: "Reconnect the original city and account to continue." };
-        }
+    if (
+      req.type === "START_DELIVERY" ||
+      req.type === "RETRY_TARGET" ||
+      req.type === "CONFIRM_TARGET_PUBLISHED" ||
+      req.type === "SKIP_TARGET" ||
+      req.type === "FOCUS_TARGET_TAB" ||
+      req.type === "END_DELIVERY" ||
+      req.type === "GET_DELIVERIES"
+    ) {
+      const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+      const stored: unknown = raw[STORAGE_CITY_KEY];
+      const session = isRecord(stored) ? parseSession(stored.session) : null;
+      if (req.type === "GET_DELIVERIES") {
+        const all = await runner.getRuns();
+        return { ok: true, runs: all.filter((item) => canAccessDelivery(item.job, session ?? undefined)) };
+      }
+      const runId = req.type === "START_DELIVERY" ? undefined : req.type === "END_DELIVERY" ? req.runId : req.ref.runId;
+      const targetJob =
+        req.type === "START_DELIVERY"
+          ? req.job
+          : (await runner.getRuns()).find((item) => item.job.jobId === runId)?.job;
+      if (targetJob && !canAccessDelivery(targetJob, session ?? undefined)) {
+        return { ok: false, error: "Reconnect the original city and account to continue." };
       }
     }
     switch (req.type) {
@@ -524,33 +524,28 @@ export default defineBackground(() => {
         if (winId !== undefined) {
           chrome.sidePanel?.open?.({ windowId: winId }).catch(() => {});
         }
-        const run = await runner.start(req.job);
-        return { ok: true, run };
+        return { ok: true, runs: await runner.start(req.job) };
       }
-      case "RETRY_CHANNEL":
+      case "RETRY_TARGET":
         return {
           ok: true,
-          run: await runner.retryChannel(
-            req.channel,
+          runs: await runner.retryTarget(
+            req.ref,
             req.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : undefined,
           ),
         };
-      case "SKIP_CHANNEL":
-        return { ok: true, run: await runner.skipChannel(req.channel) };
-      case "FOCUS_CHANNEL_TAB":
-        await runner.focusChannelTab(req.channel);
-        return { ok: true, run: runner.getState() };
-      case "CONFIRM_CHANNEL_PUBLISHED":
-        return {
-          ok: true,
-          run: await runner.confirmChannelPublished(req.channel, req.publishedUrl),
-        };
+      case "SKIP_TARGET":
+        return { ok: true, runs: await runner.skipTarget(req.ref) };
+      case "FOCUS_TARGET_TAB":
+        return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "CONFIRM_TARGET_PUBLISHED":
+        return { ok: true, runs: await runner.confirmTargetPublished(req.ref, req.publishedUrl) };
+      case "END_DELIVERY":
+        return { ok: true, runs: await runner.endRun(req.runId) };
       case "OPEN_CHANNEL_URL": {
         const created = await chrome.tabs.create({ url: req.url, active: true });
         return { ok: true, openedTabId: created.id ?? -1 };
       }
-      case "GET_DELIVERY_STATE":
-        return { ok: true, run: runner.getState() };
       case "OPEN_STUDIO": {
         await runOpenStudioHandoff(req, {
           defaultSession: EMPTY_CITY_SESSION,
@@ -594,7 +589,7 @@ export default defineBackground(() => {
             await chrome.tabs.create({ url, active: true });
           },
         });
-        return { ok: true, run: runner.getState() };
+        return { ok: true, runs: await runner.getRuns() };
       }
       case "CONSUME_STUDIO_HANDOFF": {
         const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
@@ -607,18 +602,6 @@ export default defineBackground(() => {
           return { ok: true, handoff: null };
         }
         return { ok: true, handoff: current };
-      }
-      case "GET_CLIPS": {
-        const raw = await chrome.storage.local.get(STORAGE_CLIPS_KEY);
-        const clips: ClippedSnippet[] = Array.isArray(raw[STORAGE_CLIPS_KEY]) ? raw[STORAGE_CLIPS_KEY] : [];
-        return { ok: true, clips };
-      }
-      case "CLEAR_CLIP": {
-        const raw = await chrome.storage.local.get(STORAGE_CLIPS_KEY);
-        const prev: ClippedSnippet[] = Array.isArray(raw[STORAGE_CLIPS_KEY]) ? raw[STORAGE_CLIPS_KEY] : [];
-        const next = prev.filter((c) => c.id !== req.id);
-        await chrome.storage.local.set({ [STORAGE_CLIPS_KEY]: next });
-        return { ok: true, clips: next };
       }
       case "BRIDGE_SYNC_CITY": {
         const localReceipts = await ledger.retry(req.session);
