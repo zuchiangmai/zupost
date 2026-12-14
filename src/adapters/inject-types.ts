@@ -1,19 +1,25 @@
 import type { BrowserDiscoveredAccount } from "../contracts/messages.ts";
 import type { SerializedFileTransfer } from "../core/asset-resolver.ts";
 
+export interface InlineFigureTransfer {
+  readonly blockIndex: number;
+  readonly anchorToken?: string;
+  readonly caption?: string;
+  readonly file: SerializedFileTransfer;
+}
+
 export interface ArticleInjectPayload {
   readonly title: string;
   readonly lead?: string;
   readonly htmlContent: string;
+  readonly anchoredHtml?: string;
   readonly plainText: string;
   readonly expectedHandle?: string;
   readonly destinationSubtarget?: string;
   readonly skipOpen?: boolean;
   readonly cover?: SerializedFileTransfer;
-  readonly reverseFigures: ReadonlyArray<{
-    readonly blockIndex: number;
-    readonly file: SerializedFileTransfer;
-  }>;
+  readonly reverseFigures: readonly InlineFigureTransfer[];
+  readonly inlineFigures?: readonly InlineFigureTransfer[];
 }
 
 export interface ThreadInjectPayload {
@@ -40,6 +46,8 @@ export interface XMediaInjectPayload {
   readonly file: SerializedFileTransfer;
   readonly role: "cover" | "inline";
   readonly blockIndex?: number;
+  readonly anchorToken?: string;
+  readonly caption?: string;
 }
 
 export interface InjectResult {
@@ -59,4 +67,5 @@ export interface XAccountMenuResult {
   readonly signedIn: boolean;
   readonly accounts: readonly BrowserDiscoveredAccount[];
   readonly switching: boolean;
+  readonly needsHome?: boolean;
 }

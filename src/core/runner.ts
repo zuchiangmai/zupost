@@ -16,6 +16,7 @@ import type {
 import { waitForActiveHandle } from "../adapters/active-handle.ts";
 import {
   probePageActiveHandleMainWorld,
+  probePublishedPermalinkMainWorld,
   runXAccountMenuMainWorld,
 } from "../adapters/overseas-injectors.ts";
 import { AdapterStopError, getComposerAdapter } from "../adapters/registry.ts";
@@ -53,7 +54,7 @@ const CHANNEL_TAB_PATTERNS: Readonly<Record<string, readonly string[]>> = {
   farcaster: ["https://farcaster.xyz/*", "https://warpcast.com/*"],
 };
 
-const SWITCHABLE_HANDLE_WAIT_MS = 12000;
+const SWITCHABLE_HANDLE_WAIT_MS = 2500;
 const READ_ONLY_HANDLE_WAIT_MS = 3000;
 const TAB_GROUP_TITLE_CHARS = 24;
 
@@ -421,12 +422,12 @@ export class SequentialRunner {
 
   async retryTarget(
     ref: DeliveryTargetRef,
-    options?: { readonly ignoreExpectedHandle?: boolean },
+    options?: { readonly ignoreExpectedHandle?: boolean; readonly nextChannel?: ChannelId },
   ): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
     const found = this.locate(ref);
     if (!found || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
-    if (options?.ignoreExpectedHandle) {
+    if (options?.ignoreExpectedHandle || options?.nextChannel) {
       this.commit(
         patchRun(this.runs, ref.runId, (run) => ({
           ...run,
@@ -434,8 +435,12 @@ export class SequentialRunner {
             ...run.job,
             targets: run.job.targets.map((target) => {
               if (target.id !== ref.targetId) return target;
-              const { expectedHandle: _ignored, ...anyAccount } = target;
-              return anyAccount;
+              const { expectedHandle, ...rest } = target;
+              return {
+                ...rest,
+                ...(options.ignoreExpectedHandle || !expectedHandle ? {} : { expectedHandle }),
+                ...(options.nextChannel ? { channel: options.nextChannel } : {}),
+              };
             }),
           },
         })),
@@ -479,6 +484,30 @@ export class SequentialRunner {
     return this.runs;
   }
 
+  private async probeTabPublishedPermalink(
+    tabId: number | undefined,
+    channel: ChannelId,
+    expected: string | undefined,
+    observed: string | undefined,
+  ): Promise<string | undefined> {
+    if (tabId === undefined || !chrome.scripting?.executeScript) return undefined;
+    const frames = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: probePublishedPermalinkMainWorld,
+      })
+      .catch(() => undefined);
+    const candidates = frames?.[0]?.result;
+    if (!Array.isArray(candidates)) return undefined;
+    for (const item of candidates) {
+      if (typeof item !== "string") continue;
+      const hit = receiptPermalink(channel, item, expected, observed);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
   async confirmTargetPublished(
     ref: DeliveryTargetRef,
     explicitUrl?: string,
@@ -493,9 +522,17 @@ export class SequentialRunner {
       found.target.channel === "substack"
         ? resolveTargetOverride(found.run.job, found.target)?.destinationSubtarget
         : found.target.expectedHandle;
-    const publishedUrl = candidate
+    let publishedUrl = candidate
       ? receiptPermalink(found.target.channel, candidate, expected, found.state.activeHandle)
       : undefined;
+    if (!publishedUrl && !explicitUrl?.trim()) {
+      publishedUrl = await this.probeTabPublishedPermalink(
+        tabId,
+        found.target.channel,
+        expected,
+        found.state.activeHandle,
+      );
+    }
     if (publishedUrl) {
       await this.recordPublished(ref, publishedUrl);
     }
@@ -511,7 +548,20 @@ export class SequentialRunner {
       found.target.channel === "substack"
         ? resolveTargetOverride(found.run.job, found.target)?.destinationSubtarget
         : found.target.expectedHandle;
-    const matched = receiptPermalink(found.target.channel, url, expected, found.state.activeHandle);
+    let matched = receiptPermalink(found.target.channel, url, expected, found.state.activeHandle);
+    if (
+      !matched &&
+      (found.target.channel === "x" || found.target.channel === "x-article" || found.target.channel === "x-long") &&
+      /^https:\/\/(?:x|twitter)\.com\/home\b/i.test(url)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      matched = await this.probeTabPublishedPermalink(
+        tabId,
+        found.target.channel,
+        expected,
+        found.state.activeHandle,
+      );
+    }
     if (matched) await this.recordPublished(ref, matched);
   }
 
@@ -689,16 +739,18 @@ export class SequentialRunner {
       adapter.switchAccount ? SWITCHABLE_HANDLE_WAIT_MS : READ_ONLY_HANDLE_WAIT_MS,
     );
     const active = normalizeChannelHandle(target.channel, seen);
-    if (!active || active.toLowerCase() === expected.toLowerCase()) return;
+    if (active && active.toLowerCase() === expected.toLowerCase()) return;
+    if (!active && !adapter.switchAccount) return;
     if (await adapter.switchAccount?.(tabId, expected)) {
       await chrome.tabs.update(tabId, { url: composeUrl, active: true });
       await waitForTabComplete(tabId, 20000);
       return;
     }
+    const mismatchLabel = active ? `@${active}` : "another account";
     throw new AdapterStopError(
-      `${adapter.label} is signed in as @${active}, not @${expected}. Switch to @${expected} in the browser, then retry.`,
+      `${adapter.label} is signed in as ${mismatchLabel}, not @${expected}. Switch to @${expected} in the browser, then retry.`,
       "account-mismatch",
-      active,
+      active || undefined,
     );
   }
 

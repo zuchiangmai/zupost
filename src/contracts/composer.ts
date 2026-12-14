@@ -65,6 +65,7 @@ export type CityDeckSectionSummary = CityDeckSection;
 
 export interface CityArticleBlock {
   readonly kind: "heading" | "paragraph" | "quote" | "image" | "divider";
+  readonly cover?: boolean;
   readonly text?: string;
   readonly level?: number;
   readonly caption?: string;

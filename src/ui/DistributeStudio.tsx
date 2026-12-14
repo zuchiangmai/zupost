@@ -73,7 +73,7 @@ export interface DistributeStudioProps {
   readonly onRetryTarget: (
     ref: DeliveryTargetRef,
     channel: ChannelId,
-    options?: { readonly ignoreExpectedHandle?: boolean },
+    options?: { readonly ignoreExpectedHandle?: boolean; readonly nextChannel?: ChannelId },
   ) => void;
   readonly onSkipTarget: (ref: DeliveryTargetRef) => void;
   readonly onOpenExternalUrl: (url: string) => void;
@@ -508,6 +508,17 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                         onClick={() => onOpenExternalUrl(FAMILY_LOGIN_URLS[curFamily] ?? "https://x.com/i/flow/login")}
                       >
                         {t("ch.openLogin")}
+                      </button>
+                    ) : current.channel === "x-article" && /X Premium/i.test(curState.detail) ? (
+                      <button
+                        type="button"
+                        className="zp-cta"
+                        onClick={() => {
+                          onChangeAccountFormat(current.id, "x");
+                          onRetryTarget(curRef, "x", { nextChannel: "x" });
+                        }}
+                      >
+                        {locale === "zh-Hans" ? "改用 X 连帖填充" : "Use X Thread Instead"}
                       </button>
                     ) : null}
                     <button

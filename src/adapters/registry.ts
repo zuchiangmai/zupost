@@ -170,12 +170,13 @@ async function fillXArticleDraft(
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,
+    ...(delivery.inlineFigures.length > 0 ? { anchoredHtml: delivery.anchoredHtml } : {}),
     plainText: delivery.plainText,
     ...(expectedHandle ? { expectedHandle } : {}),
     ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
     reverseFigures: [],
   };
-  const total = 1 + (delivery.cover ? 1 : 0) + delivery.reverseFigures.length;
+  const total = 1 + (delivery.cover ? 1 : 0) + delivery.inlineFigures.length;
   ctx.reportProgress(0, total);
   await chrome.tabs.update(ctx.tabId, { active: true }).catch(() => {});
   const textResult = settledInject(await fillXArticleText(ctx.tabId, textPayload));
@@ -194,11 +195,17 @@ async function fillXArticleDraft(
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
-  for (const fig of delivery.reverseFigures) {
+  for (const fig of delivery.inlineFigures) {
     const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, "16:9"));
     const media = await attachXArticleMedia(
       ctx.tabId,
-      { file, role: "inline", blockIndex: fig.blockIndex },
+      {
+        file,
+        role: "inline",
+        blockIndex: fig.blockIndex,
+        anchorToken: fig.anchorToken,
+        ...(fig.caption ? { caption: fig.caption } : {}),
+      },
       textResult.activeHandle,
     );
     if (!media.ok) {
@@ -234,7 +241,7 @@ async function prepareArticleInjectPayload(
   if (delivery.kind !== "article") {
     throw new Error("This channel requires an article manuscript.");
   }
-  const total = (delivery.cover ? 1 : 0) + delivery.reverseFigures.length;
+  const total = (delivery.cover ? 1 : 0) + delivery.inlineFigures.length;
   let uploaded = 0;
   let cover: SerializedFileTransfer | undefined;
   if (delivery.cover) {
@@ -242,23 +249,50 @@ async function prepareArticleInjectPayload(
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
-  const reverseFigures: Array<{ readonly blockIndex: number; readonly file: SerializedFileTransfer }> = [];
-  for (const fig of delivery.reverseFigures) {
+  const inlineFigures: Array<{
+    readonly blockIndex: number;
+    readonly anchorToken: string;
+    readonly caption?: string;
+    readonly file: SerializedFileTransfer;
+  }> = [];
+  for (const fig of delivery.inlineFigures) {
     const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, preferredAspect));
-    reverseFigures.push({ blockIndex: fig.blockIndex, file });
+    inlineFigures.push({
+      blockIndex: fig.blockIndex,
+      anchorToken: fig.anchorToken,
+      ...(fig.caption ? { caption: fig.caption } : {}),
+      file,
+    });
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
+  }
+  const reverseFigures = [...inlineFigures].reverse();
+  let anchoredWithCaptions = delivery.anchoredHtml;
+  for (const fig of inlineFigures) {
+    const cap = fig.caption?.trim();
+    if (cap) {
+      const safeCap = cap
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      anchoredWithCaptions = anchoredWithCaptions.replace(
+        `<p>${fig.anchorToken}</p>`,
+        `<p>${fig.anchorToken}</p><p><em>${safeCap}</em></p>`,
+      );
+    }
   }
   const { expectedHandle } = ctx.target;
   return {
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,
+    ...(inlineFigures.length > 0 ? { anchoredHtml: anchoredWithCaptions } : {}),
     plainText: delivery.plainText,
     ...(expectedHandle ? { expectedHandle } : {}),
     ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
     ...(cover ? { cover } : {}),
     reverseFigures,
+    inlineFigures,
   };
 }
 

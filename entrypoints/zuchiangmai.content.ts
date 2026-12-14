@@ -11,6 +11,10 @@ import type { CityBridgeBundle } from "../src/contracts/composer.ts";
 
 export { parseDraft };
 
+declare global {
+  var zupostBridgeCleanup: (() => void) | undefined;
+}
+
 const BRIDGE_CHANNEL = "zupost-city-bridge";
 
 interface PendingRpc {
@@ -22,11 +26,34 @@ export default defineContentScript({
   matches: ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"],
   runAt: "document_idle",
   main() {
+    try {
+      globalThis.zupostBridgeCleanup?.();
+    } catch {}
+
     const pendingRpc = new Map<string, PendingRpc>();
     let current: CityBridgeBundle | undefined;
     let seq = 0;
 
-    document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
+    const runtimeAlive = (): boolean => {
+      try {
+        return Boolean(chrome.runtime?.id);
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
+    } catch {}
+
+    const safeRespond = (
+      sendResponse: (response?: unknown) => void,
+      value: unknown,
+    ): void => {
+      try {
+        sendResponse(value);
+      } catch {}
+    };
 
     const callCityRpc = (type: string, extra: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> =>
       new Promise((resolve) => {
@@ -52,7 +79,25 @@ export default defineContentScript({
         );
       });
 
-    window.addEventListener("message", (event: MessageEvent) => {
+    const safeSend = (msg: Readonly<Record<string, unknown>>): void => {
+      if (!runtimeAlive()) {
+        cleanup();
+        return;
+      }
+      try {
+        void chrome.runtime.sendMessage(msg).catch(() => {
+          if (!runtimeAlive()) cleanup();
+        });
+      } catch {
+        cleanup();
+      }
+    };
+
+    const onWindowMessage = (event: MessageEvent): void => {
+      if (!runtimeAlive()) {
+        cleanup();
+        return;
+      }
       if (event.source !== window || event.origin !== window.location.origin) return;
       if (!isRecord(event.data)) return;
       const msg = event.data;
@@ -66,18 +111,16 @@ export default defineContentScript({
         }
         current = bundle;
 
-        chrome.runtime
-          .sendMessage({
-            type: "BRIDGE_SYNC_CITY",
-            session: bundle.session,
-            entities: bundle.entities,
-            events: bundle.events,
-            drafts: bundle.drafts,
-            posted: bundle.posted,
-            materials: bundle.materials,
-            ...(bundle.schedulableAccounts ? { schedulableAccounts: bundle.schedulableAccounts } : {}),
-          })
-          .catch(() => {});
+        safeSend({
+          type: "BRIDGE_SYNC_CITY",
+          session: bundle.session,
+          entities: bundle.entities,
+          events: bundle.events,
+          drafts: bundle.drafts,
+          posted: bundle.posted,
+          materials: bundle.materials,
+          ...(bundle.schedulableAccounts ? { schedulableAccounts: bundle.schedulableAccounts } : {}),
+        });
         return;
       }
 
@@ -87,17 +130,15 @@ export default defineContentScript({
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
         if (parsed.bundle) current = parsed.bundle;
         if ((parsed.draft?.edition || parsed.drafts?.some((draft) => draft.edition)) && !cityScopeKey(current?.session)) return;
-        chrome.runtime
-          .sendMessage({
-            type: "OPEN_STUDIO",
-            ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
-            ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
-            ...(parsed.draft ? { draft: parsed.draft } : {}),
-            ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
-            ...(current ? { bundle: current } : {}),
-            ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
-          })
-          .catch(() => {});
+        safeSend({
+          type: "OPEN_STUDIO",
+          ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
+          ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
+          ...(parsed.draft ? { draft: parsed.draft } : {}),
+          ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
+          ...(current ? { bundle: current } : {}),
+          ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
+        });
         return;
       }
 
@@ -112,9 +153,13 @@ export default defineContentScript({
           ...(typeof msg.error === "string" ? { error: msg.error } : {}),
         });
       }
-    });
+    };
 
-    chrome.runtime.onMessage.addListener((rawMsg: unknown, _sender, sendResponse) => {
+    const onRuntimeMessage = (
+      rawMsg: unknown,
+      _sender: chrome.runtime.MessageSender,
+      sendResponse: (response?: unknown) => void,
+    ): boolean => {
       if (!isRecord(rawMsg) || typeof rawMsg.type !== "string") return false;
       if (rawMsg.type === "CITY_PULL_STATE") {
         window.postMessage(
@@ -125,7 +170,7 @@ export default defineContentScript({
           },
           window.location.origin,
         );
-        sendResponse({ ok: true });
+        safeRespond(sendResponse, { ok: true });
         return false;
       }
       if (rawMsg.type === "CITY_RPC_READ_BLOB" && typeof rawMsg.cid === "string") {
@@ -133,17 +178,17 @@ export default defineContentScript({
           cid: rawMsg.cid,
           ...(typeof rawMsg.mime === "string" ? { mime: rawMsg.mime } : {}),
           ...(typeof rawMsg.maxDim === "number" ? { maxDim: rawMsg.maxDim } : {}),
-        }).then(sendResponse);
+        }).then((res) => safeRespond(sendResponse, res));
         return true;
       }
       if (rawMsg.type === "CITY_RPC_UPSERT_RECEIPT" && isRecord(rawMsg.payload)) {
         const { cityHost, cityDid, viewerDid } = rawMsg.payload;
         if (typeof cityDid !== "string" || typeof viewerDid !== "string" || cityHost !== window.location.host ||
             !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid })) {
-          sendResponse({ ok: false, error: "Receipt belongs to a different city or user." });
+          safeRespond(sendResponse, { ok: false, error: "Receipt belongs to a different city or user." });
           return false;
         }
-        void callCityRpc("ZUPOST_UPSERT_RECEIPT", { payload: rawMsg.payload }).then(sendResponse);
+        void callCityRpc("ZUPOST_UPSERT_RECEIPT", { payload: rawMsg.payload }).then((res) => safeRespond(sendResponse, res));
         return true;
       }
       if (rawMsg.type === "CITY_RPC_SCHEDULE_DRAFT" && isRecord(rawMsg.payload)) {
@@ -155,10 +200,10 @@ export default defineContentScript({
             cityDid.length > 0 &&
             !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid }))
         ) {
-          sendResponse({ ok: false, error: "Schedule request belongs to a different city or user." });
+          safeRespond(sendResponse, { ok: false, error: "Schedule request belongs to a different city or user." });
           return false;
         }
-        void callCityRpc("ZUPOST_SCHEDULE_DRAFT", { payload: rawMsg.payload }).then(sendResponse);
+        void callCityRpc("ZUPOST_SCHEDULE_DRAFT", { payload: rawMsg.payload }).then((res) => safeRespond(sendResponse, res));
         return true;
       }
       if (rawMsg.type === "CITY_RPC_SUGGEST_EDITS" && isRecord(rawMsg.payload)) {
@@ -170,14 +215,35 @@ export default defineContentScript({
             cityDid.length > 0 &&
             !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid }))
         ) {
-          sendResponse({ ok: false, error: "Editorial suggestions belong to a different city or user." });
+          safeRespond(sendResponse, { ok: false, error: "Editorial suggestions belong to a different city or user." });
           return false;
         }
-        void callCityRpc("ZUPOST_SUGGEST_EDITS", { payload: rawMsg.payload }).then(sendResponse);
+        void callCityRpc("ZUPOST_SUGGEST_EDITS", { payload: rawMsg.payload }).then((res) => safeRespond(sendResponse, res));
         return true;
       }
       return false;
-    });
+    };
+
+    const cleanup = (): void => {
+      window.removeEventListener("message", onWindowMessage);
+      try {
+        chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      } catch {}
+      for (const hit of pendingRpc.values()) {
+        clearTimeout(hit.timer);
+        hit.resolve({ ok: false, error: "City bridge closed." });
+      }
+      pendingRpc.clear();
+    };
+
+    globalThis.zupostBridgeCleanup = cleanup;
+    window.addEventListener("message", onWindowMessage);
+    try {
+      chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    } catch {
+      cleanup();
+      return;
+    }
 
     window.dispatchEvent(new CustomEvent("zupost:ready"));
     window.postMessage(

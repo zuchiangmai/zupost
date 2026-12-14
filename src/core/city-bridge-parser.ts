@@ -282,6 +282,7 @@ function parseArticleBlock(raw: unknown): CityArticleBlock | null {
     ...(typeof timeLabel === "string" ? { timeLabel } : {}),
     ...(width === "wide" || width === "column" ? { width } : {}),
     ...(assetCids.length > 0 ? { assetCids } : {}),
+    ...(raw.cover === true ? { cover: true } : {}),
   };
 }
 

@@ -13,7 +13,28 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   const SECTION_EXPAND_MS = 1500;
   const CONFIRM_SHEET_MS = 6000;
   const AVATAR_PREFIX = "UserAvatar-Container-";
-  const CELL = '[data-testid="UserCell"]';
+  const CELL = '[data-testid="UserCell"], [role="menuitemradio"]';
+  const RESERVED_SEGMENTS = new Set([
+    "",
+    "profile",
+    "home",
+    "explore",
+    "notifications",
+    "messages",
+    "i",
+    "compose",
+    "settings",
+    "login",
+    "logout",
+    "search",
+    "jobs",
+    "lists",
+    "bookmarks",
+    "communities",
+    "premium",
+    "grok",
+    "account",
+  ]);
 
   function waitFor<T>(read: () => T | null, timeoutMs: number): Promise<T | null> {
     const ready = read();
@@ -34,21 +55,92 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   function handleOf(el: Element): string {
-    const avatar = el.querySelector(`[data-testid^="${AVATAR_PREFIX}"]`);
-    return avatar?.getAttribute("data-testid")?.slice(AVATAR_PREFIX.length) ?? "";
+    for (const avatar of el.querySelectorAll(`[data-testid^="${AVATAR_PREFIX}"]`)) {
+      const candidate = avatar.getAttribute("data-testid")?.slice(AVATAR_PREFIX.length) ?? "";
+      if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+    }
+    const textMatch = /@([A-Za-z0-9_]{1,30})/.exec(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`);
+    return textMatch?.[1] ?? "";
+  }
+
+  function findAccountSwitcher(): Element | null {
+    const legacy =
+      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
+      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]');
+    if (legacy) return legacy;
+    return (
+      Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
+        (b) =>
+          !b.closest('main, aside, article, [role="dialog"]') &&
+          (Boolean(b.querySelector("img")) ||
+            /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
+            /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(
+              b.getAttribute("aria-label") ?? "",
+            )),
+      ) ?? null
+    );
   }
 
   function activeHandle(): string {
-    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const switcher = findAccountSwitcher();
     const fromSwitcher = switcher ? handleOf(switcher) : "";
     if (fromSwitcher) return fromSwitcher;
-    const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    const seg = profile instanceof HTMLAnchorElement ? profile.pathname.replace(/^\/+|\/+$/g, "") : "";
-    return /^[A-Za-z0-9_]{1,30}$/.test(seg) ? seg : "";
+    const candidates = [
+      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
+      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
+        (a) => !a.closest('main, aside, article, [role="dialog"]'),
+      ),
+    ];
+    for (const link of candidates) {
+      if (!(link instanceof HTMLAnchorElement)) continue;
+      const seg = (link.getAttribute("href") ?? link.pathname)
+        .replace(/^https?:\/\/[^/]+/i, "")
+        .replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !seg.includes("?") && !RESERVED_SEGMENTS.has(seg.toLowerCase()) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
+        return seg;
+      }
+    }
+    return "";
   }
 
   function menuList(): HTMLElement | null {
-    return document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]')?.parentElement ?? null;
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      if (!(menu instanceof HTMLElement) || menu.closest("main, article")) continue;
+      if (
+        menu.querySelector('[role="menuitemradio"]') ||
+        menu.querySelector('a[href="/logout"], a[href="/account/switch"]') ||
+        menu.querySelector(CELL)
+      ) {
+        return menu;
+      }
+    }
+    const logout = document.querySelector('[data-testid="AccountSwitcher_Logout_Button"]');
+    if (logout instanceof HTMLElement) {
+      let cur: HTMLElement | null = logout.parentElement;
+      while (cur && cur !== document.body) {
+        if (cur.querySelector(CELL) || cur.querySelector('[role="progressbar"]')) {
+          return cur;
+        }
+        if (cur.matches('[data-testid="HoverCard"], [role="menu"], [role="dialog"]')) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      if (logout.parentElement) return logout.parentElement;
+    }
+    const candidates = document.querySelectorAll(
+      '#layers [data-testid="HoverCard"], #layers [role="menu"], #layers [data-testid="Dropdown"], [data-testid="HoverCard"]',
+    );
+    for (const box of candidates) {
+      if (!(box instanceof HTMLElement) || box.closest("main")) continue;
+      if (box.querySelector(CELL) || box.querySelector('[role="progressbar"]')) {
+        const innerMenu = box.querySelector('[role="menu"]');
+        return innerMenu instanceof HTMLElement && (innerMenu.querySelector(CELL) || innerMenu.querySelector('[role="progressbar"]'))
+          ? innerMenu
+          : box;
+      }
+    }
+    return null;
   }
 
   function settledList(): HTMLElement | null {
@@ -58,24 +150,56 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
 
   function collapsedHeaders(list: HTMLElement): readonly HTMLElement[] {
     const headers: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    for (const el of list.querySelectorAll('[aria-expanded="false"]')) {
+      if (
+        el instanceof HTMLElement &&
+        !el.matches(CELL) &&
+        el.getAttribute("aria-haspopup") !== "dialog" &&
+        !seen.has(el)
+      ) {
+        seen.add(el);
+        headers.push(el);
+      }
+    }
     for (const child of list.children) {
-      if (!(child instanceof HTMLElement) || child.matches(`[role], ${CELL}`)) continue;
+      if (!(child instanceof HTMLElement) || seen.has(child) || child.matches(`[role], ${CELL}`)) continue;
       const hasChevron = Array.from(child.children).some((part) => part.tagName.toLowerCase() === "svg");
-      if (hasChevron && !child.nextElementSibling?.matches(CELL)) headers.push(child);
+      if (hasChevron && !child.nextElementSibling?.matches(CELL)) {
+        seen.add(child);
+        headers.push(child);
+      }
     }
     return headers;
   }
 
   function kindOf(cell: Element, handle: string): "primary" | "delegated" | "multi" {
+    if (cell.matches('[role="menuitemradio"]')) {
+      const group = cell.closest('[role="group"]');
+      if (group?.hasAttribute("aria-labelledby")) return "delegated";
+      return cell.getAttribute("aria-checked") === "true" ? "primary" : "multi";
+    }
     const label = cell.getAttribute("aria-label");
     if (!label) return "primary";
+    if (/(?:act\s+as|agir\s+en\s+tant\s+que|delegate|代表|委派)/i.test(label)) {
+      return "delegated";
+    }
     return label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? "multi" : "delegated";
   }
 
   function confirmButton(): HTMLElement | null {
-    if (!location.pathname.startsWith("/i/delegate/switch")) return null;
-    for (const button of document.querySelectorAll('[data-testid="sheetDialog"] button')) {
-      if (button instanceof HTMLElement && !button.hasAttribute("data-testid")) return button;
+    const explicit = document.querySelector('[data-testid="confirmationSheetConfirm"]');
+    if (explicit instanceof HTMLElement) return explicit;
+    const cancelRe = /^(?:cancel|close|取消|关闭|キャンセル|annuler|abbrechen|cancelar)$/i;
+    for (const button of document.querySelectorAll(
+      '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button',
+    )) {
+      if (!(button instanceof HTMLElement)) continue;
+      const tid = button.getAttribute("data-testid") ?? "";
+      if (tid === "app-bar-close" || tid === "confirmationSheetCancel") continue;
+      const text = `${button.getAttribute("aria-label") ?? ""} ${button.textContent ?? ""}`.replace(/\s+/g, " ").trim();
+      if (cancelRe.test(text)) continue;
+      if (!tid || /confirm/i.test(tid)) return button;
     }
     return null;
   }
@@ -84,29 +208,67 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
     return { signedIn: false, accounts: [], switching: false };
   }
 
+  const wanted = (request.switchTo ?? "").trim().replace(/^@+/, "").toLowerCase();
   const active = activeHandle();
-  const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  const switcher = findAccountSwitcher();
+  if (!switcher && !menuList()) {
+    const accounts: BrowserDiscoveredAccount[] = active
+      ? [{ familyId: "x", handle: active, displayName: `@${active}`, kind: "primary", isActive: true }]
+      : [];
+    const alreadyOnTarget = Boolean(wanted && active && active.toLowerCase() === wanted);
+    return {
+      signedIn: accounts.length > 0,
+      accounts,
+      switching: false,
+      ...(!alreadyOnTarget && location.pathname !== "/home" ? { needsHome: true } : {}),
+    };
+  }
+
   const wasOpen = Boolean(menuList());
   if (!wasOpen && switcher instanceof HTMLElement) switcher.click();
-  const list = switcher ? ((await waitFor(settledList, MENU_SETTLE_MS)) ?? menuList()) : null;
+  const list = switcher || wasOpen ? ((await waitFor(settledList, MENU_SETTLE_MS)) ?? menuList()) : null;
+
+  if (!list && wanted && location.pathname !== "/home") {
+    const accounts: BrowserDiscoveredAccount[] = active
+      ? [{ familyId: "x", handle: active, displayName: `@${active}`, kind: "primary", isActive: true }]
+      : [];
+    return { signedIn: accounts.length > 0, accounts, switching: false, needsHome: true };
+  }
 
   if (list) {
     for (const header of collapsedHeaders(list)) header.click();
     await waitFor(() => (collapsedHeaders(list).length === 0 ? true : null), SECTION_EXPAND_MS);
   }
 
-  const wanted = (request.switchTo ?? "").trim().replace(/^@+/, "").toLowerCase();
   const accounts: BrowserDiscoveredAccount[] = [];
   for (const cell of list?.querySelectorAll(CELL) ?? []) {
     const handle = handleOf(cell);
     if (!handle) continue;
+    const isRadio = cell.matches('[role="menuitemradio"]');
     const kind = kindOf(cell, handle);
-    const isActive = handle.toLowerCase() === active.toLowerCase();
-    const displayName = (cell.textContent ?? "").split(`@${handle}`)[0]?.replace(/\s+/g, " ").trim();
+    const isActive =
+      cell.getAttribute("aria-checked") === "true" ||
+      Boolean(active && handle.toLowerCase() === active.toLowerCase());
+    const rawName = (cell.textContent ?? "").split(`@${handle}`)[0]?.replace(/\s+/g, " ").trim() ?? "";
+    const displayName = rawName.replace(/^\d+(?=[A-Za-z\u4e00-\u9fff])/, "").trim();
     accounts.push({ familyId: "x", handle, displayName: displayName || `@${handle}`, kind, isActive });
     if (!isActive && handle.toLowerCase() === wanted && cell instanceof HTMLElement) {
-      cell.click();
-      if (kind === "delegated") (await waitFor(confirmButton, CONFIRM_SHEET_MS))?.click();
+      const clickTarget =
+        isRadio || cell.matches('button, [role="button"], a')
+          ? cell
+          : (cell.querySelector('button, [role="button"]') ?? cell);
+      if (clickTarget instanceof HTMLElement) clickTarget.click();
+      if (kind === "delegated" && !isRadio) {
+        const outcome = await waitFor(() => {
+          const btn = confirmButton();
+          if (btn) return { kind: "confirm" as const, btn };
+          if (activeHandle().toLowerCase() === wanted) return { kind: "landed" as const };
+          return null;
+        }, CONFIRM_SHEET_MS);
+        if (outcome?.kind === "confirm") {
+          outcome.btn.click();
+        }
+      }
       return { signedIn: true, accounts, switching: true };
     }
   }
@@ -124,11 +286,13 @@ export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult
   }
 
   const deadline = Date.now() + 3500;
-  const savedRe = /saved|刚刚最后保存|已保存|last saved|draft/i;
+  const savedRe = /saved|刚刚最后保存|已保存|last saved|draft|草稿/i;
+  const uploadingRe = /正在准备媒体|preparing media|uploading/i;
   while (Date.now() < deadline) {
     const busy = Boolean(document.querySelector('[role="progressbar"]'));
-    const text = document.body?.innerText || document.body?.textContent || "";
-    if (!busy && savedRe.test(text.slice(0, 600))) {
+    const bodyText = document.body?.innerText || document.body?.textContent || "";
+    const mediaUploading = uploadingRe.test(bodyText);
+    if (!busy && !mediaUploading && savedRe.test(bodyText.slice(0, 600))) {
       window.scrollTo?.({ top: 0, behavior: "instant" });
       return { ok: true, draftUrl: location.href };
     }
@@ -156,15 +320,41 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
   }
 
   function detectActiveXHandle(): string {
-    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const reserved = /^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i;
+    const prefix = "UserAvatar-Container-";
+    const xdsSwitcher = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
+      (b) =>
+        !b.closest('main, aside, article, [role="dialog"]') &&
+        (Boolean(b.querySelector("img")) ||
+          /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
+          /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(b.getAttribute("aria-label") ?? "")),
+    );
+    const switcher =
+      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
+      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]') ??
+      xdsSwitcher;
     if (switcher) {
-      const matched = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
+        const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
+        if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+      }
+      const matched = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (matched?.[1]) return matched[1];
     }
-    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    if (profileLink instanceof HTMLAnchorElement) {
-      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    const candidates = [
+      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
+      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
+        (a) => !a.closest('main, aside, article, [role="dialog"]'),
+      ),
+    ];
+    for (const link of candidates) {
+      if (!(link instanceof HTMLAnchorElement)) continue;
+      const seg = (link.getAttribute("href") ?? link.pathname)
+        .replace(/^https?:\/\/[^/]+/i, "")
+        .replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !seg.includes("?") && !reserved.test(seg) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
+        return seg;
+      }
     }
     return "";
   }
@@ -234,6 +424,9 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
 
   function findBody(exclude: Element | null): HTMLElement | null {
     const selectors = [
+      '.x-article-editor[contenteditable="true"]',
+      '[data-lexical-editor="true"][contenteditable="true"]',
+      '[data-article-part="body"][contenteditable="true"]',
       '.DraftEditor-editorContainer [contenteditable="true"]',
       '.public-DraftEditor-content[contenteditable="true"]',
       '[data-testid="articleBodyEditor"] [contenteditable="true"]',
@@ -252,6 +445,21 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       }
     }
     return null;
+  }
+
+  function isLexicalBody(el: HTMLElement): boolean {
+    return (
+      el.hasAttribute("data-lexical-editor") ||
+      el.classList.contains("x-article-editor") ||
+      el.getAttribute("data-article-part") === "body"
+    );
+  }
+
+  function adaptHtmlForLexical(raw: string): string {
+    if (/<h1\b/i.test(raw)) return raw;
+    return raw
+      .replace(/<h2(\b[^>]*)>([\s\S]*?)<\/h2>/gi, "<h1$1>$2</h1>")
+      .replace(/<h3(\b[^>]*)>([\s\S]*?)<\/h3>/gi, "<h2$1>$2</h2>");
   }
 
   function findWriteControl(): { readonly href: string; click: () => void } | null {
@@ -310,13 +518,24 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     selection.addRange(range);
   }
 
-  function dispatchRichPaste(target: HTMLElement, html: string, plain: string): boolean {
-    placeCaretInside(target);
-    const transfer = new DataTransfer();
-    transfer.setData("text/html", html);
+  async function dispatchRichPaste(target: HTMLElement, html: string, plain: string): Promise<boolean> {
+    const view = document.defaultView;
+    const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+    const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+    const EventCtor = view?.Event ?? Event;
+    if (isLexicalBody(target)) {
+      target.focus();
+      selectContents(target);
+      document.dispatchEvent(new EventCtor("selectionchange"));
+      await sleep(80);
+    } else {
+      placeCaretInside(target);
+    }
+    const transfer = new DataTransferCtor();
+    transfer.setData("text/html", isLexicalBody(target) ? adaptHtmlForLexical(html) : html);
     transfer.setData("text/plain", plain);
     return !target.dispatchEvent(
-      new ClipboardEvent("paste", {
+      new ClipboardEventCtor("paste", {
         bubbles: true,
         cancelable: true,
         clipboardData: transfer,
@@ -334,6 +553,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
   }
 
   const editorReadySelector = [
+    '.x-article-editor[contenteditable="true"]',
+    '[data-lexical-editor="true"][contenteditable="true"]',
     'textarea[placeholder="Add a title"]',
     'textarea[name="Article Title"]',
     'textarea[placeholder*="标题"]',
@@ -354,6 +575,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     const shellSelector = [
       editorReadySelector,
       '[data-testid="SideNav_AccountSwitcher_Button"]',
+      'button[aria-haspopup="menu"]',
+      '[data-testid="paywallScrim"]',
       '[data-testid="empty_state_button_text"]',
       'a[href*="/compose/articles/edit"]',
       "main button",
@@ -383,6 +606,15 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
 
     let titleEl = findTitle();
     let bodyEl = findBody(titleEl);
+    if (!titleEl && !bodyEl && document.querySelector('[data-testid="paywallScrim"]')) {
+      return {
+        ok: false,
+        code: "dom-changed",
+        ...(activeHandle ? { activeHandle } : {}),
+        draftUrl: location.href,
+        detail: `X Articles requires X Premium on @${activeHandle || "this account"}. Switch format to X Post / Thread or choose a Premium X account.`,
+      };
+    }
     if (!titleEl && !bodyEl && !payload.skipOpen) {
       const deadline = Date.now() + 6000;
       let write = findWriteControl();
@@ -450,15 +682,27 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     }
 
     const lead = (payload.lead ?? "").trim();
+    const baseHtml = payload.anchoredHtml || payload.htmlContent;
     const html =
-      lead && !payload.htmlContent.includes(lead)
-        ? `<p>${escapeHtml(lead)}</p>${payload.htmlContent}`
-        : payload.htmlContent;
+      lead && !baseHtml.includes(lead) && !baseHtml.includes(escapeHtml(lead))
+        ? `<p>${escapeHtml(lead)}</p>${baseHtml}`
+        : baseHtml;
     const plain = normalize(payload.plainText);
     const snippet = plain.slice(0, 48);
 
     if (titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement) {
-      if (titleEl.value.trim() !== payload.title.trim()) setControlValue(titleEl, payload.title);
+      if (titleEl.value.trim() !== payload.title.trim()) {
+        titleEl.click();
+        titleEl.focus();
+        if (typeof document.execCommand === "function") {
+          document.execCommand("selectAll", false);
+          document.execCommand("insertText", false, payload.title);
+          await sleep(60);
+        }
+        if (titleEl.value.trim() !== payload.title.trim()) {
+          setControlValue(titleEl, payload.title);
+        }
+      }
     } else if (titleEl instanceof HTMLElement && !readText(titleEl).includes(payload.title.slice(0, 12))) {
       titleEl.focus();
       selectContents(titleEl);
@@ -472,7 +716,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
 
     const before = readText(bodyEl);
     if (!(snippet && before.includes(snippet.slice(0, Math.min(24, snippet.length))))) {
-      const consumed = dispatchRichPaste(bodyEl, html, payload.plainText);
+      const consumed = await dispatchRichPaste(bodyEl, html, payload.plainText);
       await sleep(220);
       let after = readText(bodyEl);
       const landed = Boolean(snippet) && after.includes(snippet.slice(0, Math.min(24, snippet.length)));
@@ -520,15 +764,26 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  const view = document.defaultView;
+  const FileCtor = view?.File ?? File;
+  const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+  const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+  const DragEventCtor = view?.DragEvent ?? DragEvent;
+  const MouseEventCtor = view?.MouseEvent ?? MouseEvent;
+  const EventCtor = view?.Event ?? Event;
+
   function decodeFile(entry: XMediaInjectPayload["file"]): File {
     const bin = atob(entry.base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    return new File([bytes], entry.name, { type: entry.mime });
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
   }
 
   function findBody(): HTMLElement | null {
     const selectors = [
+      '.x-article-editor[contenteditable="true"]',
+      '[data-lexical-editor="true"][contenteditable="true"]',
+      '[data-article-part="body"][contenteditable="true"]',
       '.DraftEditor-editorContainer [contenteditable="true"]',
       '.public-DraftEditor-content[contenteditable="true"]',
       '[data-testid="articleBodyEditor"] [contenteditable="true"]',
@@ -545,6 +800,78 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       }
     }
     return null;
+  }
+
+  function isLexicalBody(el: HTMLElement): boolean {
+    return (
+      el.hasAttribute("data-lexical-editor") ||
+      el.classList.contains("x-article-editor") ||
+      el.getAttribute("data-article-part") === "body"
+    );
+  }
+
+  function findDedicatedCoverInput(): HTMLInputElement | null {
+    const named = document.querySelector('[data-testid="fileInput"]');
+    if (named instanceof HTMLInputElement) return named;
+    const all = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+      (el): el is HTMLInputElement => el instanceof HTMLInputElement,
+    );
+    const singleImage = all.find(
+      (el) => !el.hasAttribute("multiple") && (el.accept === "" || el.accept.includes("image")),
+    );
+    if (singleImage) return singleImage;
+    const anyImage = document.querySelector('input[type="file"][accept*="image"]');
+    return anyImage instanceof HTMLInputElement ? anyImage : null;
+  }
+
+  async function fillLexicalDecoratorCaption(
+    decorator: Element | null,
+    captionText: string | undefined,
+    returnFocusEl: HTMLElement,
+  ): Promise<void> {
+    const cleanCaption = (captionText ?? "").trim();
+    const uploadingRe = /正在准备媒体|preparing media|uploading/i;
+    if (decorator) {
+      const deadline = Date.now() + 6500;
+      while (Date.now() < deadline) {
+        const hasCaptionInput = Boolean(decorator.querySelector('textarea, input[type="text"]'));
+        const stillUploading = uploadingRe.test(decorator.textContent ?? "");
+        if (hasCaptionInput || !stillUploading) break;
+        await sleep(140);
+      }
+      if (cleanCaption) {
+        let captionInput = decorator.querySelector('textarea, input[type="text"]');
+        if (!captionInput) {
+          const waitCapDeadline = Date.now() + 2000;
+          while (Date.now() < waitCapDeadline && !captionInput) {
+            await sleep(120);
+            captionInput = decorator.querySelector('textarea, input[type="text"]');
+          }
+        }
+        if (captionInput instanceof HTMLTextAreaElement || captionInput instanceof HTMLInputElement) {
+          captionInput.click();
+          captionInput.focus();
+          await sleep(60);
+          if (typeof document.execCommand === "function") {
+            document.execCommand("selectAll", false);
+            document.execCommand("insertText", false, cleanCaption);
+            await sleep(80);
+          }
+          if (captionInput.value.trim() !== cleanCaption) {
+            const proto =
+              captionInput instanceof HTMLTextAreaElement
+                ? (view?.HTMLTextAreaElement.prototype ?? HTMLTextAreaElement.prototype)
+                : (view?.HTMLInputElement.prototype ?? HTMLInputElement.prototype);
+            const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+            if (setter) setter.call(captionInput, cleanCaption);
+            else captionInput.value = cleanCaption;
+            captionInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+            captionInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+          }
+          returnFocusEl.focus();
+        }
+      }
+    }
   }
 
   function isButtonEnabled(btn: HTMLElement): boolean {
@@ -634,7 +961,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
   }
 
   function countBodyVisuals(root: Element): number {
-    return root.querySelectorAll('img, video, figure').length;
+    return root.querySelectorAll('img, video, figure, [data-lexical-decorator="true"]').length;
   }
 
   async function waitForVisualIncrease(root: Element, beforeCount: number, timeoutMs: number): Promise<boolean> {
@@ -649,23 +976,131 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     return countBodyVisuals(root) > beforeCount;
   }
 
-  function placeCaretAtBlock(body: HTMLElement, block: Element | undefined): void {
+  function findDeepestTextNode(container: Node): Text | null {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    while (walker.nextNode()) {
+      if (walker.currentNode.nodeType === Node.TEXT_NODE) {
+        last = walker.currentNode as Text;
+      }
+    }
+    return last;
+  }
+
+  function findAnchorTokenNode(root: Element, token: string | undefined): {
+    readonly textNode: Text;
+    readonly blockEl: HTMLElement | undefined;
+    readonly offset: number;
+  } | null {
+    if (!token) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const current = walker.currentNode;
+      if (current.nodeType !== Node.TEXT_NODE) continue;
+      const textNode = current as Text;
+      const idx = textNode.data.indexOf(token);
+      if (idx >= 0) {
+        const block = textNode.parentElement?.closest('[data-block="true"], p, div, li, blockquote, h1, h2, h3');
+        return {
+          textNode,
+          blockEl: block instanceof HTMLElement ? block : undefined,
+          offset: idx,
+        };
+      }
+    }
+    return null;
+  }
+
+  function scrubAnchorToken(root: Element, token: string | undefined): void {
+    if (!token) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const hits: Text[] = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === Node.TEXT_NODE && (node.nodeValue ?? "").includes(token)) {
+        hits.push(node as Text);
+      }
+    }
+    for (const t of hits) {
+      t.data = t.data.replaceAll(token, "");
+    }
+  }
+
+  async function lockCaretAtAnchorOrBlock(
+    body: HTMLElement,
+    anchorHit: { readonly textNode: Text; readonly blockEl: HTMLElement | undefined; readonly offset: number } | null,
+    block: Element | undefined,
+    beforeBlock: boolean,
+  ): Promise<HTMLElement> {
+    body.focus();
+    const selection = (document.defaultView ?? window).getSelection();
+    if (anchorHit && payload.anchorToken) {
+      anchorHit.blockEl?.scrollIntoView?.({ block: "center" });
+      if (selection) {
+        const range = document.createRange();
+        range.setStart(anchorHit.textNode, anchorHit.offset);
+        range.setEnd(anchorHit.textNode, anchorHit.offset + payload.anchorToken.length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      const leafEl = anchorHit.textNode.parentElement ?? anchorHit.blockEl ?? body;
+      leafEl.dispatchEvent(new MouseEventCtor("mousedown", { bubbles: true, cancelable: true }));
+      leafEl.dispatchEvent(new MouseEventCtor("mouseup", { bubbles: true, cancelable: true }));
+      leafEl.dispatchEvent(new MouseEventCtor("click", { bubbles: true, cancelable: true }));
+      body.dispatchEvent(new EventCtor("keyup", { bubbles: true }));
+      body.dispatchEvent(new EventCtor("select", { bubbles: true }));
+      document.dispatchEvent(new EventCtor("selectionchange"));
+      await sleep(30);
+      let cleared = false;
+      if (typeof document.execCommand === "function") {
+        try {
+          cleared = document.execCommand("delete", false);
+        } catch {
+          cleared = false;
+        }
+      }
+      if (!cleared && anchorHit.textNode.isConnected && anchorHit.textNode.data.includes(payload.anchorToken)) {
+        anchorHit.textNode.data = anchorHit.textNode.data.replace(payload.anchorToken, "");
+        if (selection && anchorHit.textNode.isConnected) {
+          const collapsed = document.createRange();
+          const safeOff = Math.min(anchorHit.offset, anchorHit.textNode.data.length);
+          collapsed.setStart(anchorHit.textNode, safeOff);
+          collapsed.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(collapsed);
+        }
+        body.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        body.dispatchEvent(new EventCtor("select", { bubbles: true }));
+        document.dispatchEvent(new EventCtor("selectionchange"));
+      }
+      return anchorHit.blockEl ?? body;
+    }
+
     if (block instanceof HTMLElement) {
       block.scrollIntoView?.({ block: "center" });
-      block.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-      block.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-      block.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     }
-    const selection = window.getSelection();
     if (selection && block) {
+      const textLeaf = findDeepestTextNode(block);
       const range = document.createRange();
-      range.selectNodeContents(block);
-      range.collapse(false);
+      if (textLeaf) {
+        const pos = beforeBlock ? 0 : textLeaf.data.length;
+        range.setStart(textLeaf, pos);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(block);
+        range.collapse(beforeBlock);
+      }
       selection.removeAllRanges();
       selection.addRange(range);
     }
-    body.focus();
-    document.dispatchEvent(new Event("selectionchange"));
+    const clickTarget = block instanceof HTMLElement ? block : body;
+    clickTarget.dispatchEvent(new MouseEventCtor("mousedown", { bubbles: true, cancelable: true }));
+    clickTarget.dispatchEvent(new MouseEventCtor("mouseup", { bubbles: true, cancelable: true }));
+    clickTarget.dispatchEvent(new MouseEventCtor("click", { bubbles: true, cancelable: true }));
+    body.dispatchEvent(new EventCtor("keyup", { bubbles: true }));
+    body.dispatchEvent(new EventCtor("select", { bubbles: true }));
+    document.dispatchEvent(new EventCtor("selectionchange"));
+    return clickTarget;
   }
 
   function findToolbarInsertButton(): HTMLElement | null {
@@ -763,19 +1198,19 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
   try {
     const file = decodeFile(payload.file);
     if (payload.role === "cover") {
-      const input =
-        document.querySelector('[data-testid="fileInput"]') ??
-        document.querySelector('input[type="file"][accept*="image"]');
+      const input = findDedicatedCoverInput();
       if (!(input instanceof HTMLInputElement)) {
         return { ok: false, draftUrl: location.href, detail: "Couldn’t find the X Articles cover file input." };
       }
-      const transfer = new DataTransfer();
+      const transfer = new DataTransferCtor();
       transfer.items.add(file);
       input.files = transfer.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new EventCtor("change", { bubbles: true }));
+      input.dispatchEvent(new EventCtor("input", { bubbles: true }));
 
-      const hadModal = await confirmEditMediaModal(3200);
+      const bodyCandidate = findBody();
+      const modalWaitMs = bodyCandidate && isLexicalBody(bodyCandidate) ? 1200 : 3200;
+      const hadModal = await confirmEditMediaModal(modalWaitMs);
       if (hadModal) {
         await waitUploadSettle(3500);
       }
@@ -800,60 +1235,122 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     }
     const root = body.closest(".DraftEditor-root") ?? body.parentElement ?? body;
     const beforeCount = countBodyVisuals(root);
-    const blocks = root.querySelectorAll('[data-block="true"]');
-    const index = typeof payload.blockIndex === "number" ? payload.blockIndex : blocks.length - 1;
-    const block = blocks[Math.min(Math.max(index, 0), Math.max(0, blocks.length - 1))];
-    placeCaretAtBlock(body, block);
-    await sleep(80);
+    const anchorHit = findAnchorTokenNode(body, payload.anchorToken);
 
-    const pasteTransfer = new DataTransfer();
+    if (isLexicalBody(body)) {
+      const prevDecorators = new Set<Element>(
+        Array.from(body.querySelectorAll('[data-lexical-decorator="true"]')),
+      );
+      body.focus();
+      const selection = (document.defaultView ?? window).getSelection();
+      if (anchorHit && payload.anchorToken && selection) {
+        anchorHit.blockEl?.scrollIntoView?.({ block: "center" });
+        const range = document.createRange();
+        range.setStart(anchorHit.textNode, anchorHit.offset);
+        range.setEnd(anchorHit.textNode, anchorHit.offset + payload.anchorToken.length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new EventCtor("selectionchange"));
+        await sleep(130);
+      } else if (selection) {
+        const topChildren = Array.from(body.children);
+        const rawIdx = typeof payload.blockIndex === "number" ? payload.blockIndex : topChildren.length - 1;
+        const targetChild = topChildren[Math.min(Math.max(0, rawIdx), Math.max(0, topChildren.length - 1))];
+        const range = document.createRange();
+        if (targetChild) {
+          range.selectNodeContents(targetChild);
+          range.collapse(rawIdx < 0);
+        } else {
+          range.selectNodeContents(body);
+          range.collapse(false);
+        }
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new EventCtor("selectionchange"));
+        await sleep(130);
+      }
+
+      const lexicalPasteTransfer = new DataTransferCtor();
+      lexicalPasteTransfer.items.add(file);
+      body.dispatchEvent(
+        new ClipboardEventCtor("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: lexicalPasteTransfer,
+        }),
+      );
+      if (await waitForVisualIncrease(root, beforeCount, 2400)) {
+        const newDecorator =
+          Array.from(body.querySelectorAll('[data-lexical-decorator="true"]')).find(
+            (el) => !prevDecorators.has(el),
+          ) ?? null;
+        scrubAnchorToken(body, payload.anchorToken);
+        await fillLexicalDecoratorCaption(newDecorator, payload.caption, body);
+        return { ok: true, draftUrl: location.href };
+      }
+    }
+
+    const blocks = root.querySelectorAll('[data-block="true"]');
+    const rawIndex = typeof payload.blockIndex === "number" ? payload.blockIndex : blocks.length - 1;
+    const beforeFirst = rawIndex < 0;
+    const clampedIndex = Math.min(Math.max(beforeFirst ? 0 : rawIndex, 0), Math.max(0, blocks.length - 1));
+    const block = blocks[clampedIndex];
+    let dropTarget = await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst);
+    await sleep(60);
+
+    const pasteTransfer = new DataTransferCtor();
     pasteTransfer.items.add(file);
     body.dispatchEvent(
-      new ClipboardEvent("paste", {
+      new ClipboardEventCtor("paste", {
         bubbles: true,
         cancelable: true,
         clipboardData: pasteTransfer,
       }),
     );
     if (await waitForVisualIncrease(root, beforeCount, 700)) {
+      scrubAnchorToken(body, payload.anchorToken);
       await waitUploadSettle(4500);
       return { ok: true, draftUrl: location.href };
     }
 
-    placeCaretAtBlock(body, block);
-    await sleep(80);
-    const dropTransfer = new DataTransfer();
+    if (!anchorHit) {
+      dropTarget = await lockCaretAtAnchorOrBlock(body, null, block, beforeFirst);
+      await sleep(60);
+    }
+    const dropTransfer = new DataTransferCtor();
     dropTransfer.items.add(file);
-    const dropTarget = block instanceof HTMLElement ? block : body;
-    dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
-    dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
-    dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    dropTarget.dispatchEvent(new DragEventCtor("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    dropTarget.dispatchEvent(new DragEventCtor("dragover", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
+    dropTarget.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
     if (await waitForVisualIncrease(root, beforeCount, 700)) {
+      scrubAnchorToken(body, payload.anchorToken);
       await waitUploadSettle(4500);
       return { ok: true, draftUrl: location.href };
     }
 
-    placeCaretAtBlock(body, block);
-    await sleep(80);
-    const coverInput =
-      document.querySelector('[data-testid="fileInput"]') ??
-      document.querySelector('input[type="file"][accept*="image"]');
+    if (!anchorHit) {
+      await lockCaretAtAnchorOrBlock(body, null, block, beforeFirst);
+      await sleep(60);
+    }
+    const coverInput = findDedicatedCoverInput();
     const inlineInput = await revealInlineMediaInput(coverInput);
     if (inlineInput) {
       try {
         inlineInput.value = "";
       } catch {}
-      const fileTransfer = new DataTransfer();
+      const fileTransfer = new DataTransferCtor();
       fileTransfer.items.add(file);
       inlineInput.files = fileTransfer.files;
-      inlineInput.dispatchEvent(new Event("change", { bubbles: true }));
-      inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
+      inlineInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+      inlineInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
       if (await waitForVisualIncrease(root, beforeCount, 4500)) {
+        scrubAnchorToken(body, payload.anchorToken);
         await waitUploadSettle(5000);
         return { ok: true, draftUrl: location.href };
       }
     }
 
+    scrubAnchorToken(body, payload.anchorToken);
     return {
       ok: false,
       draftUrl: location.href,
@@ -878,26 +1375,57 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
   }
 
   function readText(el: HTMLElement): string {
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+      return normalize(el.value);
+    }
     return normalize(el.innerText || el.textContent || "");
   }
 
   function decodeFile(entry: ThreadInjectPayload["segments"][number]["files"][number]): File {
+    const view = document.defaultView;
+    const FileCtor = view?.File ?? File;
     const bin = atob(entry.base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    return new File([bytes], entry.name, { type: entry.mime });
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
   }
 
   function detectActiveXHandle(): string {
-    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const reserved = /^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i;
+    const prefix = "UserAvatar-Container-";
+    const xdsSwitcher = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
+      (b) =>
+        !b.closest('main, aside, article, [role="dialog"]') &&
+        (Boolean(b.querySelector("img")) ||
+          /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
+          /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(b.getAttribute("aria-label") ?? "")),
+    );
+    const switcher =
+      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
+      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]') ??
+      xdsSwitcher;
     if (switcher) {
-      const matched = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
+        const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
+        if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+      }
+      const matched = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (matched?.[1]) return matched[1];
     }
-    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    if (profileLink instanceof HTMLAnchorElement) {
-      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    const candidates = [
+      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
+      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
+        (a) => !a.closest('main, aside, article, [role="dialog"]'),
+      ),
+    ];
+    for (const link of candidates) {
+      if (!(link instanceof HTMLAnchorElement)) continue;
+      const seg = (link.getAttribute("href") ?? link.pathname)
+        .replace(/^https?:\/\/[^/]+/i, "")
+        .replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !seg.includes("?") && !reserved.test(seg) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
+        return seg;
+      }
     }
     return "";
   }
@@ -935,8 +1463,26 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     const boxes = document.querySelectorAll('[data-testid^="tweetTextarea_"]');
     const preferred = boxes[index] ?? boxes[boxes.length - 1];
     if (preferred instanceof HTMLElement) return preferred;
+    const dialogTextareas = Array.from(
+      document.querySelectorAll('[role="dialog"] textarea, main textarea'),
+    ).filter((el): el is HTMLTextAreaElement => el instanceof HTMLTextAreaElement);
+    const chosenTa = dialogTextareas[index] ?? dialogTextareas[dialogTextareas.length - 1];
+    if (chosenTa) return chosenTa;
     const fallback = document.querySelector('.public-DraftEditor-content[contenteditable="true"]');
     return fallback instanceof HTMLElement ? fallback : null;
+  }
+
+  function findAddThreadButton(): HTMLElement | null {
+    const legacy = document.querySelector('button[data-testid="addButton"]');
+    if (legacy instanceof HTMLElement) return legacy;
+    for (const btn of document.querySelectorAll('[role="dialog"] button, button')) {
+      if (!(btn instanceof HTMLElement)) continue;
+      const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`;
+      if (/(?:add another post|add post|添加另一个帖子|添加另一篇帖子|添加帖子)/i.test(label)) {
+        return btn;
+      }
+    }
+    return null;
   }
 
   function selectContents(target: HTMLElement): void {
@@ -959,7 +1505,7 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     }
 
     const shell = await waitForSelector(
-      '[data-testid^="tweetTextarea_"], .public-DraftEditor-content[contenteditable="true"], [data-testid="SideNav_AccountSwitcher_Button"]',
+      '[data-testid^="tweetTextarea_"], [role="dialog"] textarea, .public-DraftEditor-content[contenteditable="true"], [data-testid="SideNav_AccountSwitcher_Button"], button[aria-haspopup="menu"]',
       10000,
     );
     if (!shell) {
@@ -992,11 +1538,18 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       const seg = payload.segments[idx];
       if (!seg) continue;
       if (idx > 0) {
-        const addBtn = document.querySelector('button[data-testid="addButton"]');
-        if (addBtn instanceof HTMLElement) {
+        const addBtn = findAddThreadButton();
+        if (addBtn) {
+          const prevCount = document.querySelectorAll('[data-testid^="tweetTextarea_"], [role="dialog"] textarea').length;
           addBtn.click();
-          await sleep(250);
-          await waitForSelector('[data-testid^="tweetTextarea_"]', 4000);
+          const deadline = Date.now() + 4000;
+          while (
+            document.querySelectorAll('[data-testid^="tweetTextarea_"], [role="dialog"] textarea').length <= prevCount &&
+            Date.now() < deadline
+          ) {
+            await sleep(80);
+          }
+          await sleep(120);
         }
       }
 
@@ -1019,21 +1572,44 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       const snippet = normalize(text).slice(0, 48);
       const before = readText(editor);
       editor.focus();
-      const transfer = new DataTransfer();
-      transfer.setData("text/plain", text);
-      const consumed = !editor.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: transfer,
-        }),
-      );
-      await sleep(180);
+      const view = document.defaultView;
+      const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+      const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+      const EventCtor = view?.Event ?? Event;
+
+      let consumed = false;
+      if (editor instanceof HTMLTextAreaElement || editor.tagName.toLowerCase() === "textarea") {
+        const taProto = view?.HTMLTextAreaElement.prototype ?? HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(taProto, "value")?.set;
+        if (setter) {
+          setter.call(editor, text);
+        } else if (editor instanceof HTMLTextAreaElement) {
+          editor.value = text;
+        }
+        editor.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
+        consumed = true;
+        await sleep(120);
+      } else {
+        const transfer = new DataTransferCtor();
+        transfer.setData("text/plain", text);
+        consumed = !editor.dispatchEvent(
+          new ClipboardEventCtor("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: transfer,
+          }),
+        );
+        await sleep(180);
+      }
+
       let after = readText(editor);
       const landed = Boolean(snippet) && after.includes(snippet.slice(0, Math.min(24, snippet.length)));
       if (!landed && !(consumed && after.length > before.length)) {
         editor.focus();
-        selectContents(editor);
+        if (!(editor instanceof HTMLTextAreaElement)) {
+          selectContents(editor);
+        }
         if (typeof document.execCommand === "function") {
           document.execCommand("insertText", false, text);
           await sleep(100);
@@ -1054,16 +1630,19 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       }
 
       if (seg.files.length > 0) {
-        const scoped = editor.closest("article, [data-testid='toolBar'], form, div") ?? document.body;
-        const named = scoped.querySelector('[data-testid="fileInput"]') ?? document.querySelector('[data-testid="fileInput"]');
+        const scoped = editor.closest('[role="dialog"], article, [data-testid="toolBar"], form, div') ?? document.body;
+        const named =
+          scoped.querySelector('[data-testid="fileInput"]') ??
+          scoped.querySelector('input[type="file"]') ??
+          document.querySelector('[data-testid="fileInput"]');
         const fallback = document.querySelectorAll('input[type="file"]');
         const fileInput = named instanceof HTMLInputElement ? named : fallback[fallback.length - 1];
         if (fileInput instanceof HTMLInputElement) {
-          const fileTransfer = new DataTransfer();
+          const fileTransfer = new DataTransferCtor();
           for (const entry of seg.files.slice(0, 4)) fileTransfer.items.add(decodeFile(entry));
           fileInput.files = fileTransfer.files;
-          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-          fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+          fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+          fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
           await sleep(200);
         }
       }
