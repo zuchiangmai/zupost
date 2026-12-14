@@ -582,8 +582,9 @@ export async function convertDeckToManuscript(input: {
   let activeDeck = input.openedDeck ?? (docRef ? peekCachedDeckSlides(docRef.cid) : undefined);
   const slideImages = collectDeckSlideImageMap(item, matchedDraft);
   const resolvedSections = resolveDeckSectionsForLang(matchedDraft, selectedLang);
-  const hasPreExtractedChapters =
-    (input.preloadedChapters?.length ?? 0) > 1 || resolvedSections.length > 0;
+  const distinctResolvedSlides = new Set(resolvedSections.map((s) => s.slide));
+  const hasMultiSlideChapters =
+    (input.preloadedChapters?.length ?? 0) > 1 || distinctResolvedSlides.size > 1;
   const needsRawDocumentParse = !activeDeck && slideImages.size < 2;
 
   if (needsRawDocumentParse && docRef) {
@@ -597,7 +598,7 @@ export async function convertDeckToManuscript(input: {
   }
 
   let resolvedSlideTexts = activeDeck?.slideTexts;
-  if (activeDeck && !hasPreExtractedChapters && activeDeck.slideTexts.size === 0 && activeDeck.ensureSlideTexts) {
+  if (activeDeck && !hasMultiSlideChapters && activeDeck.slideTexts.size === 0 && activeDeck.ensureSlideTexts) {
     resolvedSlideTexts = await withTimeout(activeDeck.ensureSlideTexts(24), 4000, activeDeck.slideTexts);
   }
 
@@ -754,30 +755,48 @@ export async function convertDeckToManuscript(input: {
     }
 
     if (embeddedSlides.size <= 1 && renderedByPage.size > 1) {
-      const extraMedia = [...renderedByPage.values()].filter((m) => !embeddedSlides.has(m.page));
+      const extraMedia = [...renderedByPage.values()]
+        .filter((m) => !embeddedSlides.has(m.page))
+        .sort((a, b) => a.page - b.page);
       if (extraMedia.length > 0) {
         const paraIndexes: number[] = [];
         for (let idx = 0; idx < htmlParts.length; idx += 1) {
           if (htmlParts[idx]?.startsWith("<p>")) paraIndexes.push(idx);
         }
-        for (let i = extraMedia.length - 1; i >= 0; i -= 1) {
-          const media = extraMedia[i];
-          if (!media) continue;
-          const alt = `${cleanTitle} · P${media.page}`;
-          const imgTag = `<img src="${escapeHtml(media.previewUrl)}" alt="${escapeHtml(alt)}" title="${escapeHtml(alt)}" data-cid="${escapeHtml(media.asset.cid)}" data-slide="${media.page}" />`;
-          if (paraIndexes.length > 0) {
-            const targetPos =
+        if (paraIndexes.length > 0) {
+          const buckets = new Map<number, string[]>();
+          for (let i = 0; i < extraMedia.length; i += 1) {
+            const media = extraMedia[i];
+            if (!media) continue;
+            const alt = `${cleanTitle} · P${media.page}`;
+            const imgTag = `<img src="${escapeHtml(media.previewUrl)}" alt="${escapeHtml(alt)}" title="${escapeHtml(alt)}" data-cid="${escapeHtml(media.asset.cid)}" data-slide="${media.page}" />`;
+            const paraPos =
               paraIndexes[
                 Math.min(
                   paraIndexes.length - 1,
-                  Math.floor(((i + 1) * paraIndexes.length) / (extraMedia.length + 1)),
+                  Math.floor((i * paraIndexes.length) / extraMedia.length),
                 )
-              ] ?? htmlParts.length;
-            htmlParts.splice(targetPos, 0, imgTag);
-          } else {
-            htmlParts.push(imgTag);
+              ] ?? paraIndexes[paraIndexes.length - 1]!;
+            const list = buckets.get(paraPos) ?? [];
+            list.push(imgTag);
+            buckets.set(paraPos, list);
+            embeddedSlides.add(media.page);
           }
-          embeddedSlides.add(media.page);
+          const sortedPositions = [...buckets.keys()].sort((a, b) => b - a);
+          for (const pos of sortedPositions) {
+            const imgs = buckets.get(pos);
+            if (imgs && imgs.length > 0) {
+              htmlParts.splice(pos + 1, 0, ...imgs);
+            }
+          }
+        } else {
+          for (const media of extraMedia) {
+            const alt = `${cleanTitle} · P${media.page}`;
+            htmlParts.push(
+              `<img src="${escapeHtml(media.previewUrl)}" alt="${escapeHtml(alt)}" title="${escapeHtml(alt)}" data-cid="${escapeHtml(media.asset.cid)}" data-slide="${media.page}" />`,
+            );
+            embeddedSlides.add(media.page);
+          }
         }
       }
     }

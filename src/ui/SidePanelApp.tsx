@@ -80,7 +80,12 @@ export function SidePanelApp(): ReactNode {
   };
 
   const copyText = async (key: string, text: string): Promise<void> => {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setSyncNotice(t("dist.copyFailed"));
+      return;
+    }
     setCopiedId(key);
     setTimeout(() => setCopiedId(""), 1800);
   };

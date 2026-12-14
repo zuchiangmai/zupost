@@ -1,10 +1,21 @@
 import type { ArticleFigure, AssetRef } from "../contracts/composer.ts";
 
-const TOP_BLOCK_REGEX =
-  /<hr\b[^>]*>|<(figure|h1|h2|h3|blockquote|ul|ol|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
+export const TOP_BLOCK_REGEX =
+  /<hr\b[^>]*>|<(figure|h1|h2|h3|h4|blockquote|ul|ol|pre|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
 
 const IMG_TAG_REGEX = /<img\b[^>]*\/?>/gi;
 const FIGCAPTION_REGEX = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i;
+
+export interface AnchoredFigurePlacement {
+  readonly anchorToken: string;
+  readonly blockIndex: number;
+  readonly asset: AssetRef;
+  readonly caption?: string;
+}
+
+export function makeFigureAnchorToken(index: number): string {
+  return `ZUPOSTIMG${String(index).padStart(3, "0")}`;
+}
 
 function readHtmlAttr(tag: string, attrName: string): string {
   const doubleMatch = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, "i").exec(tag);
@@ -26,11 +37,43 @@ function stripTagsToText(html: string): string {
     .trim();
 }
 
+function hashExternalUrl(value: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function inferMimeFromUrl(src: string): string {
+  const dataMatch = /^data:(image\/[a-z0-9.+-]+)[;,]/i.exec(src);
+  if (dataMatch?.[1]) return dataMatch[1].toLowerCase();
+  if (/\.png(?:$|[?#])/i.test(src) || /wx_fmt=png/i.test(src)) return "image/png";
+  if (/\.webp(?:$|[?#])/i.test(src) || /wx_fmt=webp/i.test(src)) return "image/webp";
+  if (/\.gif(?:$|[?#])/i.test(src) || /wx_fmt=gif/i.test(src)) return "image/gif";
+  return "image/jpeg";
+}
+
+function extForMime(mime: string): string {
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  return "jpg";
+}
+
 function inferCidFromUrl(src: string): string {
   const localMatch = /https:\/\/zupost\.local\/media\/([^\/?#]+)/i.exec(src);
   if (localMatch?.[1]) return decodeURIComponent(localMatch[1]);
   const cityMatch = /\/\.well-known\/pol-social\/media\/([^\/.?#]+)/i.exec(src);
   if (cityMatch?.[1]) return decodeURIComponent(cityMatch[1]);
+  if (
+    src.startsWith("https://") ||
+    src.startsWith("http://") ||
+    (src.startsWith("data:image/") && !src.startsWith("data:image/svg+xml"))
+  ) {
+    return `ext-img-${hashExternalUrl(src)}`;
+  }
   return "";
 }
 
@@ -41,19 +84,22 @@ function buildFallbackAsset(
   cityHost = "zuchiangmai.com",
 ): AssetRef {
   const isLocal = cid.startsWith("deck-slide-") || cid.startsWith("local-");
+  const isExternal = cid.startsWith("ext-img-");
   const cleanHost = cityHost.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "") || "zuchiangmai.com";
+  const mime = isExternal ? inferMimeFromUrl(src) : "image/jpeg";
+  const ext = extForMime(mime);
   const url = isLocal
     ? `https://zupost.local/media/${encodeURIComponent(cid)}`
-    : src.startsWith("https://") && !src.startsWith("https://zupost.local/")
+    : isExternal || ((src.startsWith("https://") || src.startsWith("http://")) && !src.startsWith("https://zupost.local/"))
       ? src
       : `https://${cleanHost}/.well-known/pol-social/media/${encodeURIComponent(cid)}.jpg`;
 
   return {
     cid,
-    name: alt && /\.(?:jpe?g|png|webp)$/i.test(alt) ? alt : `${alt || cid}.jpg`,
-    mime: "image/jpeg",
+    name: alt && /\.(?:jpe?g|png|webp|gif)$/i.test(alt) ? alt : `${alt || cid}.${ext}`,
+    mime,
     size: 0,
-    origin: isLocal ? "local" : "archive",
+    origin: isLocal || isExternal ? "local" : "archive",
     source: { kind: "url", url },
   };
 }
@@ -67,6 +113,90 @@ export function stripExtensionLocalImagesFromHtml(html: string): string {
     .trim();
 }
 
+export function buildAnchoredArticleHtml(
+  cleanHtml: string,
+  figures: readonly ArticleFigure[],
+  excludedCids?: readonly string[],
+): {
+  readonly anchoredHtml: string;
+  readonly placements: readonly AnchoredFigurePlacement[];
+} {
+  const blocked = new Set(excludedCids ?? []);
+  const expanded: Array<{ readonly blockIndex: number; readonly asset: AssetRef; readonly caption?: string }> = [];
+  for (const fig of figures) {
+    if (!blocked.has(fig.asset.cid)) {
+      expanded.push({
+        blockIndex: fig.blockIndex,
+        asset: fig.asset,
+        ...(fig.caption ? { caption: fig.caption } : {}),
+      });
+    }
+    if (fig.gallery) {
+      for (const extra of fig.gallery) {
+        if (!blocked.has(extra.cid)) {
+          expanded.push({ blockIndex: fig.blockIndex, asset: extra });
+        }
+      }
+    }
+  }
+
+  if (expanded.length === 0) {
+    return { anchoredHtml: cleanHtml, placements: [] };
+  }
+
+  const rawBlocks = cleanHtml.match(TOP_BLOCK_REGEX)?.filter((b) => !/^<(?:figure|img)\b/i.test(b)) ?? [];
+  const blocks = rawBlocks.length > 0 ? rawBlocks : cleanHtml.trim() ? [`<p>${stripTagsToText(cleanHtml)}</p>`] : [];
+
+  const beforeFirst: Array<{ readonly asset: AssetRef; readonly caption?: string; readonly blockIndex: number }> = [];
+  const afterByBlock = new Map<number, Array<{ readonly asset: AssetRef; readonly caption?: string; readonly blockIndex: number }>>();
+
+  const maxIdx = Math.max(0, blocks.length - 1);
+  for (const item of expanded) {
+    if (item.blockIndex < 0 || blocks.length === 0) {
+      beforeFirst.push(item);
+      continue;
+    }
+    const clamped = Math.min(maxIdx, item.blockIndex);
+    const list = afterByBlock.get(clamped) ?? [];
+    list.push(item);
+    afterByBlock.set(clamped, list);
+  }
+
+  const htmlOut: string[] = [];
+  const placements: AnchoredFigurePlacement[] = [];
+
+  const pushFigureAnchor = (item: { readonly blockIndex: number; readonly asset: AssetRef; readonly caption?: string }): void => {
+    const anchorToken = makeFigureAnchorToken(placements.length);
+    placements.push({
+      anchorToken,
+      blockIndex: item.blockIndex,
+      asset: item.asset,
+      ...(item.caption ? { caption: item.caption } : {}),
+    });
+    htmlOut.push(`<p>${anchorToken}</p>`);
+  };
+
+  for (const item of beforeFirst) {
+    pushFigureAnchor(item);
+  }
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const blk = blocks[i];
+    if (blk) htmlOut.push(blk);
+    const afterList = afterByBlock.get(i);
+    if (afterList) {
+      for (const item of afterList) {
+        pushFigureAnchor(item);
+      }
+    }
+  }
+
+  return {
+    anchoredHtml: htmlOut.join(""),
+    placements,
+  };
+}
+
 export interface ExtractArticleFiguresInput {
   readonly rawHtml: string;
   readonly fallbackHtml: string;
@@ -77,6 +207,7 @@ export interface ExtractArticleFiguresInput {
 
 export interface ExtractedArticleFiguresResult {
   readonly cleanHtml: string;
+  readonly anchoredHtml: string;
   readonly figures: readonly ArticleFigure[];
   readonly blockCount: number;
 }
@@ -96,7 +227,7 @@ export function extractInlineFiguresFromHtml(
 
   const sourceHtml = input.rawHtml.trim() || input.fallbackHtml.trim();
   if (!sourceHtml) {
-    return { cleanHtml: "", figures: [], blockCount: 0 };
+    return { cleanHtml: "", anchoredHtml: "", figures: [], blockCount: 0 };
   }
 
   const cleanBlocks: string[] = [];
@@ -116,7 +247,9 @@ export function extractInlineFiguresFromHtml(
 
       for (const imgTag of imgTags) {
         const attrCid = readHtmlAttr(imgTag, "data-cid");
-        const src = readHtmlAttr(imgTag, "src");
+        const rawSrc = readHtmlAttr(imgTag, "src");
+        const dataSrc = readHtmlAttr(imgTag, "data-src") || readHtmlAttr(imgTag, "data-original");
+        const src = dataSrc && (!rawSrc || rawSrc.startsWith("data:image/svg+xml")) ? dataSrc : rawSrc || dataSrc;
         const alt = readHtmlAttr(imgTag, "alt") || readHtmlAttr(imgTag, "title");
         const caption = figCaptionText || stripTagsToText(readHtmlAttr(imgTag, "data-caption"));
         const cid = attrCid || inferCidFromUrl(src);
@@ -154,7 +287,7 @@ export function extractInlineFiguresFromHtml(
 
   const maxBlockIndex = Math.max(0, cleanBlocks.length - 1);
   const inlineFigures: ArticleFigure[] = pendingInlineFigures.map((item) => ({
-    blockIndex: Math.min(maxBlockIndex, Math.max(0, item.afterTextBlockCount - 1)),
+    blockIndex: cleanBlocks.length === 0 ? 0 : Math.min(maxBlockIndex, item.afterTextBlockCount - 1),
     asset: item.asset,
     ...(item.caption ? { caption: item.caption } : {}),
   }));
@@ -169,14 +302,19 @@ export function extractInlineFiguresFromHtml(
     unplacedAssets.push(asset);
   }
 
+  const cleanHtml = cleanBlocks.join("");
+
   if (inlineFigures.length > 0) {
     const tailFigures: ArticleFigure[] = unplacedAssets.map((asset) => ({
       blockIndex: maxBlockIndex,
       asset,
     }));
+    const allFigures = [...inlineFigures, ...tailFigures];
+    const { anchoredHtml } = buildAnchoredArticleHtml(cleanHtml, allFigures);
     return {
-      cleanHtml: cleanBlocks.join(""),
-      figures: [...inlineFigures, ...tailFigures],
+      cleanHtml,
+      anchoredHtml,
+      figures: allFigures,
       blockCount: cleanBlocks.length,
     };
   }
@@ -192,8 +330,10 @@ export function extractInlineFiguresFromHtml(
     asset,
   }));
 
+  const { anchoredHtml } = buildAnchoredArticleHtml(cleanHtml, distributedFigures);
   return {
-    cleanHtml: cleanBlocks.join(""),
+    cleanHtml,
+    anchoredHtml,
     figures: distributedFigures,
     blockCount: cleanBlocks.length,
   };

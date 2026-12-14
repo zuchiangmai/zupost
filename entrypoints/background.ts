@@ -536,16 +536,17 @@ export default defineBackground(() => {
 
   chrome.runtime.onInstalled.addListener(() => {
     chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+    void pingCityTabsForState().catch(() => {});
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.url) {
-      void runner.handleTabUpdated(tabId, changeInfo.url);
+      void runner.handleTabUpdated(tabId, changeInfo.url).catch(() => {});
     }
   });
 
   chrome.tabs.onRemoved?.addListener((tabId) => {
-    void runner.handleTabRemoved(tabId);
+    void runner.handleTabRemoved(tabId).catch(() => {});
   });
 
   const WATCHED_AUTH_COOKIES = new Set([
@@ -622,7 +623,12 @@ export default defineBackground(() => {
           ok: true,
           runs: await runner.retryTarget(
             req.ref,
-            req.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : undefined,
+            req.ignoreExpectedHandle || req.nextChannel
+              ? {
+                  ...(req.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : {}),
+                  ...(req.nextChannel ? { nextChannel: req.nextChannel } : {}),
+                }
+              : undefined,
           ),
         };
       case "SKIP_TARGET":
@@ -874,15 +880,31 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener((message: ExtensionRequest, _sender, sendResponse) => {
     void handleRequest(message)
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : "Request failed." }));
+      .then((res) => {
+        try {
+          sendResponse(res);
+        } catch {}
+      })
+      .catch((err) => {
+        try {
+          sendResponse({ ok: false, error: err instanceof Error ? err.message : "Request failed." });
+        } catch {}
+      });
     return true;
   });
 
   chrome.runtime.onMessageExternal.addListener((message: ExtensionRequest, _sender, sendResponse) => {
     void handleRequest(message)
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : "Request failed." }));
+      .then((res) => {
+        try {
+          sendResponse(res);
+        } catch {}
+      })
+      .catch((err) => {
+        try {
+          sendResponse({ ok: false, error: err instanceof Error ? err.message : "Request failed." });
+        } catch {}
+      });
     return true;
   });
 });

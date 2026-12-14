@@ -33,14 +33,32 @@ async function landedOn(tabId: number, handle: string): Promise<boolean> {
 }
 
 export async function switchXAccount(tabId: number, handle: string): Promise<boolean> {
+  const cleanTarget = handle.trim().replace(/^@+/, "");
+  if (!cleanTarget) return true;
+
   const visited = new Set<string>();
   let origin = "";
+  let triedHome = false;
+
   for (;;) {
-    const menu = await runMenu(tabId, handle);
-    if (!menu || menu.switching) return landedOn(tabId, handle);
+    let menu = await runMenu(tabId, cleanTarget);
+    if ((!menu || menu.needsHome || (!menu.switching && menu.accounts.length === 0)) && !triedHome) {
+      triedHome = true;
+      await chrome.tabs.update(tabId, { url: "https://x.com/home", active: true }).catch(() => {});
+      await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS);
+      menu = await runMenu(tabId, cleanTarget);
+    }
+
+    if (!menu || menu.switching) return landedOn(tabId, cleanTarget);
+
     const active = menu.accounts.find((account) => account.isActive)?.handle ?? "";
+    if (active && sameHandle(active, cleanTarget)) {
+      return true;
+    }
+
     origin ||= active;
-    visited.add(active.toLowerCase());
+    if (active) visited.add(active.toLowerCase());
+
     const owner = menu.accounts.find(
       (account) => account.kind !== "delegated" && !visited.has(account.handle.toLowerCase()),
     );
@@ -49,6 +67,7 @@ export async function switchXAccount(tabId: number, handle: string): Promise<boo
     await runMenu(tabId, owner.handle);
     if (!(await landedOn(tabId, owner.handle))) break;
   }
+
   if (origin && visited.size > 1) {
     await runMenu(tabId, origin);
     await landedOn(tabId, origin);

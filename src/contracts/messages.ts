@@ -64,7 +64,12 @@ export type ExtensionRequest =
       readonly openTabIfMissing?: boolean;
     }
   | { readonly type: "START_DELIVERY"; readonly job: PublishJob }
-  | { readonly type: "RETRY_TARGET"; readonly ref: DeliveryTargetRef; readonly ignoreExpectedHandle?: boolean }
+  | {
+      readonly type: "RETRY_TARGET";
+      readonly ref: DeliveryTargetRef;
+      readonly ignoreExpectedHandle?: boolean;
+      readonly nextChannel?: ChannelId;
+    }
   | { readonly type: "SKIP_TARGET"; readonly ref: DeliveryTargetRef }
   | { readonly type: "FOCUS_TARGET_TAB"; readonly ref: DeliveryTargetRef }
   | { readonly type: "CONFIRM_TARGET_PUBLISHED"; readonly ref: DeliveryTargetRef; readonly publishedUrl?: string }

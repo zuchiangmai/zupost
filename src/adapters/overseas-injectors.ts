@@ -25,15 +25,39 @@ export {
 export function probePageActiveHandleMainWorld(): string {
   const host = location.hostname.toLowerCase();
   if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com") {
-    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const reserved = /^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i;
+    const prefix = "UserAvatar-Container-";
+    const xdsSwitcher = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
+      (b) =>
+        !b.closest('main, aside, article, [role="dialog"]') &&
+        (Boolean(b.querySelector("img")) ||
+          /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
+          /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(b.getAttribute("aria-label") ?? "")),
+    );
+    const switcher =
+      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
+      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]') ??
+      xdsSwitcher;
     if (switcher) {
-      const m = /@([A-Za-z0-9_]{1,30})/.exec(switcher.textContent ?? "");
+      for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
+        const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
+        if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+      }
+      const m = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (m?.[1]) return m[1];
     }
-    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    if (profileLink instanceof HTMLAnchorElement) {
-      const seg = profileLink.pathname.replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && /^[A-Za-z0-9_]{1,30}$/.test(seg)) return seg;
+    const profileCandidates = [
+      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
+      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
+        (a) => !a.closest('main, aside, article, [role="dialog"]'),
+      ),
+    ];
+    for (const link of profileCandidates) {
+      if (!(link instanceof HTMLAnchorElement)) continue;
+      const seg = (link.getAttribute("href") ?? link.pathname).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "");
+      if (seg && !seg.includes("/") && !seg.includes("?") && !reserved.test(seg) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
+        return seg;
+      }
     }
     return "";
   }
@@ -118,7 +142,44 @@ export function probePageActiveHandleMainWorld(): string {
   return "";
 }
 
+export function probePublishedPermalinkMainWorld(): readonly string[] {
+  const candidates: string[] = [];
+  const pushHref = (raw: string | null | undefined): void => {
+    if (!raw) return;
+    try {
+      const resolved = new URL(raw, location.origin).href;
+      if (!candidates.includes(resolved)) candidates.push(resolved);
+    } catch {}
+  };
+  pushHref(location.href);
+  const selectors = [
+    '#layers [data-testid="toast"] a[href]',
+    '#layers [role="alert"] a[href]',
+    '[role="status"] a[href]',
+    'a[href*="/status/"]',
+    'a[href*="/article/"]',
+    'a[href*="/articles/"]',
+    'a[href*="/p/"]',
+    'a[href*="/pulse/"]',
+  ];
+  for (const sel of selectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (el instanceof HTMLAnchorElement) {
+        pushHref(el.getAttribute("href") || el.href);
+      }
+    }
+  }
+  return candidates.slice(0, 24);
+}
+
 export async function injectSubstackArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  const view = document.defaultView;
+  const FileCtor = view?.File ?? File;
+  const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+  const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+  const DragEventCtor = view?.DragEvent ?? DragEvent;
+  const EventCtor = view?.Event ?? Event;
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -129,7 +190,11 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
     }
-    return new File([bytes], entry.name, { type: entry.mime });
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
+  }
+
+  function escapeHtml(raw: string): string {
+    return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function waitForSelector(selector: string, timeoutMs = 12000): Promise<Element> {
@@ -154,47 +219,146 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     });
   }
 
+  async function pasteInlineFigures(editor: HTMLElement): Promise<void> {
+    const ordered = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
+    for (const item of ordered) {
+      const token = item.anchorToken;
+      let matchedNode: Text | null = null;
+      let tokenIdx = -1;
+      if (token) {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const cur = walker.currentNode;
+          if (cur.nodeType === Node.TEXT_NODE && (cur.nodeValue ?? "").includes(token)) {
+            matchedNode = cur as Text;
+            tokenIdx = matchedNode.data.indexOf(token);
+            break;
+          }
+        }
+      }
+
+      editor.focus();
+      const sel = (view ?? window).getSelection();
+      if (matchedNode && token && tokenIdx >= 0 && sel) {
+        const range = document.createRange();
+        range.setStart(matchedNode, tokenIdx);
+        range.setEnd(matchedNode, tokenIdx + token.length);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new EventCtor("selectionchange"));
+      } else if (sel) {
+        const blocks = editor.querySelectorAll("p, h1, h2, h3, blockquote, ul, ol");
+        const rawIdx = item.blockIndex;
+        const target = blocks[Math.min(Math.max(0, rawIdx < 0 ? 0 : rawIdx), Math.max(0, blocks.length - 1))];
+        if (target) {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          range.collapse(rawIdx < 0);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.dispatchEvent(new EventCtor("selectionchange"));
+        }
+      }
+
+      const beforeImgs = editor.querySelectorAll("img").length;
+      const file = decodeFile(item.file);
+      const fileDt = new DataTransferCtor();
+      fileDt.items.add(file);
+      editor.dispatchEvent(
+        new ClipboardEventCtor("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: fileDt,
+        }),
+      );
+      await sleep(160);
+
+      if (editor.querySelectorAll("img").length <= beforeImgs) {
+        const dropDt = new DataTransferCtor();
+        dropDt.items.add(file);
+        editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+        await sleep(140);
+      }
+
+      if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const figEl = document.createElement("figure");
+        const imgEl = document.createElement("img");
+        imgEl.src = `data:${item.file.mime};base64,${item.file.base64}`;
+        imgEl.alt = item.file.name;
+        figEl.appendChild(imgEl);
+        if (item.caption) {
+          const capEl = document.createElement("figcaption");
+          capEl.textContent = item.caption;
+          figEl.appendChild(capEl);
+        }
+        range.insertNode(figEl);
+      }
+
+      if (token) {
+        const cleanWalker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        const stray: Text[] = [];
+        while (cleanWalker.nextNode()) {
+          if (cleanWalker.currentNode.nodeType === Node.TEXT_NODE && (cleanWalker.currentNode.nodeValue ?? "").includes(token)) {
+            stray.push(cleanWalker.currentNode as Text);
+          }
+        }
+        for (const s of stray) {
+          s.data = s.data.replaceAll(token, "");
+          if (s.parentElement?.tagName.toLowerCase() === "p" && s.parentElement.textContent?.trim() === "" && !s.parentElement.querySelector("img")) {
+            s.parentElement.remove();
+          }
+        }
+      }
+    }
+    editor.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
+  }
+
   try {
     const titleEl = await waitForSelector("textarea#post-title, textarea[placeholder*='Title']");
-    await sleep(700);
+    await sleep(300);
     if (titleEl instanceof HTMLTextAreaElement) {
       titleEl.value = payload.title;
-      titleEl.dispatchEvent(new Event("input", { bubbles: true }));
-      titleEl.dispatchEvent(new Event("change", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
     }
 
     if (payload.lead) {
       const subtitleEl = document.querySelector("textarea#post-subtitle, textarea[placeholder*='subtitle' i]");
       if (subtitleEl instanceof HTMLTextAreaElement) {
         subtitleEl.value = payload.lead;
-        subtitleEl.dispatchEvent(new Event("input", { bubbles: true }));
-        subtitleEl.dispatchEvent(new Event("change", { bubbles: true }));
+        subtitleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        subtitleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
       }
     }
 
-    const editor = await waitForSelector('div[contenteditable="true"]');
+    const editor = await waitForSelector('.ProseMirror[contenteditable="true"], div[contenteditable="true"]');
     if (editor instanceof HTMLElement) {
       editor.focus();
-      const pasteEvent = new ClipboardEvent("paste", {
+      const htmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+      const dt = new DataTransferCtor();
+      dt.setData("text/html", htmlBody);
+      dt.setData("text/plain", payload.plainText);
+      const pasteEvent = new ClipboardEventCtor("paste", {
         bubbles: true,
         cancelable: true,
-        clipboardData: new DataTransfer(),
+        clipboardData: dt,
       });
-      pasteEvent.clipboardData?.setData("text/html", payload.htmlContent);
-      pasteEvent.clipboardData?.setData("text/plain", payload.plainText);
       editor.dispatchEvent(pasteEvent);
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
-      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(160);
+      await pasteInlineFigures(editor);
     }
 
     if (payload.cover) {
-      const fileInput = document.querySelector("input#cover-file");
+      const fileInput = document.querySelector("input#cover-file, input[type='file'][accept*='image']");
       if (fileInput instanceof HTMLInputElement) {
-        const dt = new DataTransfer();
+        const dt = new DataTransferCtor();
         dt.items.add(decodeFile(payload.cover));
         fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+        fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+        fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
       }
     }
 
@@ -209,6 +373,13 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
 }
 
 export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  const view = document.defaultView;
+  const FileCtor = view?.File ?? File;
+  const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+  const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+  const DragEventCtor = view?.DragEvent ?? DragEvent;
+  const EventCtor = view?.Event ?? Event;
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -219,7 +390,11 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
     }
-    return new File([bytes], entry.name, { type: entry.mime });
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
+  }
+
+  function escapeHtml(raw: string): string {
+    return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function waitForSelector(selector: string, timeoutMs = 15000): Promise<Element> {
@@ -242,6 +417,80 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
         reject(new Error(`Missing element: ${selector}`));
       }, timeoutMs);
     });
+  }
+
+  async function pasteInlineFigures(editor: HTMLElement): Promise<void> {
+    const ordered = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
+    for (const item of ordered) {
+      const token = item.anchorToken;
+      let matchedNode: Text | null = null;
+      let tokenIdx = -1;
+      if (token) {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const cur = walker.currentNode;
+          if (cur.nodeType === Node.TEXT_NODE && (cur.nodeValue ?? "").includes(token)) {
+            matchedNode = cur as Text;
+            tokenIdx = matchedNode.data.indexOf(token);
+            break;
+          }
+        }
+      }
+      editor.focus();
+      const sel = (view ?? window).getSelection();
+      if (matchedNode && token && tokenIdx >= 0 && sel) {
+        const range = document.createRange();
+        range.setStart(matchedNode, tokenIdx);
+        range.setEnd(matchedNode, tokenIdx + token.length);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new EventCtor("selectionchange"));
+      }
+      const beforeImgs = editor.querySelectorAll("img").length;
+      const file = decodeFile(item.file);
+      const fileDt = new DataTransferCtor();
+      fileDt.items.add(file);
+      editor.dispatchEvent(
+        new ClipboardEventCtor("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: fileDt,
+        }),
+      );
+      await sleep(160);
+      if (editor.querySelectorAll("img").length <= beforeImgs) {
+        const dropDt = new DataTransferCtor();
+        dropDt.items.add(file);
+        editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+        await sleep(140);
+      }
+      if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const figEl = document.createElement("figure");
+        const imgEl = document.createElement("img");
+        imgEl.src = `data:${item.file.mime};base64,${item.file.base64}`;
+        imgEl.alt = item.file.name;
+        figEl.appendChild(imgEl);
+        range.insertNode(figEl);
+      }
+      if (token) {
+        const cleanWalker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        const stray: Text[] = [];
+        while (cleanWalker.nextNode()) {
+          if (cleanWalker.currentNode.nodeType === Node.TEXT_NODE && (cleanWalker.currentNode.nodeValue ?? "").includes(token)) {
+            stray.push(cleanWalker.currentNode as Text);
+          }
+        }
+        for (const s of stray) {
+          s.data = s.data.replaceAll(token, "");
+          if (s.parentElement?.tagName.toLowerCase() === "p" && s.parentElement.textContent?.trim() === "" && !s.parentElement.querySelector("img")) {
+            s.parentElement.remove();
+          }
+        }
+      }
+    }
+    editor.dispatchEvent(new EventCtor("input", { bubbles: true }));
   }
 
   try {
@@ -255,29 +504,29 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
     ].join(", ");
 
     await waitForSelector(`${titleSelector}, .ProseMirror, .ql-editor, div[contenteditable="true"]`);
-    await sleep(900);
+    await sleep(300);
 
     if (payload.cover) {
       const fileInput = document.querySelector('input[type="file"][accept*="image"]');
       if (fileInput instanceof HTMLInputElement) {
-        const dt = new DataTransfer();
+        const dt = new DataTransferCtor();
         dt.items.add(decodeFile(payload.cover));
         fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-        await sleep(1000);
+        fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+        fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        await sleep(600);
       }
     }
 
     const titleEl = document.querySelector(titleSelector);
     if (titleEl instanceof HTMLTextAreaElement || titleEl instanceof HTMLInputElement) {
       titleEl.value = payload.title;
-      titleEl.dispatchEvent(new Event("input", { bubbles: true }));
-      titleEl.dispatchEvent(new Event("change", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
     } else if (titleEl instanceof HTMLElement) {
       titleEl.focus();
       titleEl.textContent = payload.title;
-      titleEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: payload.title }));
+      titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
     }
 
     const editors = Array.from(
@@ -288,16 +537,25 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the LinkedIn Article editor." };
     }
 
+    const baseHtml = payload.anchoredHtml || payload.htmlContent;
+    const lead = (payload.lead ?? "").trim();
+    const htmlBody =
+      lead && !baseHtml.includes(lead) && !baseHtml.includes(escapeHtml(lead))
+        ? `<p>${escapeHtml(lead)}</p>${baseHtml}`
+        : baseHtml;
+
     bodyEl.focus();
-    const pasteEvent = new ClipboardEvent("paste", {
+    const dt = new DataTransferCtor();
+    dt.setData("text/html", htmlBody);
+    dt.setData("text/plain", payload.plainText);
+    const pasteEvent = new ClipboardEventCtor("paste", {
       bubbles: true,
       cancelable: true,
-      clipboardData: new DataTransfer(),
+      clipboardData: dt,
     });
-    pasteEvent.clipboardData?.setData("text/html", payload.htmlContent);
-    pasteEvent.clipboardData?.setData("text/plain", payload.plainText);
     bodyEl.dispatchEvent(pasteEvent);
-    bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(160);
+    await pasteInlineFigures(bodyEl);
 
     return { ok: true, draftUrl: location.href };
   } catch (err) {
@@ -310,8 +568,28 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
 }
 
 export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  const view = document.defaultView;
+  const FileCtor = view?.File ?? File;
+  const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+  const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+  const DragEventCtor = view?.DragEvent ?? DragEvent;
+  const EventCtor = view?.Event ?? Event;
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function decodeFile(entry: SerializedFileTransfer): File {
+    const bin = atob(entry.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
+  }
+
+  function escapeHtml(raw: string): string {
+    return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function waitForSelector(selector: string, timeoutMs = 15000): Promise<Element> {
@@ -336,24 +614,109 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
     });
   }
 
+  async function pasteInlineFigures(editor: HTMLElement): Promise<void> {
+    const ordered = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
+    for (const item of ordered) {
+      const token = item.anchorToken;
+      let matchedNode: Text | null = null;
+      let tokenIdx = -1;
+      if (token) {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const cur = walker.currentNode;
+          if (cur.nodeType === Node.TEXT_NODE && (cur.nodeValue ?? "").includes(token)) {
+            matchedNode = cur as Text;
+            tokenIdx = matchedNode.data.indexOf(token);
+            break;
+          }
+        }
+      }
+      editor.focus();
+      const sel = (view ?? window).getSelection();
+      if (matchedNode && token && tokenIdx >= 0 && sel) {
+        const range = document.createRange();
+        range.setStart(matchedNode, tokenIdx);
+        range.setEnd(matchedNode, tokenIdx + token.length);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new EventCtor("selectionchange"));
+      }
+      const beforeImgs = editor.querySelectorAll("img").length;
+      const file = decodeFile(item.file);
+      const fileDt = new DataTransferCtor();
+      fileDt.items.add(file);
+      editor.dispatchEvent(
+        new ClipboardEventCtor("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: fileDt,
+        }),
+      );
+      await sleep(160);
+      if (editor.querySelectorAll("img").length <= beforeImgs) {
+        const dropDt = new DataTransferCtor();
+        dropDt.items.add(file);
+        editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+        await sleep(140);
+      }
+      if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const figEl = document.createElement("figure");
+        const imgEl = document.createElement("img");
+        imgEl.src = `data:${item.file.mime};base64,${item.file.base64}`;
+        imgEl.alt = item.file.name;
+        figEl.appendChild(imgEl);
+        range.insertNode(figEl);
+      }
+      if (token) {
+        const cleanWalker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        const stray: Text[] = [];
+        while (cleanWalker.nextNode()) {
+          if (cleanWalker.currentNode.nodeType === Node.TEXT_NODE && (cleanWalker.currentNode.nodeValue ?? "").includes(token)) {
+            stray.push(cleanWalker.currentNode as Text);
+          }
+        }
+        for (const s of stray) {
+          s.data = s.data.replaceAll(token, "");
+          if (s.parentElement?.tagName.toLowerCase() === "p" && s.parentElement.textContent?.trim() === "" && !s.parentElement.querySelector("img")) {
+            s.parentElement.remove();
+          }
+        }
+      }
+    }
+    editor.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
+  }
+
   try {
     await waitForSelector("h3[data-testid='editorTitleParagraph'], span.defaultValue.defaultValue--root, div[contenteditable='true']");
-    await sleep(800);
+    await sleep(300);
 
     const titleEl = document.querySelector("h3[data-testid='editorTitleParagraph']");
     if (titleEl instanceof HTMLElement && payload.title) {
       const host = titleEl.closest('[contenteditable="true"]');
       const editable = host instanceof HTMLElement ? host : titleEl;
       editable.focus();
-      const sel = window.getSelection();
+      const sel = (view ?? window).getSelection();
       if (sel) {
         const range = document.createRange();
         range.selectNodeContents(titleEl);
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      document.execCommand("insertText", false, payload.title);
-      editable.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: payload.title }));
+      let insertedTitle = false;
+      if (typeof document.execCommand === "function") {
+        try {
+          insertedTitle = document.execCommand("insertText", false, payload.title);
+        } catch {
+          insertedTitle = false;
+        }
+      }
+      if (!insertedTitle) {
+        titleEl.textContent = payload.title;
+      }
+      editable.dispatchEvent(new EventCtor("input", { bubbles: true }));
     }
 
     const editor = document.querySelector('div[contenteditable="true"]');
@@ -361,17 +724,25 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Medium editor." };
     }
 
+    const baseHtml = payload.anchoredHtml || payload.htmlContent;
+    const lead = (payload.lead ?? "").trim();
+    const htmlBody =
+      lead && !baseHtml.includes(lead) && !baseHtml.includes(escapeHtml(lead))
+        ? `<p>${escapeHtml(lead)}</p>${baseHtml}`
+        : baseHtml;
+
     editor.focus();
-    const paste = new ClipboardEvent("paste", {
+    const dt = new DataTransferCtor();
+    dt.setData("text/html", htmlBody);
+    dt.setData("text/plain", payload.plainText);
+    const paste = new ClipboardEventCtor("paste", {
       bubbles: true,
       cancelable: true,
-      clipboardData: new DataTransfer(),
+      clipboardData: dt,
     });
-    paste.clipboardData?.setData("text/html", payload.htmlContent);
-    paste.clipboardData?.setData("text/plain", payload.plainText);
     editor.dispatchEvent(paste);
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    editor.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(160);
+    await pasteInlineFigures(editor);
 
     return { ok: true, draftUrl: location.href };
   } catch (err) {
@@ -515,12 +886,13 @@ export async function injectThreadsMainWorld(payload: ThreadInjectPayload): Prom
     editor.click();
     editor.focus();
     const combined = payload.segments.map((s) => s.text).join("\n\n");
+    const textDt = new DataTransfer();
+    textDt.setData("text/plain", combined);
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
-      clipboardData: new DataTransfer(),
+      clipboardData: textDt,
     });
-    pasteEvent.clipboardData?.setData("text/plain", combined);
     editor.dispatchEvent(pasteEvent);
 
     const media = payload.segments.flatMap((s) => s.files).slice(0, 10);
@@ -854,12 +1226,13 @@ export async function injectInstagramMainWorld(payload: ThreadInjectPayload): Pr
     if (captionEditor instanceof HTMLElement) {
       captionEditor.focus();
       const combined = payload.segments.map((s) => s.text).join("\n\n");
+      const captionDt = new DataTransfer();
+      captionDt.setData("text/plain", combined);
       const pasteEvent = new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
-        clipboardData: new DataTransfer(),
+        clipboardData: captionDt,
       });
-      pasteEvent.clipboardData?.setData("text/plain", combined);
       captionEditor.dispatchEvent(pasteEvent);
     }
 
@@ -874,6 +1247,12 @@ export async function injectInstagramMainWorld(payload: ThreadInjectPayload): Pr
 }
 
 export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promise<InjectResult> {
+  const view = document.defaultView;
+  const FileCtor = view?.File ?? File;
+  const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
+  const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
+  const EventCtor = view?.Event ?? Event;
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -884,11 +1263,11 @@ export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promi
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
     }
-    return new File([bytes], entry.name, { type: entry.mime });
+    return new FileCtor([bytes], entry.name, { type: entry.mime });
   }
 
   try {
-    await sleep(1200);
+    await sleep(300);
     const modernTitleSection = document.querySelector(
       'faceplate-form-section[name="type"][pattern*="TEXT"]',
     );
@@ -898,8 +1277,8 @@ export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promi
 
     if (titleEl instanceof HTMLTextAreaElement && payload.title) {
       titleEl.value = payload.title.slice(0, 300);
-      titleEl.dispatchEvent(new Event("input", { bubbles: true }));
-      titleEl.dispatchEvent(new Event("change", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      titleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
     }
 
     const modernEditor = document
@@ -909,22 +1288,48 @@ export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promi
     const editor = modernEditor ?? allEditors[allEditors.length - 1];
 
     if (editor instanceof HTMLElement) {
-      editor.focus();
-      const files = payload.segments.flatMap((s) => s.files);
-      if (files.length > 0) {
-        const dt = new DataTransfer();
-        for (const f of files) dt.items.add(decodeFile(f));
-        editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-        await sleep(800);
+      const placeAtEnd = (): void => {
+        editor.focus();
+        const sel = (view ?? window).getSelection();
+        if (!sel) return;
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      };
+
+      for (let i = 0; i < payload.segments.length; i += 1) {
+        const seg = payload.segments[i];
+        if (!seg) continue;
+        const text = i > 0 ? `\n\n${seg.text}` : seg.text;
+        if (text.trim().length > 0) {
+          placeAtEnd();
+          const textDt = new DataTransferCtor();
+          textDt.setData("text/plain", text);
+          editor.dispatchEvent(
+            new ClipboardEventCtor("paste", {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: textDt,
+            }),
+          );
+          await sleep(160);
+        }
+        if (seg.files.length > 0) {
+          placeAtEnd();
+          const fileDt = new DataTransferCtor();
+          for (const f of seg.files) fileDt.items.add(decodeFile(f));
+          editor.dispatchEvent(
+            new ClipboardEventCtor("paste", {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: fileDt,
+            }),
+          );
+          await sleep(240);
+        }
       }
-      const combined = payload.segments.map((s) => s.text).join("\n\n");
-      const pasteEvent = new ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: new DataTransfer(),
-      });
-      pasteEvent.clipboardData?.setData("text/plain", combined);
-      editor.dispatchEvent(pasteEvent);
     }
 
     return { ok: true, draftUrl: location.href };
@@ -966,12 +1371,13 @@ export async function injectSubstackNoteMainWorld(payload: ThreadInjectPayload):
 
     editor.focus();
     const combined = payload.segments.map((s) => s.text).join("\n\n");
+    const noteDt = new DataTransfer();
+    noteDt.setData("text/plain", combined);
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
-      clipboardData: new DataTransfer(),
+      clipboardData: noteDt,
     });
-    pasteEvent.clipboardData?.setData("text/plain", combined);
     editor.dispatchEvent(pasteEvent);
 
     const files = payload.segments.flatMap((s) => s.files);
@@ -1033,24 +1439,26 @@ export async function injectYouTubeVideoMainWorld(payload: VideoInjectPayload): 
     const titleBox = document.querySelector("#title-textarea #textbox");
     if (titleBox instanceof HTMLElement) {
       titleBox.focus();
+      const titleDt = new DataTransfer();
+      titleDt.setData("text/plain", payload.title);
       const paste = new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
-        clipboardData: new DataTransfer(),
+        clipboardData: titleDt,
       });
-      paste.clipboardData?.setData("text/plain", payload.title);
       titleBox.dispatchEvent(paste);
     }
 
     const descBox = document.querySelector("#description-textarea #textbox");
     if (descBox instanceof HTMLElement) {
       descBox.focus();
+      const descDt = new DataTransfer();
+      descDt.setData("text/plain", payload.description);
       const paste = new ClipboardEvent("paste", {
         bubbles: true,
         cancelable: true,
-        clipboardData: new DataTransfer(),
+        clipboardData: descDt,
       });
-      paste.clipboardData?.setData("text/plain", payload.description);
       descBox.dispatchEvent(paste);
     }
 

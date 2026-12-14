@@ -63,6 +63,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
   const sources = new Set(draft.fromRefs ?? []);
   const available = new Map((draft.assets ?? []).map((a) => [a.cid, a]));
   const html: string[] = [];
+  let cover: AssetRef | undefined;
   for (const block of draft.articleBlocks ?? []) {
     const text = escaped(block.text ?? "").replaceAll("\n", "<br>");
     const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
@@ -87,6 +88,10 @@ export function cityArticleContent(draft: CityDraftSummary) {
           if (!asset || !asset.mime.toLowerCase().startsWith("image/")) continue;
           media.set(cid, asset);
           if (asset.fromRef) sources.add(asset.fromRef);
+          if (block.cover && !cover) {
+            cover = asset;
+            continue;
+          }
           const caption = [block.caption, citation].filter(Boolean).join(" · ");
           const attrs = {
             "data-cid": cid,
@@ -102,5 +107,10 @@ export function cityArticleContent(draft: CityDraftSummary) {
         break;
     }
   }
-  return { bodyHtml: html.join(""), assets: [...media.values()], sourceRefs: [...sources] };
+  return {
+    bodyHtml: html.join(""),
+    assets: [...media.values()],
+    sourceRefs: [...sources],
+    ...(cover ? { cover } : {}),
+  };
 }

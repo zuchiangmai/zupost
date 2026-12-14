@@ -17,7 +17,13 @@ import type {
   VideoWork,
 } from "../contracts/composer.ts";
 import { cityArticleContent } from "./city-article.ts";
-import { extractInlineFiguresFromHtml, stripExtensionLocalImagesFromHtml } from "./article-figures.ts";
+import {
+  type AnchoredFigurePlacement,
+  buildAnchoredArticleHtml,
+  extractInlineFiguresFromHtml,
+  stripExtensionLocalImagesFromHtml,
+  TOP_BLOCK_REGEX,
+} from "./article-figures.ts";
 
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
 
@@ -59,6 +65,7 @@ export interface HydratedVenueComposer {
 
 export interface ReverseImagePlacement {
   readonly blockIndex: number;
+  readonly anchorToken?: string;
   readonly asset: AssetRef;
   readonly caption?: string;
 }
@@ -69,7 +76,9 @@ export interface ResolvedArticleDelivery {
   readonly lead?: string;
   readonly cover?: AssetRef;
   readonly cleanHtml: string;
+  readonly anchoredHtml: string;
   readonly plainText: string;
+  readonly inlineFigures: readonly AnchoredFigurePlacement[];
   readonly reverseFigures: readonly ReverseImagePlacement[];
   readonly orderedFigures: readonly ArticleFigure[];
   readonly sourceRefs: readonly string[];
@@ -415,9 +424,11 @@ export function buildArticlePayload(
       .map((p) => `<p>${p.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
       .join("");
     const orderedFigures: ArticleFigure[] = mediaAssets.slice(1).map((asset, idx) => ({
-      blockIndex: idx + 1,
+      blockIndex: idx,
       asset,
     }));
+    const baseCleanHtml = override?.bodyHtml ?? paragraphs;
+    const { anchoredHtml, placements } = buildAnchoredArticleHtml(baseCleanHtml, orderedFigures);
     const cover = mediaAssets[0];
     const lead = override?.lead;
     return {
@@ -425,15 +436,16 @@ export function buildArticlePayload(
       title: override?.title ?? work.title ?? (work.segments[0]?.text.slice(0, 60) || "Untitled"),
       ...(lead ? { lead } : {}),
       ...(cover ? { cover } : {}),
-      cleanHtml: override?.bodyHtml ?? paragraphs,
+      cleanHtml: baseCleanHtml,
+      anchoredHtml,
       plainText,
-      reverseFigures: computeReverseImageInsertions(orderedFigures),
+      inlineFigures: placements,
+      reverseFigures: [...placements].reverse(),
       orderedFigures,
       sourceRefs: collectAssetRefs(mediaAssets),
     };
   }
   const orderedFigures = work.figures.filter((f) => !excluded.has(f.asset.cid));
-  const reverseFigures = computeReverseImageInsertions(work.figures, override?.excludedCids);
   const allAssets: AssetRef[] = [];
   if (work.cover && !excluded.has(work.cover.cid)) allAssets.push(work.cover);
   for (const fig of orderedFigures) {
@@ -448,16 +460,36 @@ export function buildArticlePayload(
   const lead = override?.lead ?? work.lead;
   const rawCleanHtml = override?.bodyHtml ?? work.cleanHtml;
   const sanitizedHtml =
-    /<figure\b|<img\b[^>]*\bsrc\s*=\s*["'](?:blob:|https:\/\/zupost\.local\/)/i.test(rawCleanHtml)
+    /<figure\b|<img\b/i.test(rawCleanHtml)
       ? stripExtensionLocalImagesFromHtml(rawCleanHtml)
       : rawCleanHtml;
+  const { anchoredHtml, placements } = buildAnchoredArticleHtml(
+    sanitizedHtml,
+    work.figures,
+    override?.excludedCids,
+  );
+  const reverseByBlock = computeReverseImageInsertions(work.figures, override?.excludedCids);
+  const tokenByCidAndBlock = new Map<string, string>();
+  for (const p of placements) {
+    const key = `${p.blockIndex}::${p.asset.cid}`;
+    if (!tokenByCidAndBlock.has(key)) tokenByCidAndBlock.set(key, p.anchorToken);
+  }
+  const reverseFigures: readonly ReverseImagePlacement[] = reverseByBlock.map((r) => {
+    const anchorToken = tokenByCidAndBlock.get(`${r.blockIndex}::${r.asset.cid}`);
+    return {
+      ...r,
+      ...(anchorToken ? { anchorToken } : {}),
+    };
+  });
   return {
     kind: "article",
     title: override?.title ?? work.title,
     ...(lead ? { lead } : {}),
     ...(cover ? { cover } : {}),
     cleanHtml: sanitizedHtml,
+    anchoredHtml,
     plainText: work.plainText,
+    inlineFigures: placements,
     reverseFigures,
     orderedFigures,
     sourceRefs: collectAssetRefs(allAssets),
@@ -735,9 +767,64 @@ export function deriveThreadFromArticle(
     const opening = work.lead ? `${work.title}\n\n${work.lead}` : work.title;
     const bodyText = `${opening}\n\n${work.plainText}`.trim();
     const chunks = splitTextIntoSegments(bodyText, opts.maxChars, true).slice(0, 12);
+    const mediaBuckets: AssetRef[][] = chunks.map(() => []);
+    const placedCids = new Set<string>();
+
+    if (work.cover && !excluded.has(work.cover.cid) && mediaBuckets[0]) {
+      mediaBuckets[0].push(work.cover);
+      placedCids.add(work.cover.cid);
+    }
+
+    const htmlBlockCount = Math.max(
+      1,
+      (work.cleanHtml.match(TOP_BLOCK_REGEX)?.length ?? 0) ||
+        work.plainText.split(/\n{2,}/).filter((p) => p.trim().length > 0).length,
+    );
+
+    const placeIntoNearestBucket = (targetIdx: number, asset: AssetRef): void => {
+      if (chunks.length === 0 || placedCids.has(asset.cid) || excluded.has(asset.cid)) return;
+      const clamped = Math.min(chunks.length - 1, Math.max(0, targetIdx));
+      for (let offset = 0; offset < chunks.length; offset += 1) {
+        const forward = clamped + offset;
+        if (forward < chunks.length && (mediaBuckets[forward]?.length ?? 0) < maxMedia) {
+          mediaBuckets[forward]?.push(asset);
+          placedCids.add(asset.cid);
+          return;
+        }
+        const backward = clamped - offset;
+        if (offset > 0 && backward >= 0 && (mediaBuckets[backward]?.length ?? 0) < maxMedia) {
+          mediaBuckets[backward]?.push(asset);
+          placedCids.add(asset.cid);
+          return;
+        }
+      }
+    };
+
+    for (const fig of work.figures) {
+      const normalizedBlock = Math.max(0, fig.blockIndex);
+      const mappedIdx =
+        chunks.length <= 1
+          ? 0
+          : Math.min(
+              chunks.length - 1,
+              Math.floor((normalizedBlock / Math.max(1, htmlBlockCount - 1)) * (chunks.length - 1)),
+            );
+      placeIntoNearestBucket(mappedIdx, fig.asset);
+      if (fig.gallery) {
+        for (const g of fig.gallery) {
+          placeIntoNearestBucket(mappedIdx, g);
+        }
+      }
+    }
+
+    for (const extra of availableAssets) {
+      if (!placedCids.has(extra.cid)) {
+        placeIntoNearestBucket(0, extra);
+      }
+    }
+
     segments = chunks.map((text, index) => {
-      const start = index * maxMedia;
-      const slice = availableAssets.slice(start, start + maxMedia);
+      const slice = mediaBuckets[index] ?? [];
       const fromRefs = collectAssetRefs(slice);
       return {
         text,
@@ -1052,7 +1139,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     attachedMedia: curatedAssets,
   }) : undefined;
   const { cleanHtml, blockCount } = extracted ?? fallback;
-  const cover = structured ? undefined : curatedAssets[0];
+  const cover = structured ? structured.cover : curatedAssets[0];
 
   const inlinePool = curatedAssets.length > 1 ? curatedAssets.slice(1) : curatedAssets;
   const maxBlock = Math.max(0, blockCount - 1);

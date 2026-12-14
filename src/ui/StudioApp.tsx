@@ -579,6 +579,10 @@ export function StudioApp(): ReactNode {
       return next;
     });
     setSelectedAccountIds((prev) => {
+      if (prev.includes(account.id)) return prev;
+      if (account.familyId === "x") {
+        return [...prev, account.id];
+      }
       const others = prev.filter((id) => {
         const hit = connectedAccounts.find((a) => a.id === id);
         return hit ? hit.familyId !== account.familyId : true;
@@ -749,8 +753,11 @@ export function StudioApp(): ReactNode {
           );
           if (composerFormat === "article" && preview) {
             const imgHtml = `<img src="${escapeHtml(preview)}" alt="${escapeHtml(item.asset.name)}" data-cid="${escapeHtml(item.asset.cid)}" /><p></p>`;
-            editorRef.current?.chain().focus().insertContent(imgHtml).run();
-            setBodyHtml((prev) => `${prev}${imgHtml}`);
+            if (editorRef.current) {
+              editorRef.current.chain().focus().insertContent(imgHtml).run();
+            } else {
+              setBodyHtml((prev) => `${prev}${imgHtml}`);
+            }
           }
           showToast(t("studio.photoAdded"));
         }
@@ -760,9 +767,12 @@ export function StudioApp(): ReactNode {
       const author = item.inlineQuotes?.[0]?.speaker ?? item.authorName ?? "";
       const html = `<blockquote><p>${escapeHtml(text)}${author ? ` — ${escapeHtml(author)}` : ""}</p></blockquote><p></p>`;
       if (composerFormat === "article") {
-        editorRef.current?.chain().focus().insertContent(html).run();
-        setBodyHtml((prev) => `${prev}${html}`);
-        setPlainText((prev) => `${prev}\n\n${text}`.trim());
+        if (editorRef.current) {
+          editorRef.current.chain().focus().insertContent(html).run();
+        } else {
+          setBodyHtml((prev) => `${prev}${html}`);
+          setPlainText((prev) => `${prev}\n\n${text}`.trim());
+        }
       } else {
         setShortSegments((prev) => {
           const next = [...prev];
@@ -967,12 +977,31 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
+      const content = draft.articleBlocks?.length ? cityArticleContent(draft) : undefined;
       const saved = visibleDrafts.find((rec) => canReopenCityEdit(rec.citySource, draft, citySession));
       if (saved) {
+        if (!saved.coverCid && content?.cover) {
+          const escapedCid = content.cover.cid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const leadingFigureRe = new RegExp(
+            `^\\s*<figure\\b[^>]*>(?:(?!<\\/figure>)[\\s\\S])*?\\bdata-cid=["']${escapedCid}["'][\\s\\S]*?<\\/figure>\\s*`,
+            "i",
+          );
+          const leadingImgRe = new RegExp(
+            `^\\s*<img\\b[^>]*\\bdata-cid=["']${escapedCid}["'][^>]*\\/?>\\s*`,
+            "i",
+          );
+          const cleanedBody = saved.bodyHtml.replace(leadingFigureRe, "").replace(leadingImgRe, "");
+          openDraftRecord({
+            ...saved,
+            bodyHtml: cleanedBody || saved.bodyHtml,
+            coverCid: content.cover.cid,
+            media: saved.media?.length ? saved.media : content.assets,
+          });
+          return;
+        }
         openDraftRecord(saved);
         return;
       }
-      const content = draft.articleBlocks?.length ? cityArticleContent(draft) : undefined;
       if (!content && (draft.deckSections?.length || draft.origin === "archive-deck")) {
         const matches = materials.filter((item) => item.kind === "deck" &&
           (item.ref === draft.id || item.id === draft.id || draft.fromRefs?.includes(item.ref) || draft.fromRefs?.includes(item.id)));
@@ -1005,7 +1034,7 @@ export function StudioApp(): ReactNode {
         plainText: draft.plainText,
         shortSegments: [draft.plainText],
         sourceRefs: content?.sourceRefs ?? [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
-        ...(content ? { media: content.assets, coverCid: null } : {}),
+        ...(content ? { media: content.assets, coverCid: content.cover?.cid ?? null } : {}),
         updatedAt: draft.updatedAt,
       });
     },
@@ -1104,9 +1133,12 @@ export function StudioApp(): ReactNode {
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       if (composerFormat === "article") {
         const html = plainToHtml(clean);
-        editorRef.current?.chain().focus().insertContent(html).run();
-        setBodyHtml((prev) => `${prev}${html}`);
-        setPlainText((prev) => `${prev}\n\n${clean}`.trim());
+        if (editorRef.current) {
+          editorRef.current.chain().focus().insertContent(html).run();
+        } else {
+          setBodyHtml((prev) => `${prev}${html}`);
+          setPlainText((prev) => `${prev}\n\n${clean}`.trim());
+        }
       } else {
         setShortSegments((prev) => {
           const next = [...prev];
@@ -1132,8 +1164,11 @@ export function StudioApp(): ReactNode {
       }
       if (screen === "editor" && composerFormat === "article") {
         const imgHtml = `<img src="${escapeHtml(previewUrl)}" alt="${escapeHtml(asset.name)}" data-cid="${escapeHtml(asset.cid)}" /><p></p>`;
-        editorRef.current?.chain().focus().insertContent(imgHtml).run();
-        setBodyHtml((prev) => `${prev}${imgHtml}`);
+        if (editorRef.current) {
+          editorRef.current.chain().focus().insertContent(imgHtml).run();
+        } else {
+          setBodyHtml((prev) => `${prev}${imgHtml}`);
+        }
       }
       showToast(t("studio.photoAdded"));
     },
@@ -1142,29 +1177,112 @@ export function StudioApp(): ReactNode {
 
   const handleWriteWithItems = useCallback(
     async (items: readonly CityMaterialItem[]): Promise<void> => {
-      const fresh = makeBlankDraft(undefined, activeEntityId);
+      if (items.length === 0) return;
+      const imageItems = items.filter((item) => item.kind === "image" && Boolean(item.asset));
+      const textItems = items.filter((item) => item.kind !== "image" || !item.asset);
+
+      const resolvedImages: AttachedMediaItem[] = [];
+      for (const imgItem of imageItems) {
+        if (!imgItem.asset) continue;
+        const preview = (await resolveMaterialPreviewUrl(imgItem, 1280, citySession.cityHost)) ?? undefined;
+        resolvedImages.push({
+          asset: { ...imgItem.asset, fromRef: imgItem.ref },
+          ...(preview ? { previewUrl: preview } : {}),
+        });
+      }
+
+      const coverEntry = resolvedImages[0] ?? null;
+      const inlineImages = resolvedImages.length > 1 ? resolvedImages.slice(1) : textItems.length === 0 ? resolvedImages : [];
+
+      const textBlocks: Array<{ readonly html: string; readonly plain: string }> = [];
+      for (const item of textItems) {
+        if (item.inlineQuotes && item.inlineQuotes.length > 0) {
+          for (const q of item.inlineQuotes) {
+            const cite = [q.speaker, q.timeLabel].filter(Boolean).join(" · ");
+            textBlocks.push({
+              html: `<blockquote><p>${escapeHtml(q.text)}${cite ? ` — ${escapeHtml(cite)}` : ""}</p></blockquote>`,
+              plain: q.text,
+            });
+          }
+        } else {
+          const text = (item.excerpt ?? item.title).trim();
+          if (text) {
+            textBlocks.push({
+              html: `<p>${escapeHtml(text)}</p>`,
+              plain: text,
+            });
+          }
+        }
+      }
+
+      const htmlParts: string[] = [];
+      const plainParts: string[] = [];
+
+      if (textBlocks.length > 0) {
+        const imgBuckets = new Map<number, string[]>();
+        for (let i = 0; i < inlineImages.length; i += 1) {
+          const entry = inlineImages[i];
+          if (!entry) continue;
+          const srcAttr = entry.previewUrl ? ` src="${escapeHtml(entry.previewUrl)}"` : "";
+          const tag = `<img${srcAttr} alt="${escapeHtml(entry.asset.name)}" data-cid="${escapeHtml(entry.asset.cid)}" />`;
+          const targetBlock = Math.min(
+            textBlocks.length - 1,
+            Math.floor((i * textBlocks.length) / inlineImages.length),
+          );
+          const list = imgBuckets.get(targetBlock) ?? [];
+          list.push(tag);
+          imgBuckets.set(targetBlock, list);
+        }
+        for (let b = 0; b < textBlocks.length; b += 1) {
+          const blk = textBlocks[b];
+          if (blk) {
+            htmlParts.push(blk.html);
+            plainParts.push(blk.plain);
+          }
+          const imgs = imgBuckets.get(b);
+          if (imgs) htmlParts.push(...imgs);
+        }
+      } else {
+        for (const entry of inlineImages) {
+          const srcAttr = entry.previewUrl ? ` src="${escapeHtml(entry.previewUrl)}"` : "";
+          htmlParts.push(`<img${srcAttr} alt="${escapeHtml(entry.asset.name)}" data-cid="${escapeHtml(entry.asset.cid)}" />`);
+        }
+      }
+
+      const firstTitleSource = textItems[0] ?? items[0];
+      const derivedTitle = firstTitleSource ? cleanMaterialTitle(firstTitleSource.title, "") : "";
+      const derivedEventId = items.find((m) => Boolean(m.eventId))?.eventId;
+      const refs = [...new Set(items.map((m) => m.ref))];
+      const bodyCombined = htmlParts.length > 0 ? `${htmlParts.join("")}<p></p>` : "";
+      const plainCombined = plainParts.join("\n\n");
+
+      const fresh: LocalDraftRecord = {
+        ...makeBlankDraft(undefined, activeEntityId),
+        ...(derivedEventId ? { eventId: derivedEventId } : {}),
+        title: derivedTitle,
+        bodyHtml: persistableBodyHtml(bodyCombined),
+        plainText: plainCombined,
+        shortSegments: plainParts.length > 0 ? plainParts : [""],
+        sourceRefs: refs,
+        coverCid: coverEntry?.asset.cid ?? null,
+        media: resolvedImages.map((m) => m.asset),
+        ...(coverEntry?.asset.fromRef ? { coverRef: coverEntry.asset.fromRef } : {}),
+      };
+
       setLocalDrafts((prev) => {
         const next = [fresh, ...prev];
         saveLocalDrafts(next);
         return next;
       });
-      setCoverMedia(null);
-      setAttachedMedia([]);
+      setCoverMedia(coverEntry);
+      setAttachedMedia(resolvedImages);
       setVideoMedia(null);
       setOverrides({});
       setLightbox(null);
-      openDraftRecord(fresh);
-      let coverAssigned = false;
-      for (const item of items) {
-        if (item.kind === "image" && !coverAssigned) {
-          coverAssigned = true;
-          await attachMaterialAsset(item, true);
-        }
-        await attachMaterialAsset(item, false);
-      }
+      openDraftRecord({ ...fresh, bodyHtml: bodyCombined }, true);
       setPickedIds([]);
     },
-    [activeEntityId, attachMaterialAsset, openDraftRecord],
+    [activeEntityId, citySession.cityHost, openDraftRecord],
   );
 
   const handleLocalImageUpload = useCallback(
@@ -1202,8 +1320,11 @@ export function StudioApp(): ReactNode {
           )
           .join("");
         if (inlineHtml) {
-          editorRef.current?.chain().focus().insertContent(inlineHtml).run();
-          setBodyHtml((prev) => `${prev}${inlineHtml}`);
+          if (editorRef.current) {
+            editorRef.current.chain().focus().insertContent(inlineHtml).run();
+          } else {
+            setBodyHtml((prev) => `${prev}${inlineHtml}`);
+          }
         }
       }
       showToast(t("studio.photoAdded"));
@@ -1267,7 +1388,7 @@ export function StudioApp(): ReactNode {
       links: [],
       figures: extracted.figures,
       ...(activeDeckSections.length > 0 ? { deckSections: activeDeckSections } : {}),
-      ...(!activeSource?.edition && nonEmptySegments.some((s) => s.text.length > 0)
+      ...(composerFormat !== "article" && !activeSource?.edition && nonEmptySegments.some((s) => s.text.length > 0)
         ? { shortSegments: nonEmptySegments } : {}),
     };
 
@@ -1697,7 +1818,9 @@ export function StudioApp(): ReactNode {
           onTogglePick={togglePick}
           onClearPick={() => setPickedIds([])}
           onWriteWithPicked={() => {
-            const chosen = materials.filter((m) => pickedIds.includes(m.id));
+            const chosen = pickedIds
+              .map((id) => materials.find((m) => m.id === id))
+              .filter((m): m is CityMaterialItem => Boolean(m));
             void handleWriteWithItems(chosen);
           }}
           onQuickConvertToArticle={(item) => {
@@ -1785,6 +1908,7 @@ export function StudioApp(): ReactNode {
                 type: "RETRY_TARGET",
                 ref,
                 ...(opts?.ignoreExpectedHandle ? { ignoreExpectedHandle: true } : {}),
+                ...(opts?.nextChannel ? { nextChannel: opts.nextChannel } : {}),
               });
             })
           }

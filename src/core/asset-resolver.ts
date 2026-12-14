@@ -47,6 +47,22 @@ async function readLocalCachedBlob(url: string): Promise<Blob | undefined> {
   }
 }
 
+function decodeDataUrlToFile(dataUrl: string, fallbackName: string, fallbackMime: string): File | undefined {
+  const commaIdx = dataUrl.indexOf(",");
+  if (!dataUrl.startsWith("data:") || commaIdx < 0) return undefined;
+  const header = dataUrl.slice(5, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const mime = header.split(";")[0]?.trim() || fallbackMime;
+  if (header.includes(";base64")) {
+    const bin = atob(body.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], fallbackName, { type: mime });
+  }
+  const decoded = decodeURIComponent(body);
+  return new File([decoded], fallbackName, { type: mime });
+}
+
 export async function resolveAssetToFile(
   ref: AssetRef,
   preferredAspect?: AspectSlot,
@@ -64,13 +80,18 @@ export async function resolveAssetToFile(
   if (chosen.kind === "stream") {
     throw new StreamAssetUnsupportedError(chosen.streamId);
   }
+  if (chosen.kind === "url" && chosen.url.startsWith("data:")) {
+    const inlineFile = decodeDataUrlToFile(chosen.url, ref.name, ref.mime);
+    if (inlineFile) return inlineFile;
+  }
   if (chosen.kind === "url" && chosen.url.startsWith(LOCAL_MEDIA_URL_PREFIX)) {
     const cachedBlob = await readLocalCachedBlob(chosen.url);
     if (cachedBlob) {
       return new File([cachedBlob], ref.name, { type: cachedBlob.type || ref.mime });
     }
   }
-  if (bridge) {
+  const isExternalUrl = ref.cid.startsWith("ext-img-");
+  if (bridge && !isExternalUrl) {
     const bridgedBytes = await bridge.readBlobBytes(ref.cid, ref.origin === "pod" ? "pod" : "archive");
     if (bridgedBytes) {
       const copy = new Uint8Array(bridgedBytes.byteLength);
