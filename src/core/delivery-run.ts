@@ -43,8 +43,7 @@ export function openTabId(state: ChannelRunState | undefined): number | undefine
 }
 
 function holdsBrowserAccount(state: ChannelRunState | undefined): boolean {
-  if (openTabId(state) === undefined) return false;
-  return state?.state !== "stopped" || state.code === "dom-changed" || state.code === "rate-limited";
+  return state?.state === "running";
 }
 
 export function currentTarget(run: ActiveDeliveryRun): DeliveryTarget | undefined {

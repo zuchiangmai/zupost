@@ -549,6 +549,10 @@ export default defineBackground(() => {
     void runner.handleTabRemoved(tabId).catch(() => {});
   });
 
+  chrome.tabs.onActivated?.addListener(({ tabId }) => {
+    void runner.handleTabActivated(tabId).catch(() => {});
+  });
+
   const WATCHED_AUTH_COOKIES = new Set([
     "auth_token",
     "twid",

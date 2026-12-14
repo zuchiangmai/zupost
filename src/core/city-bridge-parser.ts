@@ -573,6 +573,7 @@ export interface ParsedOpenStudioPayload {
   readonly drafts?: readonly CityDraftSummary[];
   readonly bundle?: CityBridgeBundle;
   readonly clipText?: string;
+  readonly newDraft?: boolean;
 }
 
 export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayload | null {
@@ -616,6 +617,7 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
         ? nested.clipText
         : undefined;
 
+  const newDraft = raw.newDraft === true || nested?.newDraft === true;
   const single = drafts?.length === 1 ? drafts[0] : undefined;
   const eventId = explicitEventId ?? draft?.eventId ?? single?.eventId;
   const draftId = explicitDraftId ?? draft?.id ?? single?.id;
@@ -627,6 +629,7 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
     ...(drafts ? { drafts } : {}),
     ...(bundle ? { bundle } : {}),
     ...(clipText ? { clipText } : {}),
+    ...(newDraft ? { newDraft: true } : {}),
   };
 }
 
@@ -670,6 +673,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
     ...(typeof raw.draftId === "string" && raw.draftId.length > 0 ? { draftId: raw.draftId } : {}),
     ...(typeof raw.clipText === "string" && raw.clipText.length > 0 ? { clipText: raw.clipText } : {}),
+    ...(raw.newDraft === true ? { newDraft: true } : {}),
     createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
   };
 }
@@ -747,13 +751,15 @@ export async function runOpenStudioHandoff(
   }
 
   const hasTarget = Boolean(parsed.eventId || parsed.draftId || parsed.clipText);
+  const wantsHandoff = hasTarget || parsed.newDraft === true;
   let handoff: StudioHandoffState | null = null;
-  if (hasTarget) {
+  if (wantsHandoff) {
     handoff = {
       handoffId: deps.nextHandoffId(),
       ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
       ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
       ...(parsed.clipText ? { clipText: parsed.clipText.slice(0, 600) } : {}),
+      ...(parsed.newDraft ? { newDraft: true } : {}),
       createdAt: deps.nowMs(),
     };
     await deps.writeHandoff(handoff);

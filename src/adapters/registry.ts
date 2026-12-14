@@ -1,7 +1,7 @@
 import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
 import { resolveDeliveryForChannel } from "../core/format-engine.ts";
-import { isPageAccessError, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
+import { isPageAccessError, navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import {
   injectBlueskyMainWorld,
   injectFarcasterMainWorld,
@@ -140,10 +140,12 @@ async function fillXArticleText(tabId: number, payload: ArticleInjectPayload): P
 
   if (!result.ok && result.reopenUrl !== undefined && !payload.skipOpen) {
     if (result.reopenUrl) {
-      await chrome.tabs.update(tabId, { url: result.reopenUrl, active: true }).catch(() => {});
+      await navigateTabAndWait(tabId, result.reopenUrl, 10000);
+      result = await attempt({ ...payload, skipOpen: true }, 18000);
+    } else {
+      await waitForTabComplete(tabId, 10000);
+      result = await attempt(payload, 18000);
     }
-    await waitForTabComplete(tabId, 10000);
-    result = await attempt({ ...payload, skipOpen: true }, 18000);
   }
   return result;
 }

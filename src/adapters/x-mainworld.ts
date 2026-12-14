@@ -59,7 +59,17 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
       const candidate = avatar.getAttribute("data-testid")?.slice(AVATAR_PREFIX.length) ?? "";
       if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
     }
-    const textMatch = /@([A-Za-z0-9_]{1,30})/.exec(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`);
+    for (const node of el.querySelectorAll('[dir="ltr"]')) {
+      const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
+      if (exact?.[1]) return exact[1];
+    }
+    for (const img of el.querySelectorAll("img[alt]")) {
+      const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
+      if (exact?.[1]) return exact[1];
+    }
+    const labelMatch = /@([A-Za-z0-9_]{1,30})(?![A-Za-z0-9_])/.exec(el.getAttribute("aria-label") ?? "");
+    if (labelMatch?.[1]) return labelMatch[1];
+    const textMatch = /@([A-Za-z0-9_]{1,30})(?![A-Za-z0-9_])/.exec(el.textContent ?? "");
     return textMatch?.[1] ?? "";
   }
 
@@ -209,8 +219,24 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   const wanted = (request.switchTo ?? "").trim().replace(/^@+/, "").toLowerCase();
-  const active = activeHandle();
-  const switcher = findAccountSwitcher();
+  let active = activeHandle();
+  if (
+    wanted &&
+    location.pathname.startsWith("/compose/") &&
+    Boolean(document.querySelector('[role="dialog"]')) &&
+    (!active || active.toLowerCase() !== wanted)
+  ) {
+    const accounts: BrowserDiscoveredAccount[] = active
+      ? [{ familyId: "x", handle: active, displayName: `@${active}`, kind: "primary", isActive: true }]
+      : [];
+    return { signedIn: accounts.length > 0, accounts, switching: false, needsHome: true };
+  }
+  let switcher = findAccountSwitcher();
+  if (!switcher && !menuList()) {
+    await waitFor(() => findAccountSwitcher() ?? menuList(), location.pathname === "/home" ? 8000 : 1500);
+    switcher = findAccountSwitcher();
+    active = activeHandle();
+  }
   if (!switcher && !menuList()) {
     const accounts: BrowserDiscoveredAccount[] = active
       ? [{ familyId: "x", handle: active, displayName: `@${active}`, kind: "primary", isActive: true }]
@@ -225,8 +251,20 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   const wasOpen = Boolean(menuList());
-  if (!wasOpen && switcher instanceof HTMLElement) switcher.click();
-  const list = switcher || wasOpen ? ((await waitFor(settledList, MENU_SETTLE_MS)) ?? menuList()) : null;
+  let list: HTMLElement | null = settledList();
+  if (!list && (switcher || wasOpen)) {
+    const openDeadline = Date.now() + MENU_SETTLE_MS;
+    if (!wasOpen && switcher instanceof HTMLElement) switcher.click();
+    while (Date.now() < openDeadline) {
+      list = await waitFor(settledList, Math.min(900, Math.max(100, openDeadline - Date.now())));
+      if (list) break;
+      if (!menuList()) {
+        switcher = findAccountSwitcher();
+        if (switcher instanceof HTMLElement) switcher.click();
+      }
+    }
+    list = list ?? menuList();
+  }
 
   if (!list && wanted && location.pathname !== "/home") {
     const accounts: BrowserDiscoveredAccount[] = active
@@ -337,6 +375,14 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
         const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
         if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+      }
+      for (const node of switcher.querySelectorAll('[dir="ltr"]')) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
+        if (exact?.[1]) return exact[1];
+      }
+      for (const img of switcher.querySelectorAll("img[alt]")) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
+        if (exact?.[1]) return exact[1];
       }
       const matched = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (matched?.[1]) return matched[1];
@@ -464,7 +510,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
 
   function findWriteControl(): { readonly href: string; click: () => void } | null {
     const direct = document.querySelector(
-      '[data-testid="empty_state_button_text"], a[href*="/compose/articles/edit"], a[href*="/compose/articles/new"]',
+      '[data-testid="empty_state_button_text"], a[href*="/compose/articles/new"]',
     );
     if (direct instanceof HTMLElement) {
       const host = direct.closest('a, button, [role="button"]');
@@ -483,6 +529,9 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     for (const btn of clickable) {
       if (!(btn instanceof HTMLElement)) continue;
       if (btn.closest('[data-testid="SideNav_AccountSwitcher_Button"]')) continue;
+      if (btn instanceof HTMLAnchorElement && /\/compose\/articles\/edit\//.test(btn.getAttribute("href") ?? btn.href)) {
+        continue;
+      }
       const label = (btn.getAttribute("aria-label") ?? "").trim();
       const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
       if (forbidden.test(label) || forbidden.test(text)) continue;
@@ -552,14 +601,20 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     selection.addRange(range);
   }
 
-  const editorReadySelector = [
+  const bodyReadySelector = [
     '.x-article-editor[contenteditable="true"]',
     '[data-lexical-editor="true"][contenteditable="true"]',
+    '[data-article-part="body"][contenteditable="true"]',
+    '.DraftEditor-editorContainer [contenteditable="true"]',
+    '.public-DraftEditor-content[contenteditable="true"]',
+    '[data-testid="articleBodyEditor"] [contenteditable="true"]',
+  ].join(", ");
+
+  const editorReadySelector = [
+    bodyReadySelector,
     'textarea[placeholder="Add a title"]',
     'textarea[name="Article Title"]',
     'textarea[placeholder*="标题"]',
-    '.DraftEditor-editorContainer [contenteditable="true"]',
-    '.public-DraftEditor-content[contenteditable="true"]',
   ].join(", ");
 
   try {
@@ -647,8 +702,17 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
             detail: "Opening the X Articles editor.",
           };
         }
-        write.click();
-        await waitForSelector(editorReadySelector, 6500);
+        const startHref = location.href;
+        for (let attemptIdx = 0; attemptIdx < 3; attemptIdx += 1) {
+          const currentWrite = attemptIdx === 0 ? write : findWriteControl();
+          currentWrite?.click();
+          const ready = await waitForSelector(bodyReadySelector, 2500);
+          if (ready) break;
+          if (location.href !== startHref) {
+            await waitForSelector(bodyReadySelector, 6500);
+            break;
+          }
+        }
         titleEl = findTitle();
         bodyEl = findBody(titleEl);
         if (!titleEl && !bodyEl) {
@@ -664,8 +728,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       }
     }
 
-    if (!titleEl && !bodyEl) {
-      await waitForSelector(editorReadySelector, payload.skipOpen ? 8000 : 1500);
+    if (!bodyEl) {
+      await waitForSelector(bodyReadySelector, payload.skipOpen ? 8000 : 6500);
       titleEl = findTitle();
       bodyEl = findBody(titleEl);
     }
@@ -1409,6 +1473,14 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
         const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
         if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
       }
+      for (const node of switcher.querySelectorAll('[dir="ltr"]')) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
+        if (exact?.[1]) return exact[1];
+      }
+      for (const img of switcher.querySelectorAll("img[alt]")) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
+        if (exact?.[1]) return exact[1];
+      }
       const matched = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (matched?.[1]) return matched[1];
     }
@@ -1459,17 +1531,40 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     });
   }
 
+  function listComposers(): readonly HTMLElement[] {
+    const dialog = document.querySelector('[role="dialog"]');
+    const roots: readonly ParentNode[] = dialog ? [dialog, document] : [document];
+    for (const root of roots) {
+      const exactDraft = Array.from(
+        root.querySelectorAll('[data-testid^="tweetTextarea_"][contenteditable="true"]'),
+      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+      if (exactDraft.length > 0) return exactDraft;
+      const textareas = Array.from(
+        root.querySelectorAll(root === document ? '[role="dialog"] textarea, main textarea' : "textarea"),
+      ).filter((el): el is HTMLTextAreaElement => el instanceof HTMLTextAreaElement);
+      if (textareas.length > 0) return textareas;
+      const draftFallback = Array.from(
+        root.querySelectorAll('.public-DraftEditor-content[contenteditable="true"]'),
+      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+      if (draftFallback.length > 0) return draftFallback;
+      const legacyBoxes = Array.from(root.querySelectorAll('[data-testid^="tweetTextarea_"]'))
+        .filter((el): el is HTMLElement => {
+          if (!(el instanceof HTMLElement)) return false;
+          const tid = el.getAttribute("data-testid") ?? "";
+          return !tid.endsWith("_label") && !tid.includes("RichTextInputContainer");
+        })
+        .map((el) => {
+          const inner = el.querySelector('[contenteditable="true"]');
+          return inner instanceof HTMLElement ? inner : el;
+        });
+      if (legacyBoxes.length > 0) return legacyBoxes;
+    }
+    return [];
+  }
+
   function findComposer(index: number): HTMLElement | null {
-    const boxes = document.querySelectorAll('[data-testid^="tweetTextarea_"]');
-    const preferred = boxes[index] ?? boxes[boxes.length - 1];
-    if (preferred instanceof HTMLElement) return preferred;
-    const dialogTextareas = Array.from(
-      document.querySelectorAll('[role="dialog"] textarea, main textarea'),
-    ).filter((el): el is HTMLTextAreaElement => el instanceof HTMLTextAreaElement);
-    const chosenTa = dialogTextareas[index] ?? dialogTextareas[dialogTextareas.length - 1];
-    if (chosenTa) return chosenTa;
-    const fallback = document.querySelector('.public-DraftEditor-content[contenteditable="true"]');
-    return fallback instanceof HTMLElement ? fallback : null;
+    const boxes = listComposers();
+    return boxes[index] ?? boxes[boxes.length - 1] ?? null;
   }
 
   function findAddThreadButton(): HTMLElement | null {
@@ -1504,8 +1599,10 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       };
     }
 
+    const composerReadySelector =
+      '[data-testid^="tweetTextarea_"][contenteditable="true"], [role="dialog"] textarea, .public-DraftEditor-content[contenteditable="true"], [data-testid^="tweetTextarea_"]';
     const shell = await waitForSelector(
-      '[data-testid^="tweetTextarea_"], [role="dialog"] textarea, .public-DraftEditor-content[contenteditable="true"], [data-testid="SideNav_AccountSwitcher_Button"], button[aria-haspopup="menu"]',
+      `${composerReadySelector}, [data-testid="SideNav_AccountSwitcher_Button"], button[aria-haspopup="menu"]`,
       10000,
     );
     if (!shell) {
@@ -1515,6 +1612,9 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
         draftUrl: location.href,
         detail: "X didn’t finish loading the composer. Copy the post and paste it into the box.",
       };
+    }
+    if (listComposers().length === 0) {
+      await waitForSelector(composerReadySelector, 8000);
     }
     await sleep(200);
 
@@ -1540,13 +1640,10 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       if (idx > 0) {
         const addBtn = findAddThreadButton();
         if (addBtn) {
-          const prevCount = document.querySelectorAll('[data-testid^="tweetTextarea_"], [role="dialog"] textarea').length;
+          const prevCount = listComposers().length;
           addBtn.click();
           const deadline = Date.now() + 4000;
-          while (
-            document.querySelectorAll('[data-testid^="tweetTextarea_"], [role="dialog"] textarea').length <= prevCount &&
-            Date.now() < deadline
-          ) {
+          while (listComposers().length <= prevCount && Date.now() < deadline) {
             await sleep(80);
           }
           await sleep(120);
@@ -1591,6 +1688,7 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
         consumed = true;
         await sleep(120);
       } else {
+        selectContents(editor);
         const transfer = new DataTransferCtor();
         transfer.setData("text/plain", text);
         consumed = !editor.dispatchEvent(

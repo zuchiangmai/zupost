@@ -124,31 +124,24 @@ test("an account missing from every menu stops the delivery, fills nothing and r
   assert.equal(browser.tabs.size, 0);
 });
 
-test("two accounts of one platform go one after another, each in a new tab", async () => {
+test("two accounts of one platform are both prepared in their own new tabs without waiting for publish", async () => {
   const browser = installBrowser("alice");
   const runner = makeRunner();
   await runner.start(job("draft-1", [xAccount("alice"), xAccount("cityhall")]));
   await runner.settled();
-  const waiting = runForDraft(await runner.getRuns(), "draft-1");
-  assert.equal(waiting?.states["acc-alice"]?.state, "draft-ready");
-  assert.deepEqual(waiting?.states["acc-cityhall"], {
-    state: "queued",
-    waitingOn: { reason: "account", channel: "x", handle: "alice" },
-  });
-  assert.equal(browser.session.active, "alice");
-
-  await runner.confirmTargetPublished(
-    { runId: "job-draft-1", targetId: "acc-alice" },
-    "https://x.com/alice/status/1",
-  );
-  await runner.settled();
   assert.deepEqual(statesOf(await runner.getRuns(), "draft-1"), {
-    "acc-alice": "published",
+    "acc-alice": "draft-ready",
     "acc-cityhall": "draft-ready",
   });
-  assert.equal(browser.session.active, "cityhall");
   assert.deepEqual(browser.opened, [100, 101]);
   assert.match(text(browser.tabs.get(101)), /^cityhall: filled/);
+  assert.equal(browser.session.active, "alice");
+  assert.match(text(browser.tabs.get(100)), /^alice: filled/);
+
+  await runner.focusTargetTab({ runId: "job-draft-1", targetId: "acc-cityhall" });
+  assert.equal(browser.session.active, "cityhall");
+  assert.match(text(browser.tabs.get(101)), /^cityhall: filled/);
+  assert.deepEqual(browser.opened, [100, 101]);
 });
 
 test("a second draft is its own delivery and never reopens the first draft's failed tab", async () => {

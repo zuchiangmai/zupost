@@ -1,4 +1,4 @@
-import { waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
+import { navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import { waitForActiveHandle } from "./active-handle.ts";
 import type { XAccountMenuResult } from "./inject-types.ts";
 import { runXAccountMenuMainWorld } from "./x-mainworld.ts";
@@ -44,12 +44,17 @@ export async function switchXAccount(tabId: number, handle: string): Promise<boo
     let menu = await runMenu(tabId, cleanTarget);
     if ((!menu || menu.needsHome || (!menu.switching && menu.accounts.length === 0)) && !triedHome) {
       triedHome = true;
-      await chrome.tabs.update(tabId, { url: "https://x.com/home", active: true }).catch(() => {});
-      await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS);
+      await navigateTabAndWait(tabId, "https://x.com/home", RELOAD_TIMEOUT_MS);
       menu = await runMenu(tabId, cleanTarget);
+      if (!menu) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS);
+        menu = await runMenu(tabId, cleanTarget);
+      }
     }
 
-    if (!menu || menu.switching) return landedOn(tabId, cleanTarget);
+    if (!menu) return false;
+    if (menu.switching) return landedOn(tabId, cleanTarget);
 
     const active = menu.accounts.find((account) => account.isActive)?.handle ?? "";
     if (active && sameHandle(active, cleanTarget)) {

@@ -243,6 +243,141 @@ test("X Articles Chinese UI clicks top-right compose aria-label button when draf
   await win.happyDOM.abort();
 });
 
+test("X Articles list page clicks 撰写 instead of reopening existing /compose/articles/edit draft links", async () => {
+  const win = new Window({ url: "https://x.com/compose/articles" });
+  win.document.body.innerHTML = [
+    '<div data-testid="SideNav_AccountSwitcher_Button">@alice</div>',
+    "<main>",
+    '<button type="button" aria-label="显示 草稿">草稿</button>',
+    '<button type="button" id="write-top">撰写</button>',
+    '<a href="/compose/articles/edit/111">Existing Draft 1</a>',
+    '<a href="/compose/articles/edit/222">Existing Draft 2</a>',
+    '<button type="button" id="write-bottom">撰写</button>',
+    "</main>",
+  ].join("");
+  let writeClicked = 0;
+  const writeBtn = win.document.getElementById("write-top");
+  writeBtn?.addEventListener("click", () => {
+    writeClicked += 1;
+    win.document.body.insertAdjacentHTML(
+      "beforeend",
+      [
+        '<textarea placeholder="添加标题"></textarea>',
+        '<div class="DraftEditor-editorContainer"><div class="public-DraftEditor-content" contenteditable="true"><div data-contents="true"></div></div></div>',
+      ].join(""),
+    );
+    const editor = win.document.querySelector(".public-DraftEditor-content");
+    editor?.addEventListener("paste", (event: object) => {
+      const paste = asPaste(event);
+      const plain = paste.clipboardData?.getData("text/plain") ?? "";
+      if (!plain) return;
+      paste.preventDefault();
+      const block = win.document.createElement("div");
+      block.textContent = `PASTED:${plain}`;
+      editor.querySelector("[data-contents='true']")?.appendChild(block);
+    });
+  });
+
+  const result = await runInPage(win, injectXArticleMainWorld, articlePayload());
+  assert.equal(result.ok, true);
+  assert.equal(result.reopenUrl, undefined);
+  assert.equal(writeClicked, 1);
+  assert.match(win.document.body.textContent ?? "", /PASTED:Why sleep/);
+  await win.happyDOM.abort();
+});
+
+test("X Articles waits for Lexical body editor when title textarea mounts before contenteditable body", async () => {
+  const win = new Window({ url: "https://x.com/compose/articles" });
+  win.document.body.innerHTML = [
+    '<div data-testid="SideNav_AccountSwitcher_Button">@alice</div>',
+    '<main><button type="button" id="write-top">撰写</button></main>',
+  ].join("");
+  win.document.getElementById("write-top")?.addEventListener("click", () => {
+    win.happyDOM.setURL("https://x.com/compose/articles/edit/999");
+    win.document.body.innerHTML = '<main><textarea placeholder="添加标题"></textarea></main>';
+    setTimeout(() => {
+      const editor = win.document.createElement("div");
+      editor.className = "x-article-editor";
+      editor.setAttribute("data-lexical-editor", "true");
+      editor.setAttribute("contenteditable", "true");
+      editor.addEventListener("paste", (event: object) => {
+        const paste = asPaste(event);
+        const plain = paste.clipboardData?.getData("text/plain") ?? "";
+        if (!plain) return;
+        paste.preventDefault();
+        editor.textContent = `PASTED:${plain}`;
+      });
+      win.document.querySelector("main")?.appendChild(editor);
+    }, 300);
+  });
+
+  const result = await runInPage(win, injectXArticleMainWorld, articlePayload());
+  assert.equal(result.ok, true);
+  const titleEl = win.document.querySelector('textarea[placeholder="添加标题"]');
+  assert.equal(isFixtureNode(titleEl) ? titleEl.value : "", "Sleep and Focus");
+  assert.match(win.document.body.textContent ?? "", /PASTED:Why sleep/);
+  await win.happyDOM.abort();
+});
+
+test("X Articles retries clicking SSR 撰写 button when React hydrates handler after initial render", async () => {
+  const win = new Window({ url: "https://x.com/compose/articles" });
+  win.document.body.innerHTML = [
+    '<div data-testid="SideNav_AccountSwitcher_Button">@alice</div>',
+    '<main><button type="button" id="write-top">撰写</button></main>',
+  ].join("");
+  setTimeout(() => {
+    win.document.getElementById("write-top")?.addEventListener("click", () => {
+      win.happyDOM.setURL("https://x.com/compose/articles/edit/1001");
+      win.document.body.innerHTML = [
+        '<main><textarea placeholder="添加标题"></textarea>',
+        '<div class="x-article-editor" data-lexical-editor="true" contenteditable="true"></div></main>',
+      ].join("");
+      const editor = win.document.querySelector(".x-article-editor");
+      editor?.addEventListener("paste", (event: object) => {
+        const paste = asPaste(event);
+        const plain = paste.clipboardData?.getData("text/plain") ?? "";
+        if (!plain) return;
+        paste.preventDefault();
+        editor.textContent = `PASTED:${plain}`;
+      });
+    });
+  }, 500);
+
+  const result = await runInPage(win, injectXArticleMainWorld, articlePayload());
+  assert.equal(result.ok, true);
+  assert.match(win.document.body.textContent ?? "", /PASTED:Why sleep/);
+  await win.happyDOM.abort();
+});
+
+test("X post composer ignores tweetTextarea_0_label and RichTextInputContainer wrappers and fills dialog contenteditable", async () => {
+  const win = new Window({ url: "https://x.com/compose/post" });
+  win.document.body.innerHTML = [
+    '<div data-testid="SideNav_AccountSwitcher_Button">@alice</div>',
+    '<main><div data-testid="tweetTextarea_0_label">Bg label</div><div data-testid="tweetTextarea_0" contenteditable="true"></div></main>',
+    '<div role="dialog">',
+    '<div data-testid="tweetTextarea_0_label">Modal label</div>',
+    '<div data-testid="tweetTextarea_0RichTextInputContainer"><div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div></div>',
+    "</div>",
+  ].join("");
+  const modalBox = win.document.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"][contenteditable="true"]');
+  modalBox?.addEventListener("paste", (event: object) => {
+    const paste = asPaste(event);
+    const plain = paste.clipboardData?.getData("text/plain") ?? "";
+    if (!plain) return;
+    paste.preventDefault();
+    modalBox.textContent = `MODAL:${plain}`;
+  });
+
+  const result = await runInPage(win, injectXThreadMainWorld, {
+    expectedHandle: "alice",
+    segments: [{ text: "Thread segment one.", files: [] }],
+    tags: [],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(modalBox?.textContent, "MODAL:Thread segment one.");
+  await win.happyDOM.abort();
+});
+
 test("X Articles returns a real error when Draft.js ignores the paste and insertText", async () => {
   const win = new Window({ url: "https://x.com/compose/articles" });
   mountArticlesEditor(win, { withPaste: false });

@@ -553,3 +553,50 @@ test("runOpenStudioHandoff persists inline venue drafts, records handoff state, 
   assert.deepEqual(focusedWindows, [12]);
   assert.equal(cachedCity?.drafts.length, 2);
 });
+
+test("runOpenStudioHandoff broadcasts newDraft intent without navigating reused Studio tab", async () => {
+  const parsed = parseOpenStudioBridgeMessage({ type: "OPEN_STUDIO", newDraft: true });
+  assert.equal(parsed?.newDraft, true);
+
+  const writtenHandoffs: StudioHandoffState[] = [];
+  const broadcastHandoffs: StudioHandoffState[] = [];
+  const updatedTabs: Array<{ readonly tabId: number; readonly url?: string; readonly active: boolean }> = [];
+  const createdTabs: string[] = [];
+  const focusedWindows: number[] = [];
+
+  const deps = {
+    defaultSession: SAMPLE_SESSION,
+    studioBaseUrl: "chrome-extension://zupost/studio.html",
+    nextHandoffId: () => "handoff-new-1",
+    nowMs: () => 1796900020000,
+    readCityCache: async () => undefined,
+    writeCityCache: async () => {},
+    writeHandoff: async (h: StudioHandoffState) => {
+      writtenHandoffs.push(h);
+    },
+    broadcastCityState: () => {},
+    broadcastHandoff: (h: StudioHandoffState) => {
+      broadcastHandoffs.push(h);
+    },
+    queryStudioTabs: async () => [{ id: 88, windowId: 15, url: "chrome-extension://zupost/studio.html" }],
+    updateTab: async (tabId: number, props: { readonly url?: string; readonly active: boolean }) => {
+      updatedTabs.push({ tabId, ...props });
+    },
+    focusWindow: async (windowId: number) => {
+      focusedWindows.push(windowId);
+    },
+    createTab: async (url: string) => {
+      createdTabs.push(url);
+    },
+  };
+
+  const result = await runOpenStudioHandoff({ type: "OPEN_STUDIO", newDraft: true }, deps);
+  assert.equal(result.reusedTabId, 88);
+  assert.equal(writtenHandoffs.length, 1);
+  assert.equal(writtenHandoffs[0]?.newDraft, true);
+  assert.equal(broadcastHandoffs.length, 1);
+  assert.equal(broadcastHandoffs[0]?.newDraft, true);
+  assert.deepEqual(updatedTabs, [{ tabId: 88, active: true }]);
+  assert.deepEqual(createdTabs, []);
+  assert.deepEqual(focusedWindows, [15]);
+});
