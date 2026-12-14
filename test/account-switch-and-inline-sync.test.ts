@@ -23,6 +23,7 @@ import { parseDraft } from "../src/core/city-bridge-parser.ts";
 import { convertDeckToManuscript } from "../src/core/deck-article.ts";
 import { runForDraft } from "../src/core/delivery-run.ts";
 import { deriveThreadFromArticle, resolveDeliveryForChannel } from "../src/core/format-engine.ts";
+import { navigateTabAndWait } from "../src/core/scripting-deadline.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 import { evaluateInPage } from "./x-page-fixture.ts";
 
@@ -116,7 +117,7 @@ test("X account switcher handles delegated accounts without Logout button, @hand
   await win.happyDOM.close();
 });
 
-test("SequentialRunner switches X account via /home when /compose/articles hides SideNav, and auto-advances second X account via /home toast permalink", async () => {
+test("SequentialRunner prepares both X accounts up front via /home fallback and restores target account on focus", async () => {
   let active = "alice";
   const tabs = new Map<number, Window>();
   let nextId = 200;
@@ -258,6 +259,7 @@ test("SequentialRunner switches X account via /home when /compose/articles hides
 
     const run1 = runForDraft(await runner.getRuns(), "d-art");
     assert.equal(run1?.states["x-art-cityhall"]?.state, "draft-ready");
+    assert.equal(run1?.states["x-post-alice"]?.state, "draft-ready");
     assert.equal(active, "cityhall");
 
     const firstTab = tabs.get(200);
@@ -272,7 +274,11 @@ test("SequentialRunner switches X account via /home when /compose/articles hides
     const run2 = runForDraft(await runner.getRuns(), "d-art");
     assert.equal(run2?.states["x-art-cityhall"]?.state, "published");
     assert.equal(run2?.states["x-post-alice"]?.state, "draft-ready");
+
+    await runner.focusTargetTab({ runId: "job-art-switch", targetId: "x-post-alice" });
     assert.equal(active, "alice");
+    const run3 = runForDraft(await runner.getRuns(), "d-art");
+    assert.equal(run3?.states["x-post-alice"]?.state, "draft-ready");
   } finally {
     for (const win of tabs.values()) await win.happyDOM.close();
     if (originalChrome) Object.defineProperty(globalThis, "chrome", originalChrome);
@@ -971,6 +977,246 @@ test("X Articles 2026 Lexical editor promotes H2/H3 headings, replaces ZUPOSTIMG
       "figure:prc.png:Phase response curve around CBTmin",
       "p:Closing synthesis.",
     ]);
+  } finally {
+    await win.happyDOM.close();
+  }
+});
+
+test("X 2026 base-ui account menu reads exact handle when unread badge digit touches @handle text", async () => {
+  const win = new Window({ url: "https://x.com/home" });
+  try {
+    let clickedHandle = "";
+    const mountMenuHome = (): void => {
+      win.document.body.innerHTML = [
+        '<nav><a href="/home">主页</a><a href="/alice">个人资料</a></nav>',
+        '<button type="button" aria-label="账号菜单" aria-haspopup="menu" aria-expanded="false"><span>Alice</span><span dir="ltr">@alice</span></button>',
+      ].join("");
+      const btn = win.document.querySelector('button[aria-haspopup="menu"]');
+      btn?.addEventListener("click", () => {
+        btn.setAttribute("aria-expanded", "true");
+        const menu = win.document.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("data-slot", "xds-menu-content");
+        menu.innerHTML = [
+          '<div role="group">',
+          '<div><div role="menuitemradio" aria-checked="true" data-slot="xds-menu-radio-item"><span><img alt="@alice" /></span><span><div><span>Alice</span><span dir="ltr">@alice</span></div></span></div></div>',
+          '<div><div role="menuitemradio" aria-checked="false" data-slot="xds-menu-radio-item"><span><div><img alt="@cityhall" /></div><span aria-hidden="true"><span aria-label="6">6</span></span></span><span><div><span>CityHall</span><span dir="ltr">@cityhall</span></div><span>6 条未读通知</span></span></div></div>',
+          "</div>",
+          '<div role="group" aria-labelledby="delegated-group-label">',
+          '<div id="delegated-group-label" aria-hidden="true">委派账号</div>',
+          '<div><div role="menuitemradio" aria-checked="false" data-slot="xds-menu-radio-item"><span><img alt="@bob" /></span><span><div><span>Bob</span><span dir="ltr">@bob</span></div></span></div></div>',
+          "</div>",
+        ].join("");
+        win.document.body.appendChild(menu);
+        for (const item of menu.querySelectorAll('[role="menuitemradio"]')) {
+          item.addEventListener("click", () => {
+            const ltr = item.querySelector('[dir="ltr"]')?.textContent?.trim() ?? "";
+            clickedHandle = ltr.replace(/^@/, "");
+          });
+        }
+      });
+    };
+
+    mountMenuHome();
+    const discovered = (await evaluateInPage(win, runXAccountMenuMainWorld.toString(), [{}])) as XAccountMenuResult;
+    assert.deepEqual(
+      Array.from(discovered.accounts, (a) => a.handle),
+      ["alice", "cityhall", "bob"],
+    );
+    assert.ok(!discovered.accounts.some((a) => a.handle === "cityhall6"));
+
+    mountMenuHome();
+    const switched = (await evaluateInPage(win, runXAccountMenuMainWorld.toString(), [
+      { switchTo: "cityhall" },
+    ])) as XAccountMenuResult;
+    assert.equal(switched.switching, true);
+    assert.equal(clickedHandle, "cityhall");
+  } finally {
+    await win.happyDOM.close();
+  }
+});
+
+test("X 2026 /home waits for delayed base-ui sidebar hydration before switching accounts", async () => {
+  const win = new Window({ url: "https://x.com/home" });
+  try {
+    let clickedHandle = "";
+    win.document.body.innerHTML = "<main><div>Loading timeline...</div></main>";
+    setTimeout(() => {
+      win.document.body.insertAdjacentHTML(
+        "afterbegin",
+        [
+          '<nav><a href="/home">主页</a><a href="/alice">个人资料</a></nav>',
+          '<button type="button" aria-label="账号菜单" aria-haspopup="menu" aria-expanded="false"><span>Alice</span><span dir="ltr">@alice</span></button>',
+        ].join(""),
+      );
+      const btn = win.document.querySelector('button[aria-haspopup="menu"]');
+      btn?.addEventListener("click", () => {
+        btn.setAttribute("aria-expanded", "true");
+        const menu = win.document.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("data-slot", "xds-menu-content");
+        menu.innerHTML = [
+          '<div role="group">',
+          '<div><div role="menuitemradio" aria-checked="true" data-slot="xds-menu-radio-item"><span><img alt="@alice" /></span><span><div><span>Alice</span><span dir="ltr">@alice</span></div></span></div></div>',
+          '<div><div role="menuitemradio" aria-checked="false" data-slot="xds-menu-radio-item"><span><div><img alt="@cityhall" /></div><span aria-hidden="true"><span aria-label="6">6</span></span></span><span><div><span>CityHall</span><span dir="ltr">@cityhall</span></div><span>6 条未读通知</span></span></div></div>',
+          "</div>",
+        ].join("");
+        win.document.body.appendChild(menu);
+        for (const item of menu.querySelectorAll('[role="menuitemradio"]')) {
+          item.addEventListener("click", () => {
+            const ltr = item.querySelector('[dir="ltr"]')?.textContent?.trim() ?? "";
+            clickedHandle = ltr.replace(/^@/, "");
+          });
+        }
+      });
+    }, 600);
+
+    const switched = (await evaluateInPage(win, runXAccountMenuMainWorld.toString(), [
+      { switchTo: "cityhall" },
+    ])) as XAccountMenuResult;
+    assert.equal(switched.switching, true);
+    assert.equal(clickedHandle, "cityhall");
+  } finally {
+    await win.happyDOM.close();
+  }
+});
+
+test("navigateTabAndWait ignores stale complete status on old URL and resolves once target URL finishes loading", async () => {
+  const originalChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  const listeners = new Set<(id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void>();
+  let tabUrl = "https://x.com/compose/post";
+  let tabStatus = "complete";
+
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      tabs: {
+        update: async (_id: number, props: { readonly url?: string }) => {
+          const stale = { id: 7, status: tabStatus, url: tabUrl };
+          setTimeout(() => {
+            tabStatus = "loading";
+            for (const fn of listeners) fn(7, { status: "loading" }, { url: tabUrl });
+          }, 30);
+          setTimeout(() => {
+            tabUrl = props.url ?? tabUrl;
+            tabStatus = "complete";
+            for (const fn of listeners) fn(7, { status: "complete" }, { url: tabUrl });
+          }, 80);
+          return stale;
+        },
+        get: async () => ({ id: 7, status: tabStatus, url: tabUrl }),
+        onUpdated: {
+          addListener: (fn: (id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void) => {
+            listeners.add(fn);
+          },
+          removeListener: (fn: (id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void) => {
+            listeners.delete(fn);
+          },
+        },
+      },
+    },
+  });
+
+  try {
+    await navigateTabAndWait(7, "https://x.com/home", 2000);
+    assert.equal(tabUrl, "https://x.com/home");
+    assert.equal(tabStatus, "complete");
+    assert.equal(listeners.size, 0);
+  } finally {
+    if (originalChrome) Object.defineProperty(globalThis, "chrome", originalChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
+});
+
+test("navigateTabAndWait retries once when a post-switch /home reload completes before compose/post loads", async () => {
+  const originalChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  const listeners = new Set<(id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void>();
+  let tabUrl = "https://x.com/home";
+  let tabStatus = "loading";
+  let updateCalls = 0;
+
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      tabs: {
+        update: async (_id: number, props: { readonly url?: string }) => {
+          updateCalls += 1;
+          if (updateCalls === 1) {
+            setTimeout(() => {
+              tabUrl = "https://x.com/home";
+              tabStatus = "complete";
+              for (const fn of listeners) fn(9, { status: "complete" }, { url: tabUrl });
+            }, 30);
+            return { id: 9, status: "loading", url: "https://x.com/home" };
+          }
+          tabStatus = "loading";
+          setTimeout(() => {
+            tabUrl = props.url ?? tabUrl;
+            tabStatus = "complete";
+            for (const fn of listeners) fn(9, { status: "complete" }, { url: tabUrl });
+          }, 50);
+          return { id: 9, status: "loading", url: tabUrl };
+        },
+        get: async () => ({ id: 9, status: tabStatus, url: tabUrl }),
+        onUpdated: {
+          addListener: (fn: (id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void) => {
+            listeners.add(fn);
+          },
+          removeListener: (fn: (id: number, info: { readonly status?: string }, tab?: { readonly url?: string }) => void) => {
+            listeners.delete(fn);
+          },
+        },
+      },
+    },
+  });
+
+  try {
+    await navigateTabAndWait(9, "https://x.com/compose/post", 3000);
+    assert.equal(updateCalls, 2);
+    assert.equal(tabUrl, "https://x.com/compose/post");
+    assert.equal(listeners.size, 0);
+  } finally {
+    if (originalChrome) Object.defineProperty(globalThis, "chrome", originalChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
+});
+
+test("X 2026 /home retries clicking SSR account switcher button until React hydrates its menu handler", async () => {
+  const win = new Window({ url: "https://x.com/home" });
+  try {
+    let clickedHandle = "";
+    win.document.body.innerHTML = [
+      '<nav><a href="/home">主页</a><a href="/alice">个人资料</a></nav>',
+      '<button type="button" aria-label="账号菜单" aria-haspopup="menu" aria-expanded="false"><span>Alice</span><span dir="ltr">@alice</span></button>',
+    ].join("");
+    setTimeout(() => {
+      const btn = win.document.querySelector('button[aria-haspopup="menu"]');
+      btn?.addEventListener("click", () => {
+        btn.setAttribute("aria-expanded", "true");
+        const menu = win.document.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("data-slot", "xds-menu-content");
+        menu.innerHTML = [
+          '<div role="group">',
+          '<div><div role="menuitemradio" aria-checked="true" data-slot="xds-menu-radio-item"><span><img alt="@alice" /></span><span><div><span>Alice</span><span dir="ltr">@alice</span></div></span></div></div>',
+          '<div><div role="menuitemradio" aria-checked="false" data-slot="xds-menu-radio-item"><span><img alt="@cityhall" /></span><span><div><span>CityHall</span><span dir="ltr">@cityhall</span></div></span></div></div>',
+          "</div>",
+        ].join("");
+        win.document.body.appendChild(menu);
+        for (const item of menu.querySelectorAll('[role="menuitemradio"]')) {
+          item.addEventListener("click", () => {
+            const ltr = item.querySelector('[dir="ltr"]')?.textContent?.trim() ?? "";
+            clickedHandle = ltr.replace(/^@/, "");
+          });
+        }
+      });
+    }, 450);
+
+    const switched = (await evaluateInPage(win, runXAccountMenuMainWorld.toString(), [
+      { switchTo: "cityhall" },
+    ])) as XAccountMenuResult;
+    assert.equal(switched.switching, true);
+    assert.equal(clickedHandle, "cityhall");
   } finally {
     await win.happyDOM.close();
   }

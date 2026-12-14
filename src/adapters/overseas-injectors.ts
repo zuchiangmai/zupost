@@ -43,6 +43,14 @@ export function probePageActiveHandleMainWorld(): string {
         const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
         if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
       }
+      for (const node of switcher.querySelectorAll('[dir="ltr"]')) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
+        if (exact?.[1]) return exact[1];
+      }
+      for (const img of switcher.querySelectorAll("img[alt]")) {
+        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
+        if (exact?.[1]) return exact[1];
+      }
       const m = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
       if (m?.[1]) return m[1];
     }

@@ -52,6 +52,7 @@ export interface StudioHandoffState {
   readonly eventId?: string;
   readonly draftId?: string;
   readonly clipText?: string;
+  readonly newDraft?: boolean;
   readonly createdAt: number;
 }
 
@@ -84,6 +85,7 @@ export type ExtensionRequest =
       readonly drafts?: readonly CityDraftSummary[];
       readonly bundle?: CityBridgeBundle;
       readonly clipText?: string;
+      readonly newDraft?: boolean;
     }
   | { readonly type: "CONSUME_STUDIO_HANDOFF"; readonly handoffId?: string }
   | {

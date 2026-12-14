@@ -692,6 +692,13 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     );
     assert.equal(xDraftBlocks.filter((k) => k === "figure").length, 2);
 
+    const xPostTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/post"));
+    assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post up front without waiting for publish");
+    assert.match(
+      xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "",
+      /^alice:/,
+    );
+
     substackTab.happyDOM.setURL("https://zuchiangmai.substack.com/p/offline-mesh");
     xArticleTab.happyDOM.setURL("https://x.com/home");
     xArticleTab.document.body.innerHTML = [
@@ -710,22 +717,23 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     await sleep(80);
     await runner.settled();
 
-    if (currentX() !== "alice") {
-      const confirmSecondBtn = await waitUntil(() => {
-        const btn =
-          sidePanelHost.querySelector(".zp-confirm-link button") ??
-          studioHost.querySelector(".zp-confirm-link button");
-        return btn instanceof HTMLElement ? btn : null;
-      });
-      confirmSecondBtn.click();
-      await waitUntil(() => (currentX() === "alice" ? true : null), 5000);
-      await runner.settled();
-    }
+    const openNextDraftBtn = await waitUntil(() => {
+      const btn = sidePanelHost.querySelector(".zp-sp-focus-card .zp-cta");
+      return btn instanceof HTMLElement && /alice/i.test(btn.textContent ?? "") ? btn : null;
+    });
+    openNextDraftBtn.click();
+    await waitUntil(
+      () =>
+        currentX() === "alice" &&
+        /^alice:/.test(xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "")
+          ? true
+          : null,
+      8000,
+    );
+    await runner.settled();
 
-    assert.equal(currentX(), "alice", "Runner automatically switched X back from @cityhall to @alice for second X target");
+    assert.equal(currentX(), "alice", "Focusing @alice draft automatically switches X back from @cityhall to @alice");
 
-    const xPostTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/post"));
-    assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post");
     const tweetText = xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "";
     assert.match(tweetText, /^alice:/);
   } finally {

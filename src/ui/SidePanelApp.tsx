@@ -336,7 +336,13 @@ export function SidePanelApp(): ReactNode {
                   <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
                   <span>{targetName(target)}</span>
                 </span>
-                <span>{st?.state === "queued" ? waitText(st.waitingOn, t) : t("dist.statusReady")}</span>
+                <span>
+                  {st?.state === "queued"
+                    ? waitText(st.waitingOn, t)
+                    : st?.state === "running"
+                      ? t("dist.statusRunning", { done: st.uploaded, total: st.total })
+                      : t("dist.statusReady")}
+                </span>
               </div>
             );
           })}
@@ -443,7 +449,7 @@ export function SidePanelApp(): ReactNode {
             type="button"
             className="zp-cta"
             style={{ width: "100%" }}
-            onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO" })}
+            onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO", newDraft: true })}
           >
             {t("hub.newPost")}
           </button>

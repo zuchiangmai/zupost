@@ -322,6 +322,7 @@ export function StudioApp(): ReactNode {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const newDraftRef = useRef<() => void>(() => {});
 
   const manuscript = useMemo(() => new ManuscriptLoroStore(), [editorMountKey]);
   const editorLoroDoc = useMemo<LoroDocType>(() => new LoroDoc(), [editorMountKey]);
@@ -369,7 +370,9 @@ export function StudioApp(): ReactNode {
   useEffect(() => {
     void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
       if (handoff) {
-        if (handoff.eventId || handoff.draftId) {
+        if (handoff.newDraft) {
+          window.setTimeout(() => newDraftRef.current(), 0);
+        } else if (handoff.eventId || handoff.draftId) {
           pendingHandoffRef.current = {
             ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
             ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
@@ -390,7 +393,9 @@ export function StudioApp(): ReactNode {
       setCityConnected(Boolean(bundle.session.viewerDid));
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
-      if (handoff.eventId || handoff.draftId) {
+      if (handoff.newDraft) {
+        newDraftRef.current();
+      } else if (handoff.eventId || handoff.draftId) {
         pendingHandoffRef.current = {
           ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
           ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
@@ -730,6 +735,10 @@ export function StudioApp(): ReactNode {
     setOverrides({});
     openDraftRecord(fresh);
   }, [activeEntityId, openDraftRecord]);
+
+  useEffect(() => {
+    newDraftRef.current = handleNewDraft;
+  }, [handleNewDraft]);
 
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
