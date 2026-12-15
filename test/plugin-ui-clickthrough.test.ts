@@ -455,6 +455,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         return { ok: true, runs: await runner.retryTarget(req.ref) };
       case "FOCUS_TARGET_TAB":
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "PAUSE_DELIVERY":
+        return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":
         return { ok: true, runs: await runner.endRun(req.runId) };
       default:
@@ -665,8 +667,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.ok(setter);
     preview.focus();
     setter.call(preview, "Only for Alice");
-    preview.dispatchEvent(new uiWin.InputEvent("input", { bubbles: true, inputType: "insertText", data: "Only for Alice" }));
-    preview.dispatchEvent(new uiWin.Event("change", { bubbles: true }));
+    preview.dispatchEvent(new Event("input", { bubbles: true }));
+    preview.dispatchEvent(new Event("change", { bubbles: true }));
     await waitUntil(() => Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).some(b => b.textContent === "Reset") ? true : null);
     const remove = studioHost.querySelector(".zp-attach-rm");
     assert.ok(remove instanceof HTMLElement);
@@ -731,9 +733,12 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post up front without waiting for publish");
     assert.match(
       xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "",
-      /^alice:/,
+      /^alice:\s*Only for Alice/,
     );
 
+    const mediaInput = xPostTab.document.querySelector('[data-testid="fileInput"]');
+    assert.ok(mediaInput instanceof xPostTab.HTMLInputElement);
+    assert.equal(mediaInput.files?.length, 2);
     substackTab.happyDOM.setURL("https://zuchiangmai.substack.com/p/offline-mesh");
     xArticleTab.happyDOM.setURL("https://x.com/home");
     xArticleTab.document.body.innerHTML = [
@@ -770,7 +775,23 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.equal(currentX(), "alice", "Focusing @alice draft automatically switches X back from @cityhall to @alice");
 
     const tweetText = xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "";
-    assert.match(tweetText, /^alice:/);
+    assert.match(tweetText, /^alice:\s*Only for Alice/);
+    const pauseButton = await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    assert.ok(pauseButton instanceof HTMLElement);
+    pauseButton.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-cta"));
+    assert.equal((await runner.getRuns()).at(-1)?.paused, true);
+    await waitUntil(() => sidePanelHost.textContent?.includes("Paused.") ? true : null, 5000);
+    assert.equal(sidePanelHost.querySelector(".zp-sp-focus-card .zp-cta"), null);
+    const resume = studioHost.querySelector(".zp-dist-cta-box button.zp-cta");
+    assert.ok(resume instanceof HTMLElement);
+    resume.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    await runner.settled();
+    const resumed = (await runner.getRuns()).at(-1);
+    assert.equal(resumed?.paused, false);
+    assert.equal(resumed?.job.targets.filter((target) => target.expectedHandle === "alice").length, 1);
+    assert.ok(Object.values(resumed.states).some((state) => state.state === "published"));
   } finally {
     await runner.settled().catch(() => {});
     studioRoot.unmount();

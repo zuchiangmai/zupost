@@ -406,6 +406,8 @@ export interface PreflightIssue {
   readonly code:
     | "account-mismatch"
     | "not-signed-in"
+    | "missing-account"
+    | "media-limit"
     | "missing-subtarget"
     | "missing-visual"
     | "length-limit"

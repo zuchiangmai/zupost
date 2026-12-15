@@ -27,13 +27,13 @@ registerHooks({
 
 const alice = createConnectedAccount({ entityId: "city", familyId: "x", handle: "alice", kind: "delegated" });
 const bob = createConnectedAccount({ entityId: "city", familyId: "x", handle: "bob" });
-type Scan = (familyId: string) => Promise<readonly BrowserDiscoveredAccount[]>;
+type Scan = (familyId: string, full: boolean) => Promise<readonly BrowserDiscoveredAccount[]>;
 
 async function mount(t: TestContext, initial: readonly ConnectedChannelAccount[] = [], scan: Scan = async () => []) {
   const win = new Window({ url: "https://example.com/studio" });
   const runtime = {
-    sendMessage(req: { familyId: string }, respond: (value: object) => void) {
-      void scan(req.familyId).then((accounts) => respond({ ok: true, signedIn: accounts.length > 0, accounts }));
+    sendMessage(req: { familyId: string; openTabIfMissing: boolean }, respond: (value: object) => void) {
+      void scan(req.familyId, req.openTabIfMissing).then((accounts) => respond({ ok: true, signedIn: accounts.length > 0, accounts }));
     },
   };
   Object.assign(globalThis, { window: win, document: win.document, chrome: { runtime }, IS_REACT_ACT_ENVIRONMENT: true });
@@ -218,4 +218,17 @@ test("X discovery merges duplicate labels and ignores unusable handles", async (
   assert.match(document.querySelector(".zp-discover-row")?.textContent ?? "", /Active/);
   await ui.click(".zp-discover-row button");
   assert.equal(ui.accounts()[0]?.kind, "delegated");
+});
+
+test("choosing X discovers delegated rows even when the open tab only identifies the owner", async (t) => {
+  const modes: boolean[] = [];
+  const ui = await mount(t, [], async (_family, full) => {
+    modes.push(full);
+    const owner = { ...bob, isActive: true };
+    return full ? [owner, { ...alice, isActive: false }] : [owner];
+  });
+  await ui.click(".zp-connect-tile", "X");
+  assert.deepEqual(modes, [false, true]);
+  assert.equal(document.querySelectorAll(".zp-discover-row").length, 2);
+  assert.match(document.body.textContent ?? "", /Delegated/);
 });

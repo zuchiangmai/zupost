@@ -46,7 +46,11 @@ function holdsBrowserAccount(state: ChannelRunState | undefined): boolean {
   return state?.state === "running";
 }
 
-export function currentTarget(run: ActiveDeliveryRun): DeliveryTarget | undefined {
+export function currentTarget(run: ActiveDeliveryRun, picked?: DeliveryTargetRef): DeliveryTarget | undefined {
+  if (picked?.runId === run.job.jobId) {
+    const selected = run.job.targets.find((target) => target.id === picked.targetId);
+    if (selected && !isTargetDone(run.states[selected.id])) return selected;
+  }
   for (const wanted of ["draft-ready", "running", "stopped", "queued"] as const) {
     const hit = run.job.targets.find((target) => run.states[target.id]?.state === wanted);
     if (hit) return hit;

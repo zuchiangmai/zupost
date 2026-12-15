@@ -3,7 +3,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 import type { DeliveryTarget, PublishJob } from "../src/contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
-import { enqueueJob, nextFillable, runForDraft } from "../src/core/delivery-run.ts";
+import { currentTarget, enqueueJob, nextFillable, runForDraft } from "../src/core/delivery-run.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 import { evaluateInPage, mountPage, type Session } from "./x-page-fixture.ts";
 
@@ -558,4 +558,20 @@ test("three X accounts keep their exact individual drafts across repeated switch
     await runner.focusTargetTab({ runId: "job-story", targetId: xAccount(handle).id });
     await assertDrafts(handle);
   }
+});
+
+test("selecting another ready X account changes the action target until it is finished", () => {
+  const jobData = job("story", [xAccount("alice"), xAccount("bob")]);
+  const run = enqueueJob([], jobData, 1000).runs[0];
+  assert.ok(run);
+  const picked = { runId: "job-story", targetId: "acc-bob" };
+  const ready: ActiveDeliveryRun = {
+    ...run, states: {
+      "acc-alice": { state: "draft-ready", tabId: 100, draftUrl: "https://x.com/compose/post" },
+      "acc-bob": { state: "draft-ready", tabId: 101, draftUrl: "https://x.com/compose/post" },
+    },
+  };
+  assert.equal(currentTarget(ready, picked)?.id, "acc-bob");
+  assert.equal(currentTarget(ready, { ...picked, runId: "other" })?.id, "acc-alice");
+  assert.equal(currentTarget({ ...ready, states: { ...ready.states, "acc-bob": { state: "skipped" } } }, picked)?.id, "acc-alice");
 });

@@ -23,8 +23,8 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
 });
 
 test("formatMessage interpolates variables across zh-Hans and en", () => {
-  assert.equal(formatMessage("zh-Hans", "studio.prepareDrafts", { count: 4 }), "备好 4 个草稿");
-  assert.equal(formatMessage("en", "studio.prepareDrafts", { count: 4 }), "Prepare 4 Drafts");
+  assert.equal(formatMessage("zh-Hans", "studio.prepareDrafts", { count: 4 }), "正在准备 4 个草稿…");
+  assert.equal(formatMessage("en", "studio.prepareDrafts", { count: 4 }), "Preparing 4 drafts…");
 });
 
 test("detectInitialLocale supports both Chinese and English browser environments and Chrome _locales", () => {

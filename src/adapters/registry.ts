@@ -17,6 +17,7 @@ import {
   injectXArticleMediaMainWorld,
   injectXThreadMainWorld,
   injectYouTubeVideoMainWorld,
+  probePageActiveHandleMainWorld,
   waitForXArticleDraftSavedMainWorld,
   type ArticleInjectPayload,
   type InjectResult,
@@ -182,10 +183,24 @@ async function fillXArticleDraft(
   ctx.reportProgress(0, total);
   await chrome.tabs.update(ctx.tabId, { active: true }).catch(() => {});
   const textResult = settledInject(await fillXArticleText(ctx.tabId, textPayload));
+  const expected = (expectedHandle || textResult.activeHandle || "").replace(/^@+/, "").toLowerCase();
+  const checkAccount = async (): Promise<void> => {
+    if (!expected) return;
+    const frames = await withDeadline(chrome.scripting.executeScript({
+      target: { tabId: ctx.tabId },
+      world: "MAIN",
+      func: probePageActiveHandleMainWorld,
+    }), 3000, new AdapterStopError("Couldn’t check the account in X Articles."));
+    const seen = frames[0]?.result;
+    if (seen && seen.toLowerCase() !== expected) {
+      throw new AdapterStopError("The X account changed during article preparation. Check the draft before retrying.", "account-mismatch", seen);
+    }
+  };
   ctx.reportProgress(1, total);
   let uploaded = 1;
   if (delivery.cover) {
     const file = await serializeFileForPage(await ctx.resolveAsset(delivery.cover, "16:9"));
+    await checkAccount();
     const media = await attachXArticleMedia(ctx.tabId, { file, role: "cover" }, textResult.activeHandle);
     if (!media.ok) {
       throw new AdapterStopError(
@@ -199,6 +214,7 @@ async function fillXArticleDraft(
   }
   for (const fig of delivery.inlineFigures) {
     const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, "16:9"));
+    await checkAccount();
     const media = await attachXArticleMedia(
       ctx.tabId,
       {
@@ -221,14 +237,9 @@ async function fillXArticleDraft(
     ctx.reportProgress(uploaded, total);
     await new Promise((resolve) => setTimeout(resolve, 220));
   }
-  await chrome.scripting
-    .executeScript({
-      target: { tabId: ctx.tabId },
-      world: "MAIN",
-      func: waitForXArticleDraftSavedMainWorld,
-    })
-    .catch(() => {});
-  return textResult;
+  const saved = settledInject(await runInjected(ctx.tabId, waitForXArticleDraftSavedMainWorld, {}, 12000));
+  await checkAccount();
+  return { ...textResult, draftUrl: saved.draftUrl };
 }
 
 async function prepareArticleInjectPayload(

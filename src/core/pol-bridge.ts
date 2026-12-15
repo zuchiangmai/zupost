@@ -28,6 +28,7 @@ import {
   cleanHandle,
   enqueueJob,
   nextFillable,
+  pauseDelivery,
   patchRun,
   patchTarget,
   withWaitReasons,
@@ -226,6 +227,7 @@ function recordDemoPublished(ref: DeliveryTargetRef, explicitUrl: string | undef
 function handleDemoExtensionRequest(req: ExtensionRequest): ExtensionResponse | null {
   if (!isDemoPreviewMode() || hasChromeRuntime()) return null;
   if (req.type === "START_DELIVERY") demoRuns = enqueueJob(demoRuns, req.job, Date.now()).runs;
+  else if (req.type === "PAUSE_DELIVERY") demoRuns = pauseDelivery(demoRuns, req.runId);
   else if (req.type === "SKIP_TARGET") demoRuns = patchTarget(demoRuns, req.ref, { state: "skipped" });
   else if (req.type === "RETRY_TARGET") demoRuns = patchTarget(demoRuns, req.ref, { state: "queued" });
   else if (req.type === "CONFIRM_TARGET_PUBLISHED") recordDemoPublished(req.ref, req.publishedUrl);

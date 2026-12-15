@@ -270,8 +270,9 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   if (list) {
-    for (const header of collapsedHeaders(list)) header.click();
-    await waitFor(() => (collapsedHeaders(list).length === 0 ? true : null), SECTION_EXPAND_MS);
+    const initial = list;
+    for (const header of collapsedHeaders(initial)) header.click();
+    await waitFor(() => (collapsedHeaders(menuList() ?? initial).length === 0 ? true : null), SECTION_EXPAND_MS);
   }
 
   if (list && wanted && active.toLowerCase() !== wanted) {
@@ -330,21 +331,31 @@ export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  const deadline = Date.now() + 3500;
-  const savedRe = /saved|刚刚最后保存|已保存|last saved|draft|草稿/i;
-  const uploadingRe = /正在准备媒体|preparing media|uploading/i;
-  while (Date.now() < deadline) {
-    const busy = Boolean(document.querySelector('[role="progressbar"]'));
-    const bodyText = document.body?.innerText || document.body?.textContent || "";
-    const mediaUploading = uploadingRe.test(bodyText);
-    if (!busy && !mediaUploading && savedRe.test(bodyText.slice(0, 600))) {
+  const deadline = Date.now() + 10000;
+  const saved = /\bsaved\b|上次保存|最后保存|已保存|已儲存|最後儲存|保存済み|enregistré/i;
+  const failed = /\bnot saved\b|\bunsaved\b|(?:failed|unable) to save|could(?:n’t|n't| not) save|未保存|保存失败|儲存失敗/i;
+  const pending = /\bsaving\b|正在保存|上传中|正在上传|正在准备媒体|preparing media|uploading/i;
+  let stable = 0;
+  do {
+    const labels = Array.from(document.querySelectorAll(
+      '[role="status"], [role="alert"], [aria-live], header, [role="banner"], [data-testid*="save" i], span',
+    )).filter((el) => !el.closest('[contenteditable="true"], article, textarea') && (el.textContent?.length ?? 0) < 300)
+      .map((el) => el.textContent ?? "").join("\n");
+    if (failed.test(labels)) break;
+    const busy = Boolean(document.querySelector('[role="progressbar"]')) || pending.test(labels);
+    stable = !busy && saved.test(labels) ? stable + 1 : 0;
+    if (stable >= 2) {
       window.scrollTo?.({ top: 0, behavior: "instant" });
       return { ok: true, draftUrl: location.href };
     }
     await sleep(200);
-  }
-  window.scrollTo?.({ top: 0, behavior: "instant" });
-  return { ok: true, draftUrl: location.href };
+  } while (Date.now() < deadline);
+  return {
+    ok: false,
+    code: "dom-changed",
+    detail: "X has not confirmed that the article is saved. Check the editor and media before switching accounts.",
+    draftUrl: location.href,
+  };
 }
 
 export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {

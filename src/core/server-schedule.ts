@@ -14,7 +14,7 @@ import type {
 } from "../contracts/composer.ts";
 import { fileToBase64, resolveAssetToFile } from "./asset-resolver.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
-import { normalizeHandle } from "./channel-settings.ts";
+import { normalizeHandle, X_HANDLE } from "./channel-settings.ts";
 import { resolveDeliveryForChannel } from "./format-engine.ts";
 
 export function channelToSchedulablePlatform(channel: ChannelId): CitySchedulablePlatform | undefined {
@@ -44,7 +44,7 @@ export function matchSchedulableTargets(
 
   for (const selected of selectedAccounts) {
     const platform = channelToSchedulablePlatform(selected.defaultChannel);
-    if (!platform) continue;
+    if (!platform || (platform === "x" && !X_HANDLE.test(selected.handle.trim()))) continue;
     const wantedHandle = normalizeHandle(selected.handle).toLowerCase();
     const candidates = schedulableAccounts.filter((item) =>
       item.platform === platform && (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),

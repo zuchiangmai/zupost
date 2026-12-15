@@ -48,3 +48,8 @@ test("identical unedited X targets share one schedule and missing targets create
   assert.deepEqual(requests[0]?.segments, [{ text: "Shared" }]);
   assert.deepEqual(await scheduling.buildServerScheduleRequests({ ...input, overrides: {}, matched: [] }), []);
 });
+
+test("a blank X identity cannot schedule on the first account of an entity", () => {
+  const blank = accounts.map((item) => ({ ...item, handle: "" }));
+  assert.deepEqual(scheduling.matchSchedulableTargets(blank, city, "entity:zcm"), []);
+});

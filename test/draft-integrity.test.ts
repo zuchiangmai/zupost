@@ -12,6 +12,7 @@ import {
   injectSubstackNoteMainWorld,
   injectThreadsMainWorld,
   injectXArticleMainWorld,
+  waitForXArticleDraftSavedMainWorld,
   injectXThreadMainWorld,
 } from "../src/adapters/overseas-injectors.ts";
 import type { InjectResult, ThreadInjectPayload } from "../src/adapters/inject-types.ts";
@@ -237,4 +238,23 @@ test("Instagram accepts a complete caption and image with no publish action", as
   assert.equal(win.document.querySelector("input")?.files?.[0]?.name, image.name);
   assert.equal(box.textContent, first);
   assert.equal(win.document.body.dataset.published, undefined);
+});
+
+test("X Articles never treats a draft label, unsaved status or a failed save as ready", async (t) => {
+  const win = fixture('<div role="status">Draft · Not saved</div><div contenteditable="true">Saved</div>', "https://x.com/compose/articles/edit/123");
+  t.after(() => win.happyDOM.close());
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, undefined);
+  assert.equal(result.ok, false);
+});
+
+test("X Articles waits for media and uses the final editor URL after a confirmed save", async (t) => {
+  const win = fixture('<div role="status">Draft · 正在上传</div>', "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  setTimeout(() => {
+    win.happyDOM.setURL("https://x.com/compose/articles/edit/456");
+    win.document.body.innerHTML = '<div role="status">已保存</div>';
+  }, 60);
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, undefined);
+  assert.equal(result.ok, true);
+  assert.ok(result.draftUrl.endsWith("/edit/456"));
 });

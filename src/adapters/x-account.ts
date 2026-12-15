@@ -1,3 +1,4 @@
+import { X_HANDLE } from "../core/channel-settings.ts";
 import { navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import { waitForActiveHandle } from "./active-handle.ts";
 import type { XAccountMenuResult } from "./inject-types.ts";
@@ -37,7 +38,7 @@ async function landedOn(tabId: number, handle: string, signal?: AbortSignal): Pr
 export async function switchXAccount(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean> {
   const cleanTarget = handle.trim().replace(/^@+/, "");
   signal?.throwIfAborted();
-  if (!/^[A-Za-z0-9_]{1,30}$/.test(cleanTarget)) return false;
+  if (!X_HANDLE.test(handle.trim())) return false;
 
   const visited = new Set<string>();
   let origin = "";

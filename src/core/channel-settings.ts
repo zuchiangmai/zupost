@@ -4,6 +4,8 @@ import { PLATFORM_FAMILIES, type PlatformFamily } from "./material-usage.ts";
 
 const STORAGE_CHANNEL_PRESETS_KEY = "zupost_channel_presets_v2";
 
+export const X_HANDLE = /^@?[A-Za-z0-9_]{1,15}$/;
+
 export const DEFAULT_ENABLED_FAMILIES: readonly string[] = [];
 
 export const DEMO_ENABLED_FAMILIES: readonly string[] = [

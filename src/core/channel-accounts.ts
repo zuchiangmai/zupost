@@ -38,6 +38,10 @@ export interface ConnectedChannelAccount {
   readonly addedAt: number;
 }
 
+export function accountOverrideKey(account: ConnectedChannelAccount): string {
+  return JSON.stringify([account.id, account.defaultChannel, account.handle.toLowerCase(), account.subtarget]);
+}
+
 export interface ConnectedAccountSummary {
   readonly account: ConnectedChannelAccount;
   readonly status: "ready" | "auto-switch" | "mismatch" | "offline";

@@ -11,6 +11,7 @@ import {
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
   FAMILY_LOGIN_URLS,
+  X_HANDLE,
   FAMILY_SWITCH_URLS,
   formatSubstackDomainDisplay,
   normalizeChannelHandle,
@@ -85,7 +86,6 @@ function accountKindLabel(
   return t("ch.kindManual");
 }
 
-const X_HANDLE = /^@?[A-Za-z0-9_]{1,15}$/;
 
 function discoveredFor(familyId: string, accounts: readonly BrowserDiscoveredAccount[]): readonly BrowserDiscoveredAccount[] {
   const matches = accounts.filter((item) => item.familyId === familyId);
@@ -260,7 +260,11 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
         if (!granted || current !== latestScan.current) return;
         const res = await discoverPlatformAccounts(family.id, openIfMissing);
         if (current !== latestScan.current) return;
-        setDiscovered(discoveredFor(family.id, res.accounts));
+        const expanded = family.id === "x" && res.signedIn && !openIfMissing
+          ? await discoverPlatformAccounts(family.id, true)
+          : res;
+        if (current !== latestScan.current) return;
+        setDiscovered(discoveredFor(family.id, expanded.accounts.length ? expanded.accounts : res.accounts));
         onRefreshSessions();
       } catch {
         if (current === latestScan.current) setDiscovered([]);
@@ -749,7 +753,12 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                       </div>
 
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10 }}>
-                        <button type="button" className="zp-link-btn" onClick={onRefreshSessions}>
+                        <button
+                          type="button"
+                          className="zp-link-btn"
+                          onClick={() => void requestChannelHostPermissions(family.formats.map((format) => format.channel))
+                            .then(() => onRefreshSessions())}
+                        >
                           {t("ch.refreshBtn")}
                         </button>
                         <button

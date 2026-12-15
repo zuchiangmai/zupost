@@ -33,6 +33,7 @@ import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
 import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
+  accountOverrideKey,
   type ConnectedChannelAccount,
   filterConnectedAccountsForEntity,
   loadConnectedAccounts,
@@ -87,7 +88,10 @@ import {
 } from "../core/pol-bridge.ts";
 import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/recap-media.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
-import { buildServerScheduleRequest, matchSchedulableTargets } from "../core/server-schedule.ts";
+import { getComposerAdapter } from "../adapters/registry.ts";
+import { preflightText } from "./delivery-text.ts";
+import { previewDelivery, runChannelPreflight } from "../core/preflight.ts";
+import { buildServerScheduleRequests, matchSchedulableTargets } from "../core/server-schedule.ts";
 import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
@@ -302,7 +306,9 @@ export function StudioApp(): ReactNode {
     }
     return picked;
   });
-  const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
+  const [overrides, setOverrides] = useState<Record<string, ChannelOverride>>({});
+  const [extraMedia, setExtraMedia] = useState<AttachedMediaItem[]>([]);
+  const distributionPhotoKey = useRef("");
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
   const [preparing, setPreparing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
@@ -361,11 +367,12 @@ export function StudioApp(): ReactNode {
     [],
   );
 
-  const refreshSessions = useCallback(async (): Promise<void> => {
+  const refreshSessions = useCallback(async () => {
     const probed = await probeChannelSessions(ALL_PROBE_CHANNELS);
     const map: Record<ChannelId, ChannelSessionInfo> = {};
     for (const s of probed) map[s.channel] = s;
     setSessions(map);
+    return map;
   }, []);
 
   useEffect(() => {
@@ -504,7 +511,9 @@ export function StudioApp(): ReactNode {
   ]);
 
   const draftRun = runForDraft(deliveries, activeCityDraftId ?? activeDraftId);
-  const activeRun = draftRun && draftRun.job.jobId !== closedRunId ? draftRun : null;
+  const activeRun = draftRun && !draftRun.paused && draftRun.job.jobId !== closedRunId &&
+    (!isRunFinished(draftRun) || draftRun.job.targets.some((target) => draftRun.states[target.id]?.state === "published"))
+    ? draftRun : null;
 
   const openDistribute = useCallback((): void => {
     setClosedRunId(draftRun && isRunFinished(draftRun) ? draftRun.job.jobId : "");
@@ -529,10 +538,13 @@ export function StudioApp(): ReactNode {
     [activeEntityId, allConnectedAccounts],
   );
 
+  const selectedEntity = useRef("");
   useEffect(() => {
+    const entityChanged = selectedEntity.current !== activeEntityId;
+    selectedEntity.current = activeEntityId;
     setSelectedAccountIds((prev) => {
       const valid = prev.filter((id) => connectedAccounts.some((acc) => acc.id === id));
-      if (valid.length > 0) return valid;
+      if (!entityChanged || valid.length > 0) return valid;
       const seenFamilies = new Set<string>();
       const defaults: string[] = [];
       for (const acc of connectedAccounts) {
@@ -695,6 +707,7 @@ export function StudioApp(): ReactNode {
       if (rec.entityId) setActiveEntityId(rec.entityId);
       setClosedRunId("");
       setOverrides({});
+      setExtraMedia([]);
       setVideoMedia(null);
       setActiveDeckSections([]);
       setSegmentMedia([]);
@@ -734,6 +747,7 @@ export function StudioApp(): ReactNode {
     setAttachedMedia([]);
     setVideoMedia(null);
     setOverrides({});
+    setExtraMedia([]);
     openDraftRecord(fresh);
   }, [activeEntityId, openDraftRecord]);
 
@@ -886,6 +900,7 @@ export function StudioApp(): ReactNode {
         );
         setVideoMedia(null);
         setOverrides({});
+        setExtraMedia([]);
         setLightbox(null);
         openDraftRecord(fresh, true);
         const opened = draftGeneration.current;
@@ -966,6 +981,7 @@ export function StudioApp(): ReactNode {
       setAttachedMedia([]);
       setVideoMedia(null);
       setOverrides({});
+      setExtraMedia([]);
       setLightbox(null);
       openDraftRecord(fresh);
       if (item.asset && item.kind === "image") {
@@ -1288,6 +1304,7 @@ export function StudioApp(): ReactNode {
       setAttachedMedia(resolvedImages);
       setVideoMedia(null);
       setOverrides({});
+      setExtraMedia([]);
       setLightbox(null);
       openDraftRecord({ ...fresh, bodyHtml: bodyCombined }, true);
       setPickedIds([]);
@@ -1296,8 +1313,9 @@ export function StudioApp(): ReactNode {
   );
 
   const handleLocalImageUpload = useCallback(
-    async (files: FileList | null, asCoverOnly = false): Promise<void> => {
+    async (files: FileList | null, asCoverOnly = false, key?: string): Promise<void> => {
       if (!files || files.length === 0) return;
+      const generation = draftGeneration.current;
       const added: AttachedMediaItem[] = [];
       for (const file of Array.from(files)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1313,6 +1331,20 @@ export function StudioApp(): ReactNode {
           source: { kind: "url", url: localMediaCacheUrl(cid) },
         };
         added.push({ asset, previewUrl });
+      }
+      if (generation !== draftGeneration.current) return;
+      if (key) {
+        setExtraMedia((prev) => [...prev, ...added]);
+        setOverrides((prev) => ({
+          ...prev,
+          [key]: {
+            ...prev[key],
+            mode: "customized",
+            extraAssets: [...(prev[key]?.extraAssets ?? []), ...added.map(({ asset }) => asset)],
+          },
+        }));
+        showToast(t("studio.photoAdded"));
+        return;
       }
       setAttachedMedia((prev) => [...prev, ...added]);
       if (asCoverOnly && added[0]) {
@@ -1445,15 +1477,16 @@ export function StudioApp(): ReactNode {
         showToast(t("dist.permDeclined"));
         return;
       }
-      void refreshSessions();
+      const liveSessions = await refreshSessions();
+      if (generation !== draftGeneration.current) return;
       const canonical = !(activeSource?.edition || activeSource?.lang) && channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       const targets = targetAccounts.map((acc): DeliveryTarget => {
         const channel = acc.defaultChannel;
-        const base = overrides[channel];
+        const base = overrides[accountOverrideKey(acc)];
         const relays = Boolean(canonical && channel !== canonical);
         if (base || relays) {
-          mergedOverrides[channel] = {
+          mergedOverrides[acc.id] = {
             mode: "synced",
             ...base,
             ...(relays && canonical ? { appendCanonicalFrom: canonical } : {}),
@@ -1486,6 +1519,20 @@ export function StudioApp(): ReactNode {
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
+      for (const target of targets) {
+        const adapter = getComposerAdapter(target.channel);
+        if (!adapter) {
+          showToast(t("dist.prepareFailed"));
+          return;
+        }
+        const session = liveSessions[target.channel];
+        const issue = runChannelPreflight({ job, target, adapter, ...(session ? { session } : {}) })
+          .find((item) => item.code !== "account-mismatch");
+        if (issue) {
+          showToast(preflightText(issue, adapter.label, t));
+          return;
+        }
+      }
       const preparedJob = await prepareSlideImages(job);
       if (generation !== draftGeneration.current) return;
       setClosedRunId("");
@@ -1536,28 +1583,50 @@ export function StudioApp(): ReactNode {
         showToast(t("dist.scheduleFutureErr"));
         return;
       }
+      if (activeSource && (activeSource.scope !== currentScope || activeDraftEntityId !== activeEntityId)) {
+        showToast(t("studio.sourceChanged"));
+        return;
+      }
+      for (const { account } of matchedSchedulable) {
+        const adapter = getComposerAdapter(account.defaultChannel);
+        if (!adapter) return;
+        const issue = previewDelivery(currentWork, adapter, overrides[accountOverrideKey(account)]).issues[0];
+        if (issue) {
+          showToast(preflightText(issue, adapter.label, t));
+          return;
+        }
+      }
+      const generation = draftGeneration.current;
       setScheduling(true);
       try {
-        const req = await buildServerScheduleRequest({
+        const requests = await buildServerScheduleRequests({
           session: citySession,
           runAt: runAtMs,
           ...(title.trim() ? { title: title.trim() } : {}),
           ...(activeEventId ? { eventId: activeEventId } : {}),
           ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
           work: currentWork,
-          overrides,
+          overrides: Object.fromEntries(matchedSchedulable.flatMap(({ account }) => {
+            const entry = overrides[accountOverrideKey(account)];
+            return entry ? [[account.id, entry]] : [];
+          })),
           matched: matchedSchedulable,
         });
-        const res = await schedulePostOnCityServer(req);
-        if (!res.ok) {
-          showToast(res.error);
-          return;
+        let count = 0;
+        for (const req of requests) {
+          if (generation !== draftGeneration.current) {
+            showToast(t("studio.sourceChanged"));
+            return;
+          }
+          const res = await schedulePostOnCityServer(req);
+          if (res.ok) count += res.scheduled.sentCount;
+          if (!res.ok || res.scheduled.errors.length || !res.scheduled.sentCount) {
+            const error = res.ok ? res.scheduled.errors[0] ?? t("dist.prepareFailed") : res.error;
+            showToast(count ? t("dist.scheduledOk", { count }) + " · " + error : error);
+            return;
+          }
         }
-        if (res.scheduled.errors.length > 0 && res.scheduled.sentCount === 0) {
-          showToast(res.scheduled.errors[0] ?? t("dist.prepareFailed"));
-          return;
-        }
-        showToast(t("dist.scheduledOk", { count: res.scheduled.sentCount || matchedSchedulable.length }));
+        showToast(t("dist.scheduledOk", { count }));
       } catch {
         showToast(t("dist.prepareFailed"));
       } finally {
@@ -1568,6 +1637,10 @@ export function StudioApp(): ReactNode {
       activeEventId,
       citySession,
       currentWork,
+      activeSource,
+      activeDraftEntityId,
+      activeEntityId,
+      currentScope,
       matchedSchedulable,
       overrides,
       scheduling,
@@ -1753,7 +1826,9 @@ export function StudioApp(): ReactNode {
         multiple
         style={{ display: "none" }}
         onChange={(ev) => {
-          void handleLocalImageUpload(ev.target.files, false);
+          const key = distributionPhotoKey.current;
+          distributionPhotoKey.current = "";
+          void handleLocalImageUpload(ev.target.files, false, screen === "distribute" ? key : undefined);
           ev.target.value = "";
         }}
       />
@@ -1842,9 +1917,7 @@ export function StudioApp(): ReactNode {
           onAddConnectedAccount={handleAddConnectedAccount}
           onUpdateConnectedAccount={handleUpdateConnectedAccount}
           onRemoveConnectedAccount={handleRemoveConnectedAccount}
-          onRefreshSessions={() => {
-            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
-          }}
+          onRefreshSessions={() => void refreshSessions()}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : screen === "distribute" ? (
@@ -1856,6 +1929,7 @@ export function StudioApp(): ReactNode {
           work={currentWork}
           coverMedia={coverMedia}
           attachedMedia={attachedMedia}
+          extraMedia={extraMedia}
           activeEntityName={activeEntityName}
           connectedAccounts={connectedAccounts}
           selectedAccountIds={selectedAccountIds}
@@ -1893,7 +1967,11 @@ export function StudioApp(): ReactNode {
           }}
           prepareTogether={Boolean(activeSource?.edition || activeSource?.lang)}
           preparing={preparing}
-          schedulableCount={matchedSchedulable.length}
+          scheduleLabels={matchedSchedulable.map(({ account, cityAccount }) => {
+            const handle = cityAccount.handle?.replace(/^@+/, "") || account.handle;
+            const name = getComposerAdapter(account.defaultChannel)?.label ?? account.defaultChannel;
+            return name + " " + (handle ? "@" + handle : cityAccount.name);
+          })}
           scheduling={scheduling}
           onScheduleOnServer={(runAtMs) => void handleScheduleOnServer(runAtMs)}
           onStartDelivery={(accounts) => {
@@ -1925,11 +2003,22 @@ export function StudioApp(): ReactNode {
           }
           onSkipTarget={(ref) => void updateDeliveries({ type: "SKIP_TARGET", ref })}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
-          onResetRunView={() => setClosedRunId(activeRun?.job.jobId ?? "")}
+          onResetRunView={() => {
+            if (!activeRun) return;
+            const runId = activeRun.job.jobId;
+            if (isRunFinished(activeRun)) setClosedRunId(runId);
+            else void updateDeliveries({ type: "PAUSE_DELIVERY", runId }).then((ok) => {
+              if (ok) setClosedRunId(runId);
+              else showToast(t("dist.pauseFailed"));
+            });
+          }}
           onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
           onCopyRich={(html, plain, msg) => void handleCopyRich(html, plain, msg)}
           onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}
-          onAddLocalPhoto={() => imageInputRef.current?.click()}
+          onAddLocalPhoto={(key) => {
+            distributionPhotoKey.current = key;
+            imageInputRef.current?.click();
+          }}
         />
       ) : (
         <div>
@@ -2705,9 +2794,7 @@ export function StudioApp(): ReactNode {
           onAddAccount={handleAddConnectedAccount}
           onUpdateAccount={handleUpdateConnectedAccount}
           onRemoveAccount={handleRemoveConnectedAccount}
-          onRefreshSessions={() => {
-            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
-          }}
+          onRefreshSessions={() => void refreshSessions()}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : null}
