@@ -6,6 +6,7 @@ export interface CityDraftSource {
   readonly draftId: string;
   readonly scope: string;
   readonly revision: number;
+  readonly entityId?: string;
   readonly owner?: "me" | "city" | "delegated";
   readonly edition?: "manuscript" | "story";
   readonly lang?: string;
@@ -19,6 +20,7 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     draftId: draft.id,
     scope,
     revision: draft.updatedAt,
+    ...(draft.entityId ? { entityId: draft.entityId } : {}),
     ...(draft.owner ? { owner: draft.owner } : {}),
     ...(draft.edition ? { edition: draft.edition } : {}),
     ...(draft.lang ? { lang: draft.lang } : {}),
@@ -32,6 +34,7 @@ export function canReopenCityEdit(
   session: CityScope,
 ): boolean {
   return Boolean(source && source.scope === cityScopeKey(session) && source.draftId === draft.id &&
+    source.owner === draft.owner && source.entityId === draft.entityId &&
     source.edition === draft.edition && source.lang === draft.lang && source.revision === draft.updatedAt);
 }
 
