@@ -49,6 +49,7 @@ export interface DeliveryTargetRef {
 }
 
 export interface StudioHandoffState {
+  readonly scope?: string;
   readonly handoffId: string;
   readonly eventId?: string;
   readonly draftId?: string;

@@ -176,7 +176,7 @@ export function enqueueJob(
   const kept = runs.filter((run) => !expired.has(run));
   const previous = kept.findLast(({ job: other }) =>
     other.draftId === job.draftId && other.authorDid === job.authorDid && other.entityId === job.entityId &&
-    other.cityHost === job.cityHost && other.cityDid === job.cityDid,
+    other.cityHost === job.cityHost && other.cityDid === job.cityDid && other.sourceRevision === job.sourceRevision,
   );
   const resend = job.targets.filter((target) => {
     const state = previous?.states[target.id]?.state;

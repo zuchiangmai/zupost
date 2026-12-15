@@ -76,7 +76,16 @@ export interface CityArticleBlock {
   readonly assetCids?: readonly string[];
 }
 
+export interface CityDraftTarget {
+  readonly platform: string;
+  readonly owner: "me" | "city" | "delegated";
+  readonly holder?: string;
+  readonly account: string;
+}
+
 export interface CityDraftSummary {
+  readonly segments?: readonly { readonly text: string; readonly assetCids: readonly string[] }[];
+  readonly targets?: readonly CityDraftTarget[];
   readonly id: string;
   readonly format: "article" | "short";
   readonly title: string;
@@ -380,6 +389,7 @@ export interface DeliveryTarget {
 }
 
 export interface PublishJob {
+  readonly sourceRevision?: number;
   readonly jobId: string;
   readonly origin: JobOrigin;
   readonly surface?: ExtensionSurface;

@@ -70,6 +70,7 @@ export interface DistributeStudioProps {
   readonly scheduleLabels: readonly string[];
   readonly scheduling?: boolean;
   readonly onScheduleOnServer?: (runAtMs: number) => void;
+  readonly requireSelection?: boolean;
   readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
   readonly onFocusTab: (ref: DeliveryTargetRef) => void;
   readonly onConfirmPublished: (runs: readonly ActiveDeliveryRun[]) => void;
@@ -188,7 +189,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   );
 
   const focusEntry =
-    accountEntries.find((e) => e.account.id === focusAccountId) ?? accountEntries[0];
+    accountEntries.find((e) => e.account.id === focusAccountId) ??
+    accountEntries.find((e) => selectedAccountIds.includes(e.account.id)) ?? accountEntries[0];
   const focusAccount = focusEntry?.account;
   const focusFamily = focusEntry?.family;
   const focusFormat =
@@ -807,7 +809,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <button
                 type="button"
                 className="zp-link-btn accent"
-                disabled={preparing || scheduling || Boolean(previewIssue)}
+                disabled={preparing || scheduling || Boolean(previewIssue) || (props.requireSelection && !selectedAccountIds.includes(focusAccount.id))}
                 onClick={() => onStartDelivery([focusAccount])}
               >
                 {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -957,7 +959,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn accent"
-              disabled={preparing || scheduling || Boolean(previewIssue)}
+              disabled={preparing || scheduling || Boolean(previewIssue) || (props.requireSelection && !selectedAccountIds.includes(focusAccount.id))}
               onClick={() => onStartDelivery([focusAccount])}
             >
               {t("dist.singleFill", { name: focusAccount.displayName })}

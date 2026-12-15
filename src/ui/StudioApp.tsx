@@ -29,6 +29,7 @@ import {
   previewBodyHtml,
   type CityDraftSource,
 } from "../core/city-article.ts";
+import { cityDraftAttachments, photosBySegment, selectedCityAccounts } from "../core/city-intake.ts";
 import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
 import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
@@ -112,6 +113,7 @@ interface LocalDraftRecord {
   readonly citySource?: CityDraftSource;
   readonly coverCid?: string | null;
   readonly media?: readonly AssetRef[];
+  readonly segmentCids?: readonly (readonly string[])[];
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -247,7 +249,7 @@ export function StudioApp(): ReactNode {
   const [schedulableAccounts, setSchedulableAccounts] = useState<readonly CitySchedulableAccount[]>([]);
   const [pickedIds, setPickedIds] = useState<string[]>([]);
 
-  const pendingHandoffRef = useRef<{ readonly eventId?: string; readonly draftId?: string } | null>(
+  const pendingHandoffRef = useRef<{ readonly scope?: string; readonly eventId?: string; readonly draftId?: string } | null>(
     initialDraftQuery
       ? {
           ...(initialEventQuery ? { eventId: initialEventQuery } : {}),
@@ -276,7 +278,7 @@ export function StudioApp(): ReactNode {
     ? resolveVenueDraftPair(cityDrafts, activeCityDraftId) : null, [activeCityDraftId, activeSource, cityDrafts, currentScope]);
   const [activeEventId, setActiveEventId] = useState<string>(initialEventQuery ?? "");
   const [activeDeckSections, setActiveDeckSections] = useState<readonly CityDeckSection[]>([]);
-  const [segmentMedia, setSegmentMedia] = useState<readonly (readonly AssetRef[])[]>([]);
+  const [segmentCids, setSegmentCids] = useState<readonly (readonly string[])[]>(initialDraft.segmentCids ?? []);
   const [editorMountKey, setEditorMountKey] = useState<number>(1);
   const [, setToolbarTick] = useState<number>(0);
   const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
@@ -288,6 +290,8 @@ export function StudioApp(): ReactNode {
   const [sourceRefs, setSourceRefs] = useState<string[]>([...initialDraft.sourceRefs]);
   const [coverMedia, setCoverMedia] = useState<AttachedMediaItem | null>(null);
   const [attachedMedia, setAttachedMedia] = useState<AttachedMediaItem[]>([]);
+  const segmentMedia = useMemo(() => photosBySegment(shortSegments, segmentCids, attachedMedia),
+    [shortSegments, segmentCids, attachedMedia]);
   const [videoMedia, setVideoMedia] = useState<AttachedMediaItem | null>(null);
 
   const isDemoMode = initialQuery.get("demo") === "1";
@@ -351,6 +355,10 @@ export function StudioApp(): ReactNode {
       readonly materials: readonly CityMaterialItem[];
       readonly schedulableAccounts?: readonly CitySchedulableAccount[];
     }) => {
+      const pending = pendingHandoffRef.current;
+      const scope = cityScopeKey(bundle.session);
+      if (pending?.scope && pending.scope !== scope) pendingHandoffRef.current = null;
+      else if (pending && scope) pendingHandoffRef.current = { ...pending, scope };
       setCitySession(bundle.session);
       setCityEntities(bundle.entities);
       setActiveEntityId((prev) =>
@@ -376,12 +384,15 @@ export function StudioApp(): ReactNode {
   }, []);
 
   useEffect(() => {
+    let version = 0;
     void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
+      if (version !== 0) return;
       if (handoff) {
         if (handoff.newDraft) {
           window.setTimeout(() => newDraftRef.current(), 0);
         } else if (handoff.eventId || handoff.draftId) {
           pendingHandoffRef.current = {
+            ...(handoff.scope ? { scope: handoff.scope } : {}),
             ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
             ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
           };
@@ -397,21 +408,24 @@ export function StudioApp(): ReactNode {
     });
 
     const unsubCity = subscribeCityBridgeUpdates((bundle) => {
+      version++;
       applyCityBundle(bundle);
       setCityConnected(Boolean(bundle.session.viewerDid));
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      const requested = ++version;
       if (handoff.newDraft) {
         newDraftRef.current();
       } else if (handoff.eventId || handoff.draftId) {
         pendingHandoffRef.current = {
+          ...(handoff.scope ? { scope: handoff.scope } : {}),
           ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
           ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
         };
       }
       void consumeStudioHandoff(handoff.handoffId);
       void fetchCityBridgeState().then(({ bundle, connected }) => {
-        if (connected || bundle.drafts.length > 0) {
+        if (requested === version && (connected || bundle.drafts.length > 0)) {
           applyCityBundle(bundle);
           setCityConnected(connected);
         }
@@ -426,6 +440,7 @@ export function StudioApp(): ReactNode {
       });
     }, 1500);
     return () => {
+      version++;
       unsubCity();
       unsubHandoff();
       unsubSessions();
@@ -473,11 +488,12 @@ export function StudioApp(): ReactNode {
       ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
-      title: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : title,
-      lead: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : lead,
+      title: composerFormat === "short" && !activeSource ? "" : title,
+      lead: composerFormat === "short" && !activeSource ? "" : lead,
       bodyHtml: persistableBodyHtml(bodyHtml),
       plainText: activeSource?.edition || activeSource?.lang ? plainText : effectivePlain,
       shortSegments,
+      ...(segmentCids.length ? { segmentCids } : {}),
       sourceRefs,
       coverCid: coverMedia?.asset.cid ?? null,
       media: [...new Map([...attachedMedia, ...(coverMedia ? [coverMedia] : [])].map(({ asset }) =>
@@ -506,11 +522,14 @@ export function StudioApp(): ReactNode {
     plainText,
     screen,
     shortSegments,
+    segmentCids,
     sourceRefs,
     title,
   ]);
 
-  const draftRun = runForDraft(deliveries, activeCityDraftId ?? activeDraftId);
+  const draftRun = runForDraft(deliveries.filter(({ job }) =>
+    canAccessDelivery(job, citySession) && job.entityId === (activeDraftEntityId ?? activeEntityId) &&
+    job.sourceRevision === activeSource?.revision), activeCityDraftId ?? activeDraftId);
   const activeRun = draftRun && !draftRun.paused && draftRun.job.jobId !== closedRunId &&
     (!isRunFinished(draftRun) || draftRun.job.targets.some((target) => draftRun.states[target.id]?.state === "published"))
     ? draftRun : null;
@@ -652,7 +671,7 @@ export function StudioApp(): ReactNode {
     for (const asset of imported?.assets ?? []) {
       if (assets.has(asset.cid)) assets.set(asset.cid, asset);
     }
-    if (!rec.media) {
+    if (!rec.media && !rec.citySource) {
       const refs = new Set(rec.sourceRefs);
       for (const item of materials) {
         if (item.kind !== "image" || !item.asset || !item.asset.mime.startsWith("image/")) continue;
@@ -703,6 +722,12 @@ export function StudioApp(): ReactNode {
     (rec: LocalDraftRecord, skipRehydrate = false): void => {
       if (rec.citySource && rec.citySource.scope !== currentScope) return;
       const generation = ++draftGeneration.current;
+      if (rec.citySource) {
+        const entityId = rec.entityId ?? activeEntityId;
+        const imported = cityDrafts.find((draft) => canReopenCityEdit(rec.citySource, draft, citySession));
+        selectedEntity.current = entityId;
+        setSelectedAccountIds(selectedCityAccounts(imported, entityId, schedulableAccounts, allConnectedAccounts));
+      }
       setActiveSource(rec.citySource);
       if (rec.entityId) setActiveEntityId(rec.entityId);
       setClosedRunId("");
@@ -710,7 +735,7 @@ export function StudioApp(): ReactNode {
       setExtraMedia([]);
       setVideoMedia(null);
       setActiveDeckSections([]);
-      setSegmentMedia([]);
+      setSegmentCids(rec.segmentCids ?? []);
       setActiveDraftId(rec.id);
       setActiveDraftEntityId(rec.entityId ?? activeEntityId);
       setActiveEventId(rec.eventId ?? "");
@@ -731,7 +756,7 @@ export function StudioApp(): ReactNode {
         restoreDraftMedia(rec, generation);
       }
     },
-    [activeEntityId, currentScope, initialPanelQuery, restoreDraftMedia],
+    [activeEntityId, allConnectedAccounts, cityDrafts, citySession, currentScope, initialPanelQuery, restoreDraftMedia, schedulableAccounts],
   );
 
   const handleNewDraft = useCallback((): void => {
@@ -742,7 +767,7 @@ export function StudioApp(): ReactNode {
       return next;
     });
     setActiveDeckSections([]);
-    setSegmentMedia([]);
+    setSegmentCids([]);
     setCoverMedia(null);
     setAttachedMedia([]);
     setVideoMedia(null);
@@ -755,6 +780,26 @@ export function StudioApp(): ReactNode {
     newDraftRef.current = handleNewDraft;
   }, [handleNewDraft]);
 
+  const appendSegmentPhotos = useCallback((cids: readonly string[]) => {
+    if (composerFormat !== "short") return;
+    setSegmentCids((prev) => {
+      const next = [...prev];
+      while (next.length <= activeSegmentIdx) next.push([]);
+      next[activeSegmentIdx] = [...new Set([...(next[activeSegmentIdx] ?? []), ...cids])];
+      return next;
+    });
+  }, [activeSegmentIdx, composerFormat]);
+
+  const removeSegmentPhoto = (idx: number, cid?: string): void => {
+    const next = segmentMedia.map((items, index) =>
+      items.filter((item) => index !== idx || (cid && item.asset.cid !== cid)).map(({ asset }) => asset.cid));
+    if (!cid) next.splice(idx, 1);
+    const retained = new Set(next.flat());
+    setSegmentCids(next);
+    setAttachedMedia((prev) => prev.filter((item) => retained.has(item.asset.cid)));
+    setCoverMedia((prev) => prev && retained.has(prev.asset.cid) ? prev : null);
+  };
+
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
@@ -762,8 +807,10 @@ export function StudioApp(): ReactNode {
         setActiveEventId((prev) => prev || item.eventId || "");
       }
       if (item.kind === "image" && item.asset) {
+        const generation = draftGeneration.current;
         const preview =
           (await resolveMaterialPreviewUrl(item, 640, citySession.cityHost)) ?? undefined;
+        if (generation !== draftGeneration.current) return;
         const entry: AttachedMediaItem = {
           asset: { ...item.asset, fromRef: item.ref },
           ...(preview ? { previewUrl: preview } : {}),
@@ -772,6 +819,7 @@ export function StudioApp(): ReactNode {
           setCoverMedia(entry);
           showToast(t("studio.coverUpdated"));
         } else {
+          appendSegmentPhotos([item.asset.cid]);
           setAttachedMedia((prev) =>
             prev.some((m) => m.asset.cid === item.asset?.cid) ? prev : [...prev, entry],
           );
@@ -807,7 +855,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.chapterClipped"));
     },
-    [activeSegmentIdx, citySession.cityHost, composerFormat, showToast, t],
+    [activeSegmentIdx, appendSegmentPhotos, citySession.cityHost, composerFormat, showToast, t],
   );
 
   const handleMakeQuoteCard = useCallback(
@@ -995,7 +1043,7 @@ export function StudioApp(): ReactNode {
   const handleOpenCityDraft = useCallback(
     (draft: CityDraftSummary): void => {
       const source = cityDraftSource(draft, citySession);
-      if ((draft.edition || draft.lang) && !source) {
+      if (!source) {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
@@ -1045,12 +1093,19 @@ export function StudioApp(): ReactNode {
         void handleConvertToArticle(item, undefined, draft.format, draft);
         return;
       }
+      const attachments = content
+        ? { shortSegments: [draft.plainText], sourceRefs: content.sourceRefs, media: content.assets, coverCid: content.cover?.cid ?? null }
+        : cityDraftAttachments(draft, materials);
+      if (!attachments) {
+        showToast(t("studio.sourceUnavailable"));
+        return;
+      }
       const targetEntityId = draft.entityId ??
         entities.find((entity) => entity.kind === draft.owner && entity.id === activeEntityId)?.id ??
         entities.find((entity) => entity.kind === draft.owner)?.id ?? activeEntityId;
       openDraftRecord({
-        id: source ? "city-edit-" + crypto.randomUUID() : draft.id,
-        ...(source ? { citySource: source } : {}),
+        id: "city-edit-" + crypto.randomUUID(),
+        citySource: source,
         ...(targetEntityId ? { entityId: targetEntityId } : {}),
         ...(draft.eventId ? { eventId: draft.eventId } : {}),
         format: draft.format,
@@ -1058,9 +1113,7 @@ export function StudioApp(): ReactNode {
         lead: draft.lead,
         bodyHtml: content?.bodyHtml || plainToHtml(draft.plainText),
         plainText: draft.plainText,
-        shortSegments: [draft.plainText],
-        sourceRefs: content?.sourceRefs ?? [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
-        ...(content ? { media: content.assets, coverCid: content.cover?.cid ?? null } : {}),
+        ...attachments,
         updatedAt: draft.updatedAt,
       });
     },
@@ -1070,7 +1123,7 @@ export function StudioApp(): ReactNode {
   const deepLinkOpenedRef = useRef(false);
   useEffect(() => {
     const target = pendingHandoffRef.current;
-    if (!target || cityDrafts.length === 0) return;
+    if (!target || !currentScope || (target.scope && target.scope !== currentScope) || cityDrafts.length === 0) return;
     const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
     if (!pair) {
       if (!target.draftId && target.eventId && cityDrafts.some((draft) => draft.eventId === target.eventId)) {
@@ -1084,7 +1137,7 @@ export function StudioApp(): ReactNode {
     pendingHandoffRef.current = null;
     deepLinkOpenedRef.current = true;
     handleOpenCityDraft(pair.primary);
-  }, [cityDrafts, handleOpenCityDraft, showToast, t]);
+  }, [cityDrafts, currentScope, handleOpenCityDraft, showToast, t]);
 
   useEffect(() => {
     if (deepLinkOpenedRef.current) return;
@@ -1198,7 +1251,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.photoAdded"));
     },
-    [composerFormat, coverMedia, screen, showToast, t],
+    [appendSegmentPhotos, composerFormat, coverMedia, screen, showToast, t],
   );
 
   const handleWriteWithItems = useCallback(
@@ -1346,6 +1399,7 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.photoAdded"));
         return;
       }
+      if (!asCoverOnly) appendSegmentPhotos(added.map(({ asset }) => asset.cid));
       setAttachedMedia((prev) => [...prev, ...added]);
       if (asCoverOnly && added[0]) {
         setCoverMedia(added[0]);
@@ -1412,8 +1466,10 @@ export function StudioApp(): ReactNode {
     });
     const builtSegments: readonly ShortSegment[] = (composerFormat === "carousel" ? [plainText || title] : shortSegments)
       .map((txt, idx) => ({
-        text: txt.trim() || (idx === 0 ? title : ""),
-        media: segmentMedia[idx] ?? (idx === 0 ? allAssets : []),
+        text: segmentCids.length ? txt : txt.trim() || (idx === 0 ? title : ""),
+        media: composerFormat === "short" && !activeSource?.structured
+          ? (segmentMedia[idx] ?? []).map(({ asset }) => asset)
+          : idx === 0 ? allAssets : [],
         ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
       }))
       .filter((s) => s.text.length > 0 || s.media.length > 0);
@@ -1456,6 +1512,7 @@ export function StudioApp(): ReactNode {
     lead,
     plainText,
     segmentMedia,
+    segmentCids,
     shortSegments,
     sourceRefs,
     t,
@@ -1511,6 +1568,7 @@ export function StudioApp(): ReactNode {
         entityId: activeDraftEntityId ?? activeEntityId,
         owner: activeSource?.owner ?? activeEntity?.kind ?? citySession.activeEntityKind,
         draftId: activeCityDraftId ?? activeDraftId,
+        ...(activeSource ? { sourceRevision: activeSource.revision } : {}),
         ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
         contentCid: `draft-${activeCityDraftId ?? activeDraftId}-${Date.now()}`,
@@ -1933,10 +1991,10 @@ export function StudioApp(): ReactNode {
           activeEntityName={activeEntityName}
           connectedAccounts={connectedAccounts}
           selectedAccountIds={selectedAccountIds}
+          requireSelection={Boolean(activeSource)}
           sessions={sessions}
           overrides={overrides}
-          activeRun={activeRun?.job.draftId === (activeCityDraftId ?? activeDraftId) &&
-            canAccessDelivery(activeRun.job, citySession) ? activeRun : null}
+          activeRun={activeRun}
           usedMaterials={usedMaterialsForCurrent}
           t={t}
           onBackToEditor={() => setScreen("editor")}
@@ -2355,6 +2413,7 @@ export function StudioApp(): ReactNode {
                         const charLen = seg.trim().length;
                         const overLimit = charLen > 280;
                         const isFocused = activeSegmentIdx === idx;
+                        const photos = segmentMedia[idx] ?? [];
                         return (
                           <div
                             key={idx}
@@ -2385,6 +2444,7 @@ export function StudioApp(): ReactNode {
                                       aria-label={t("studio.removeSegment")}
                                       onClick={(ev) => {
                                         ev.stopPropagation();
+                                        removeSegmentPhoto(idx);
                                         setShortSegments((prev) => prev.filter((_, i) => i !== idx));
                                         setActiveSegmentIdx((cur) => Math.max(0, Math.min(cur, shortSegments.length - 2)));
                                       }}
@@ -2407,9 +2467,9 @@ export function StudioApp(): ReactNode {
                                 }
                               />
 
-                              {idx === 0 && attachedMedia.length > 0 ? (
+                              {photos.length > 0 ? (
                                 <div className="zp-attach-row" style={{ padding: 0, marginTop: 8 }}>
-                                  {attachedMedia.map((m) => (
+                                  {photos.map((m) => (
                                     <div key={m.asset.cid} style={{ position: "relative" }}>
                                       <button
                                         type="button"
@@ -2432,9 +2492,7 @@ export function StudioApp(): ReactNode {
                                         type="button"
                                         className="zp-attach-rm"
                                         aria-label="Remove"
-                                        onClick={() =>
-                                          setAttachedMedia((prev) => prev.filter((item) => item.asset.cid !== m.asset.cid))
-                                        }
+                                        onClick={() => removeSegmentPhoto(idx, m.asset.cid)}
                                       >
                                         ×
                                       </button>
