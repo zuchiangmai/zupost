@@ -77,6 +77,12 @@ export interface CityArticleBlock {
 }
 
 export interface CityDraftSummary {
+  readonly autoFill?: {
+    readonly bot: string;
+    readonly source: string;
+    readonly revision: string;
+    readonly received: number;
+  };
   readonly id: string;
   readonly format: "article" | "short";
   readonly title: string;
@@ -380,6 +386,7 @@ export interface DeliveryTarget {
 }
 
 export interface PublishJob {
+  readonly automatic?: { readonly rule: string; readonly tab: number };
   readonly jobId: string;
   readonly origin: JobOrigin;
   readonly surface?: ExtensionSurface;

@@ -110,14 +110,25 @@ export function probePageActiveHandleMainWorld(): string {
     }
     return "";
   }
-  if (host.endsWith("medium.com")) {
-    const mLink = document.querySelector('a[href^="https://medium.com/@"], a[href^="/@"]');
-    if (mLink instanceof HTMLAnchorElement) {
-      const m = /\/@([A-Za-z0-9_.-]+)/.exec(mLink.href);
-      if (m?.[1]) return m[1];
+  function currentMediumHandle(): string {
+    if (location.origin !== "https://medium.com") return "";
+    const handles = new Set<string>();
+    const links = document.querySelectorAll(
+      '[data-testid="userMenu"] a[href], [data-testid="userMenuPopover"] a[href], [data-testid="userMenuButton"] a[href], a[data-testid="userMenuButton"][href]',
+    );
+    for (const link of links) {
+      if (
+        !(link instanceof HTMLAnchorElement) ||
+        link.origin !== location.origin ||
+        link.closest('article, [contenteditable], [hidden], [aria-hidden="true"]')
+      )
+        continue;
+      const handle = /^\/@([A-Za-z0-9_.-]+)\/?$/.exec(link.pathname)?.[1];
+      if (handle) handles.add(handle.toLowerCase());
     }
-    return "";
+    return handles.size === 1 ? ([...handles][0] ?? "") : "";
   }
+  if (host === "medium.com") return currentMediumHandle();
   if (host.endsWith("farcaster.xyz") || host.endsWith("warpcast.com")) {
     const reserved = new Set([
       "",
@@ -576,6 +587,33 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
 }
 
 export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  function currentMediumHandle(): string {
+    if (location.origin !== "https://medium.com") return "";
+    const handles = new Set<string>();
+    const links = document.querySelectorAll(
+      '[data-testid="userMenu"] a[href], [data-testid="userMenuPopover"] a[href], [data-testid="userMenuButton"] a[href], a[data-testid="userMenuButton"][href]',
+    );
+    for (const link of links) {
+      if (
+        !(link instanceof HTMLAnchorElement) ||
+        link.origin !== location.origin ||
+        link.closest('article, [contenteditable], [hidden], [aria-hidden="true"]')
+      )
+        continue;
+      const handle = /^\/@([A-Za-z0-9_.-]+)\/?$/.exec(link.pathname)?.[1];
+      if (handle) handles.add(handle.toLowerCase());
+    }
+    return handles.size === 1 ? ([...handles][0] ?? "") : "";
+  }
+
+  const mismatch = new Error("Check the signed-in Medium account before filling.");
+  const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "").toLowerCase();
+  function verifyAccount(): void {
+    const observed = currentMediumHandle();
+    if (!payload.automatic && (!expected || !observed)) return;
+    if (!expected || observed !== expected) throw mismatch;
+  }
+
   const view = document.defaultView;
   const FileCtor = view?.File ?? File;
   const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
@@ -649,6 +687,7 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
         sel.addRange(range);
         document.dispatchEvent(new EventCtor("selectionchange"));
       }
+      verifyAccount();
       const beforeImgs = editor.querySelectorAll("img").length;
       const file = decodeFile(item.file);
       const fileDt = new DataTransferCtor();
@@ -661,12 +700,14 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
         }),
       );
       await sleep(160);
+      verifyAccount();
       if (editor.querySelectorAll("img").length <= beforeImgs) {
         const dropDt = new DataTransferCtor();
         dropDt.items.add(file);
         editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
         await sleep(140);
       }
+      verifyAccount();
       if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
         range.deleteContents();
@@ -701,6 +742,7 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
     await waitForSelector("h3[data-testid='editorTitleParagraph'], span.defaultValue.defaultValue--root, div[contenteditable='true']");
     await sleep(300);
 
+    verifyAccount();
     const titleEl = document.querySelector("h3[data-testid='editorTitleParagraph']");
     if (titleEl instanceof HTMLElement && payload.title) {
       const host = titleEl.closest('[contenteditable="true"]');
@@ -713,6 +755,7 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
         sel.removeAllRanges();
         sel.addRange(range);
       }
+      verifyAccount();
       let insertedTitle = false;
       if (typeof document.execCommand === "function") {
         try {
@@ -722,6 +765,7 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
         }
       }
       if (!insertedTitle) {
+        verifyAccount();
         titleEl.textContent = payload.title;
       }
       editable.dispatchEvent(new EventCtor("input", { bubbles: true }));
@@ -748,14 +792,19 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
       cancelable: true,
       clipboardData: dt,
     });
+    verifyAccount();
     editor.dispatchEvent(paste);
     await sleep(160);
+    verifyAccount();
     await pasteInlineFigures(editor);
 
-    return { ok: true, draftUrl: location.href };
+    verifyAccount();
+    const activeHandle = currentMediumHandle();
+    return { ok: true, draftUrl: location.href, ...(activeHandle ? { activeHandle } : {}) };
   } catch (err) {
     return {
       ok: false,
+      ...(err === mismatch ? { code: "account-mismatch" } : {}),
       draftUrl: location.href,
       detail: err instanceof Error ? err.message : "Couldn’t fill Medium.",
     };

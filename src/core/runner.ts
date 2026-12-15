@@ -20,6 +20,7 @@ import {
   runXAccountMenuMainWorld,
 } from "../adapters/overseas-injectors.ts";
 import { AdapterStopError, getComposerAdapter } from "../adapters/registry.ts";
+import { matchesAccount } from "./auto-fill.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
 import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS, normalizeChannelHandle } from "./channel-settings.ts";
@@ -154,6 +155,8 @@ function resolveEntityOwner(entityId: string): "city" | "delegated" | "me" {
 }
 
 export interface RunnerBridgeCallbacks {
+  readonly readOriginalImage?: (tab: number, cid: string) => Promise<Uint8Array>;
+  readonly stillCurrent?: (job: PublishJob) => Promise<boolean>;
   readonly onReceipt: (
     req: UpsertReceiptRequest,
   ) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
@@ -163,6 +166,8 @@ export interface RunnerBridgeCallbacks {
 }
 
 export class SequentialRunner {
+  private readonly readOriginalImage: RunnerBridgeCallbacks["readOriginalImage"];
+  private readonly stillCurrent: RunnerBridgeCallbacks["stillCurrent"];
   private runs: readonly ActiveDeliveryRun[] = [];
   private pumping: Promise<void> | null = null;
   private restoringTask: Promise<void> | null = null;
@@ -174,6 +179,8 @@ export class SequentialRunner {
   private readonly readBlobBytes: ((cid: string, origin: "archive" | "pod") => Promise<Uint8Array | undefined>) | undefined;
 
   constructor(callbacks: RunnerBridgeCallbacks) {
+    this.readOriginalImage = callbacks.readOriginalImage;
+    this.stillCurrent = callbacks.stillCurrent;
     this.onReceipt = callbacks.onReceipt;
     this.readBlobBytes = callbacks.readBlobBytes;
     this.saveRuns = callbacks.saveRuns;
@@ -416,6 +423,7 @@ export class SequentialRunner {
 
   async start(job: PublishJob): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
+    if (job.automatic && this.runs.some((run) => run.job.draftId === job.draftId)) return this.runs;
     const queued = enqueueJob(this.runs, job, Date.now());
     this.commit(queued.runs);
     for (const tabId of queued.staleTabIds) await this.closeTab(tabId);
@@ -430,6 +438,7 @@ export class SequentialRunner {
     await this.ready;
     const found = this.locate(ref);
     if (!found || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
+    if (found.run.job.automatic) return this.runs;
     if (options?.ignoreExpectedHandle || options?.nextChannel) {
       this.commit(
         patchRun(this.runs, ref.runId, (run) => ({
@@ -478,6 +487,7 @@ export class SequentialRunner {
   private async runRestore(ref: DeliveryTargetRef): Promise<void> {
     const found = this.locate(ref);
     if (!found || found.state?.state !== "draft-ready") return;
+    if (found.run.job.automatic) return;
     const { target, state } = found;
     const adapter = getComposerAdapter(target.channel);
     if (!adapter?.switchAccount || !needsOwnBrowserAccount(target.channel)) return;
@@ -716,6 +726,7 @@ export class SequentialRunner {
   private async recordPublished(ref: DeliveryTargetRef, publishedUrl: string): Promise<void> {
     const found = this.locate(ref);
     if (!found || found.state?.state === "published") return;
+    if (found.run.job.automatic && !inferHandleFromPublishedUrl(found.target.channel, publishedUrl)) return;
     const { run, target, state } = found;
     const { job } = run;
     const activeHandle =
@@ -863,7 +874,39 @@ export class SequentialRunner {
 
       await waitForTabComplete(filling, 20000);
       await chrome.tabs.update(filling, { active: true }).catch(() => {});
-      await this.useExpectedAccount(adapter, target, filling, composeUrl);
+      const images = new Map<string, File>();
+      if (job.automatic) {
+        if (job.work.kind !== "article") throw new Error("Expected an article.");
+        const media = [job.work.cover, ...job.work.figures.flatMap((f) => [f.asset, ...(f.gallery ?? [])])];
+        for (const asset of media) {
+          if (!asset || images.has(asset.cid)) continue;
+          const bytes = await this.readOriginalImage?.(job.automatic.tab, asset.cid);
+          if (!bytes?.byteLength || (asset.size && bytes.byteLength !== asset.size))
+            throw new Error("Check images in Post.");
+          images.set(asset.cid, new File([new Uint8Array(bytes)], asset.name, { type: asset.mime }));
+        }
+        const handle = await waitForActiveHandle(filling, () => true, READ_ONLY_HANDLE_WAIT_MS);
+        const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
+        const [session] = await this.probeSessions([target.channel]);
+        if (
+          !matchesAccount(target, session) ||
+          normalizeChannelHandle(target.channel, handle).toLowerCase() !== expected.toLowerCase()
+        ) {
+          throw new AdapterStopError(
+            "Check the signed-in account before preparing this draft.",
+            "account-mismatch",
+            handle,
+          );
+        }
+        if (!(await this.stillCurrent?.(job)) || this.locate(ref)?.state?.state !== "running") {
+          throw new AdapterStopError(
+            "The draft or its settings changed. Check the current version in Post.",
+            "dom-changed",
+          );
+        }
+      } else {
+        await this.useExpectedAccount(adapter, target, filling, composeUrl);
+      }
 
       const canonicalUrl = this.locate(ref)?.run.canonicalUrl;
       const res = await adapter.fillDraft({
@@ -872,12 +915,18 @@ export class SequentialRunner {
         target,
         override,
         ...(canonicalUrl ? { canonicalUrl } : {}),
-        resolveAsset: (asset, aspect) =>
-          resolveAssetToFile(
+        resolveAsset: async (asset, aspect) => {
+          if (job.automatic) {
+            const image = images.get(asset.cid);
+            if (!image) throw new Error("Check images in Post.");
+            return image;
+          }
+          return resolveAssetToFile(
             asset,
             aspect,
             this.readBlobBytes ? { readBlobBytes: this.readBlobBytes } : undefined,
-          ),
+          );
+        },
         reportProgress: report,
       });
 

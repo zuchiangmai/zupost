@@ -1,5 +1,6 @@
 import { defineBackground } from "wxt/utils/define-background";
 import type {
+  PublishJob,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
@@ -28,7 +29,8 @@ import {
   runOpenStudioHandoff,
 } from "../src/core/city-bridge-parser.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
-import { canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
+import { automaticJob, matchesAccount, ruleKey, serializedFills, type FillRule } from "../src/core/auto-fill.ts";
+import { canAccessDelivery, cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
 import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
 import {
   createReceiptLedger,
@@ -43,7 +45,7 @@ const STORAGE_CITY_KEY = "zupost_city_cache_v1";
 const STORAGE_RECEIPTS_KEY = "zupost_receipts_v1";
 const LOCAL_MEDIA_CACHE_NAME = "zupost-media-v1";
 const STORAGE_HANDOFF_KEY = "zupost_studio_handoff_v1";
-const BASE_CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*"];
+const BASE_CITY_TAB_PATTERNS = ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "https://polis.exe.xyz/*"];
 
 function getCityTabPatterns(): string[] {
   const hosts = chrome.runtime.getManifest().host_permissions ?? [];
@@ -494,7 +496,61 @@ export default defineBackground(() => {
     deliver: upsertReceiptOnCityTab,
   });
 
+  const readRule = async (session: CityIdentitySession) => {
+    const scope = cityScopeKey(session);
+    if (!scope) return;
+    const key = ruleKey(scope);
+    const rule = (await chrome.storage.local.get<Record<string, FillRule>>(key))[key];
+    if (
+      rule?.scope === scope &&
+      rule.target?.expectedHandle &&
+      rule.id &&
+      rule.bot &&
+      rule.lang &&
+      Number.isSafeInteger(rule.after) &&
+      (rule.target.channel === "x-article" || rule.target.channel === "medium")
+    )
+      return rule;
+  };
+
+  async function stillCurrent(job: PublishJob): Promise<boolean> {
+    if (!job.automatic) return false;
+    const reply: unknown = await chrome.tabs
+      .sendMessage(job.automatic.tab, {
+        type: "CITY_RPC_CHECK_DRAFT",
+        payload: {
+          cityHost: job.cityHost,
+          cityDid: job.cityDid,
+          viewerDid: job.authorDid,
+          draftId: job.draftId,
+          revision: job.contentCid,
+        },
+      })
+      .catch(() => null);
+    const draft = isRecord(reply) && reply.ok === true ? parseDraft(reply.data) : null;
+    if (!draft) return false;
+    const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+    const cache = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
+    if (
+      !cache ||
+      !canAccessDelivery(job, cache.session) ||
+      cache.posted.some((note) => note.eventId === job.eventId) ||
+      !cache.drafts.some((item) => item.id === draft.id && item.autoFill?.revision === job.contentCid)
+    )
+      return false;
+    const rule = await readRule(cache.session);
+    if (!rule || rule.id !== job.automatic.rule) return false;
+    const live = automaticJob(cache.session, rule, draft, job.automatic.tab);
+    return live?.jobId === job.jobId && JSON.stringify(live.work) === JSON.stringify(job.work);
+  }
+
   const runner = new SequentialRunner({
+    stillCurrent,
+    readOriginalImage: async (tab, cid) => {
+      const hit = await sendBlobRequestToTab(tab, cid);
+      if (!hit) throw new Error("Reconnect the original Post tab.");
+      return base64ToBytes(hit.bytesBase64);
+    },
     loadRuns: async () => {
       if (!chrome.storage.session?.get) return [];
       const raw = await chrome.storage.session.get<{ [STORAGE_DELIVERIES_KEY]?: readonly ActiveDeliveryRun[] }>(
@@ -534,6 +590,18 @@ export default defineBackground(() => {
     },
   });
 
+  const enqueue = serializedFills(
+    async (key) => Boolean((await chrome.storage.local.get(key))[key]),
+    (key) => chrome.storage.local.set({ [key]: true }),
+    async (job) => {
+      const target = job.targets[0];
+      if (!target || (await runner.getRuns()).some((item) => item.job.draftId === job.draftId)) return false;
+      const [account] = await runner.probeSessions([target.channel]);
+      return matchesAccount(target, account) && (await stillCurrent(job));
+    },
+    (job) => runner.start(job),
+  );
+
   chrome.runtime.onInstalled.addListener(() => {
     chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
     void pingCityTabsForState().catch(() => {});
@@ -572,7 +640,10 @@ export default defineBackground(() => {
     }, 450);
   });
 
-  async function handleRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
+  async function handleRequest(
+    req: ExtensionRequest,
+    sender?: chrome.runtime.MessageSender,
+  ): Promise<ExtensionResponse> {
     if (
       req.type === "START_DELIVERY" ||
       req.type === "RETRY_TARGET" ||
@@ -582,6 +653,9 @@ export default defineBackground(() => {
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
     ) {
+      if (req.type === "START_DELIVERY" && req.job.automatic) {
+        return { ok: false, error: "Automatic delivery requires a verified city draft." };
+      }
       const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
       const stored: unknown = raw[STORAGE_CITY_KEY];
       const session = isRecord(stored) ? parseSession(stored.session) : null;
@@ -727,6 +801,22 @@ export default defineBackground(() => {
           syncedAt: Date.now(),
         };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
+        const tab = sender?.tab?.id;
+        if (
+          tab !== undefined &&
+          sender?.frameId === 0 &&
+          sender.url &&
+          new URL(sender.url).host === req.session.cityHost &&
+          normalizedDrafts.some((draft) => draft.autoFill)
+        ) {
+          const rule = await readRule(req.session);
+          if (rule) {
+            for (const draft of normalizedDrafts) {
+              const job = automaticJob(req.session, rule, draft, tab);
+              if (job && !mergedPosted.some((note) => note.eventId === job.eventId)) await enqueue(job);
+            }
+          }
+        }
         chrome.runtime
           .sendMessage({
             type: "CITY_STATE_UPDATED",
@@ -883,7 +973,7 @@ export default defineBackground(() => {
   }
 
   chrome.runtime.onMessage.addListener((message: ExtensionRequest, _sender, sendResponse) => {
-    void handleRequest(message)
+    void handleRequest(message, _sender)
       .then((res) => {
         try {
           sendResponse(res);

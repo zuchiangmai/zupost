@@ -341,6 +341,27 @@ export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult
 }
 
 export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
+  const mismatch = new Error("Check the signed-in X account before filling.");
+  function verifyAccount(): void {
+    if (!payload.automatic) return;
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "").toLowerCase();
+    const avatars = document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"] [data-testid^="UserAvatar-Container-"], [data-testid="DashButton_ProfileIcon_Link"] [data-testid^="UserAvatar-Container-"]',
+    );
+    const avatar = avatars[0];
+    const handle = /^UserAvatar-Container-([A-Za-z0-9_]{1,30})$/.exec(avatar?.getAttribute("data-testid") ?? "")?.[1];
+    if (
+      location.origin !== "https://x.com" ||
+      avatars.length !== 1 ||
+      !avatar ||
+      avatar.closest('article, [contenteditable], [hidden], [aria-hidden="true"]') ||
+      !handle ||
+      handle.toLowerCase() === "unknown" ||
+      handle.toLowerCase() !== expected
+    )
+      throw mismatch;
+  }
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -580,6 +601,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     } else {
       placeCaretInside(target);
     }
+    verifyAccount();
     const transfer = new DataTransferCtor();
     transfer.setData("text/html", isLexicalBody(target) ? adaptHtmlForLexical(html) : html);
     transfer.setData("text/plain", plain);
@@ -647,6 +669,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       };
     }
 
+    verifyAccount();
     const activeHandle = detectActiveXHandle();
     const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
     if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
@@ -705,6 +728,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
         const startHref = location.href;
         for (let attemptIdx = 0; attemptIdx < 3; attemptIdx += 1) {
           const currentWrite = attemptIdx === 0 ? write : findWriteControl();
+          verifyAccount();
           currentWrite?.click();
           const ready = await waitForSelector(bodyReadySelector, 2500);
           if (ready) break;
@@ -754,21 +778,26 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     const plain = normalize(payload.plainText);
     const snippet = plain.slice(0, 48);
 
+    verifyAccount();
     if (titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement) {
       if (titleEl.value.trim() !== payload.title.trim()) {
         titleEl.click();
+        verifyAccount();
         titleEl.focus();
+        verifyAccount();
         if (typeof document.execCommand === "function") {
           document.execCommand("selectAll", false);
           document.execCommand("insertText", false, payload.title);
           await sleep(60);
         }
         if (titleEl.value.trim() !== payload.title.trim()) {
+          verifyAccount();
           setControlValue(titleEl, payload.title);
         }
       }
     } else if (titleEl instanceof HTMLElement && !readText(titleEl).includes(payload.title.slice(0, 12))) {
       titleEl.focus();
+      verifyAccount();
       selectContents(titleEl);
       if (typeof document.execCommand === "function") {
         document.execCommand("insertText", false, payload.title);
@@ -788,6 +817,7 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
         bodyEl.focus();
         selectContents(bodyEl);
         if (typeof document.execCommand === "function") {
+          verifyAccount();
           document.execCommand("insertText", false, payload.plainText);
           await sleep(120);
         }
@@ -808,12 +838,15 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       }
     }
 
+    verifyAccount();
     return {
       ok: true,
       draftUrl: location.href,
       ...(activeHandle ? { activeHandle } : {}),
     };
   } catch (err) {
+    if (err === mismatch)
+      return { ok: false, code: "account-mismatch", draftUrl: location.href, detail: mismatch.message };
     return {
       ok: false,
       code: "dom-changed",
@@ -824,6 +857,27 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
 }
 
 export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload): Promise<InjectResult> {
+  const mismatch = new Error("Check the signed-in X account before filling.");
+  function verifyAccount(): void {
+    if (!payload.automatic) return;
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "").toLowerCase();
+    const avatars = document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"] [data-testid^="UserAvatar-Container-"], [data-testid="DashButton_ProfileIcon_Link"] [data-testid^="UserAvatar-Container-"]',
+    );
+    const avatar = avatars[0];
+    const handle = /^UserAvatar-Container-([A-Za-z0-9_]{1,30})$/.exec(avatar?.getAttribute("data-testid") ?? "")?.[1];
+    if (
+      location.origin !== "https://x.com" ||
+      avatars.length !== 1 ||
+      !avatar ||
+      avatar.closest('article, [contenteditable], [hidden], [aria-hidden="true"]') ||
+      !handle ||
+      handle.toLowerCase() === "unknown" ||
+      handle.toLowerCase() !== expected
+    )
+      throw mismatch;
+  }
+
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -916,11 +970,13 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
           captionInput.click();
           captionInput.focus();
           await sleep(60);
+          verifyAccount();
           if (typeof document.execCommand === "function") {
             document.execCommand("selectAll", false);
             document.execCommand("insertText", false, cleanCaption);
             await sleep(80);
           }
+          verifyAccount();
           if (captionInput.value.trim() !== cleanCaption) {
             const proto =
               captionInput instanceof HTMLTextAreaElement
@@ -1260,6 +1316,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
   }
 
   try {
+    verifyAccount();
     const file = decodeFile(payload.file);
     if (payload.role === "cover") {
       const input = findDedicatedCoverInput();
@@ -1334,6 +1391,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
         await sleep(130);
       }
 
+      verifyAccount();
       const lexicalPasteTransfer = new DataTransferCtor();
       lexicalPasteTransfer.items.add(file);
       body.dispatchEvent(
@@ -1362,6 +1420,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
     let dropTarget = await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst);
     await sleep(60);
 
+    verifyAccount();
     const pasteTransfer = new DataTransferCtor();
     pasteTransfer.items.add(file);
     body.dispatchEvent(
@@ -1381,6 +1440,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       dropTarget = await lockCaretAtAnchorOrBlock(body, null, block, beforeFirst);
       await sleep(60);
     }
+    verifyAccount();
     const dropTransfer = new DataTransferCtor();
     dropTransfer.items.add(file);
     dropTarget.dispatchEvent(new DragEventCtor("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
@@ -1402,6 +1462,7 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       try {
         inlineInput.value = "";
       } catch {}
+      verifyAccount();
       const fileTransfer = new DataTransferCtor();
       fileTransfer.items.add(file);
       inlineInput.files = fileTransfer.files;
@@ -1421,6 +1482,8 @@ export async function injectXArticleMediaMainWorld(payload: XMediaInjectPayload)
       detail: "X didn’t accept the inline image. Paste or insert it from the Insert → Media menu.",
     };
   } catch (err) {
+    if (err === mismatch)
+      return { ok: false, code: "account-mismatch", draftUrl: location.href, detail: mismatch.message };
     return {
       ok: false,
       draftUrl: location.href,
