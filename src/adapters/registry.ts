@@ -168,7 +168,9 @@ async function fillXArticleDraft(
     throw new Error("This channel requires an article manuscript.");
   }
   const { expectedHandle } = ctx.target;
+  const mediaGuard = ctx.job.automatic ? { automatic: true as const, expectedHandle: expectedHandle ?? "" } : {};
   const textPayload: ArticleInjectPayload = {
+    ...(ctx.job.automatic ? { automatic: true } : {}),
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,
@@ -190,11 +192,11 @@ async function fillXArticleDraft(
   let uploaded = 1;
   if (delivery.cover) {
     const file = await serializeFileForPage(await ctx.resolveAsset(delivery.cover, "16:9"));
-    const media = await attachXArticleMedia(ctx.tabId, { file, role: "cover" }, textResult.activeHandle);
+    const media = await attachXArticleMedia(ctx.tabId, { ...mediaGuard, file, role: "cover" }, textResult.activeHandle);
     if (!media.ok) {
       throw new AdapterStopError(
         media.detail || "The article text is in the editor, but the cover image was not attached.",
-        "dom-changed",
+        media.code ?? "dom-changed",
         textResult.activeHandle,
       );
     }
@@ -207,6 +209,7 @@ async function fillXArticleDraft(
       ctx.tabId,
       {
         file,
+        ...mediaGuard,
         role: "inline",
         blockIndex: fig.blockIndex,
         anchorToken: fig.anchorToken,
@@ -217,7 +220,7 @@ async function fillXArticleDraft(
     if (!media.ok) {
       throw new AdapterStopError(
         media.detail || "The article text is in the editor, but an inline image was not attached.",
-        "dom-changed",
+        media.code ?? "dom-changed",
         textResult.activeHandle,
       );
     }
@@ -289,6 +292,7 @@ async function prepareArticleInjectPayload(
   }
   const { expectedHandle } = ctx.target;
   return {
+    ...(ctx.job.automatic ? { automatic: true } : {}),
     title: delivery.title,
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,

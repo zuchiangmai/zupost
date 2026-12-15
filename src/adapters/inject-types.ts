@@ -9,6 +9,7 @@ export interface InlineFigureTransfer {
 }
 
 export interface ArticleInjectPayload {
+  readonly automatic?: true;
   readonly title: string;
   readonly lead?: string;
   readonly htmlContent: string;
@@ -43,6 +44,8 @@ export interface VideoInjectPayload {
 }
 
 export interface XMediaInjectPayload {
+  readonly automatic?: true;
+  readonly expectedHandle?: string;
   readonly file: SerializedFileTransfer;
   readonly role: "cover" | "inline";
   readonly blockIndex?: number;
