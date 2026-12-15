@@ -93,6 +93,7 @@ export interface CityDraftSummary {
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
   readonly edition?: "story" | "manuscript";
+  readonly lang?: string;
   readonly articleBlocks?: readonly CityArticleBlock[];
   readonly pairedDraftId?: string;
   readonly mediaCount: number;

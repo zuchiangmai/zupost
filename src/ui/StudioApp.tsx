@@ -52,6 +52,7 @@ import {
 import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
+  formatDeckLangLabel,
 } from "../core/deck-article.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
@@ -465,10 +466,10 @@ export function StudioApp(): ReactNode {
       ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
-      title: composerFormat === "short" && !activeSource?.edition ? "" : title,
-      lead: composerFormat === "short" && !activeSource?.edition ? "" : lead,
+      title: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : title,
+      lead: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : lead,
       bodyHtml: persistableBodyHtml(bodyHtml),
-      plainText: activeSource?.edition ? plainText : effectivePlain,
+      plainText: activeSource?.edition || activeSource?.lang ? plainText : effectivePlain,
       shortSegments,
       sourceRefs,
       coverCid: coverMedia?.asset.cid ?? null,
@@ -978,7 +979,7 @@ export function StudioApp(): ReactNode {
   const handleOpenCityDraft = useCallback(
     (draft: CityDraftSummary): void => {
       const source = cityDraftSource(draft, citySession);
-      if (draft.edition && !source) {
+      if ((draft.edition || draft.lang) && !source) {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
@@ -1397,7 +1398,7 @@ export function StudioApp(): ReactNode {
       links: [],
       figures: extracted.figures,
       ...(activeDeckSections.length > 0 ? { deckSections: activeDeckSections } : {}),
-      ...(composerFormat !== "article" && !activeSource?.edition && nonEmptySegments.some((s) => s.text.length > 0)
+      ...(composerFormat !== "article" && !(activeSource?.edition || activeSource?.lang) && nonEmptySegments.some((s) => s.text.length > 0)
         ? { shortSegments: nonEmptySegments } : {}),
     };
 
@@ -1445,7 +1446,7 @@ export function StudioApp(): ReactNode {
         return;
       }
       void refreshSessions();
-      const canonical = !activeSource?.edition && channels.includes("substack") ? "substack" : undefined;
+      const canonical = !(activeSource?.edition || activeSource?.lang) && channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       const targets = targetAccounts.map((acc): DeliveryTarget => {
         const channel = acc.defaultChannel;
@@ -1717,6 +1718,7 @@ export function StudioApp(): ReactNode {
         id: d.id,
         ...(d.citySource ? { sourceDraftId: d.citySource.draftId, sourceRevision: d.citySource.revision } : {}),
         ...(d.citySource?.edition ? { edition: d.citySource.edition } : {}),
+        ...(d.citySource?.lang ? { lang: d.citySource.lang } : {}),
         ...(d.entityId ? { entityId: d.entityId } : {}),
         ...(d.eventId ? { eventId: d.eventId } : {}),
         format: d.format,
@@ -1889,7 +1891,7 @@ export function StudioApp(): ReactNode {
               void refreshSessions();
             }
           }}
-          prepareTogether={Boolean(activeSource?.edition)}
+          prepareTogether={Boolean(activeSource?.edition || activeSource?.lang)}
           preparing={preparing}
           schedulableCount={matchedSchedulable.length}
           scheduling={scheduling}
@@ -2103,25 +2105,39 @@ export function StudioApp(): ReactNode {
           <div className="zp-editor-shell">
             <main className="zp-stage">
               <article className="zp-doc">
-                {activeSource?.edition && activePair ? (
+                {(activeSource?.lang || activeSource?.edition) && activePair ? (
                   <div className="zp-doc-meta">
-                    <div className="zp-seg" role="group" aria-label={t("studio.edition")}>
-                      {[activePair.deckDraft, activePair.articleDraft].map((draft) =>
-                        draft?.edition ? (
-                          <button
-                            type="button"
-                            key={draft.id}
-                            className={draft.id === activeCityDraftId ? "zp-seg-btn on" : "zp-seg-btn"}
-                            aria-pressed={draft.id === activeCityDraftId}
-                            onClick={() => {
-                              if (draft.id !== activeCityDraftId) handleOpenCityDraft(draft);
-                            }}
-                          >
-                            {t(draft.edition === "story" ? "studio.story" : "studio.manuscript")}
-                          </button>
-                        ) : null
-                      )}
-                    </div>
+                    {[activePair.deckDraft, activePair.articleDraft]
+                      .filter((draft): draft is CityDraftSummary => Boolean(draft?.lang))
+                      .filter((draft, idx, arr) => arr.findIndex((item) => item.lang === draft.lang) === idx).length > 1 ? (
+                      <div className="zp-seg" role="group" aria-label={t("studio.edition")}>
+                        {[activePair.deckDraft, activePair.articleDraft]
+                          .filter((draft): draft is CityDraftSummary => Boolean(draft?.lang))
+                          .filter((draft, idx, arr) => arr.findIndex((item) => item.lang === draft.lang) === idx)
+                          .sort((a, b) => {
+                            const rank = (code: string | undefined): number => {
+                              const low = (code ?? "").toLowerCase();
+                              if (low === "zh-hans" || low === "zh" || low === "zh-cn") return 0;
+                              if (low === "en" || low.startsWith("en-")) return 1;
+                              return 2;
+                            };
+                            return rank(a.lang) - rank(b.lang) || (a.lang ?? "").localeCompare(b.lang ?? "");
+                          })
+                          .map((draft) => (
+                            <button
+                              type="button"
+                              key={draft.id}
+                              className={draft.id === activeCityDraftId ? "zp-seg-btn on" : "zp-seg-btn"}
+                              aria-pressed={draft.id === activeCityDraftId}
+                              onClick={() => {
+                                if (draft.id !== activeCityDraftId) handleOpenCityDraft(draft);
+                              }}
+                            >
+                              {formatDeckLangLabel(draft.lang ?? "", locale)}
+                            </button>
+                          ))}
+                      </div>
+                    ) : null}
                     <button type="button" className="zp-ghost" onClick={() => setRightPanel("settings")}>
                       {t("pub.materialsHead", { count: sourceRefs.length })}
                     </button>
@@ -2578,7 +2594,7 @@ export function StudioApp(): ReactNode {
                   <div className="zp-pset-label">{t("studio.settingsEventHead")}</div>
                   <select
                     className="zp-pset-select"
-                    disabled={Boolean(activeSource?.edition)}
+                    disabled={Boolean(activeSource?.edition || activeSource?.lang)}
                     value={activeEventId}
                     onChange={(ev) => setActiveEventId(ev.target.value)}
                   >

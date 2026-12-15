@@ -20,6 +20,7 @@ import {
   filterRealCityDraftsForEntity,
   platformToFamilyId,
 } from "../core/entity-scope.ts";
+import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
@@ -38,6 +39,7 @@ export interface LocalDraftListItem {
   readonly sourceDraftId?: string;
   readonly sourceRevision?: number;
   readonly edition?: "story" | "manuscript";
+  readonly lang?: string;
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -99,6 +101,7 @@ export interface WorkspaceHubProps {
 
 interface UnifiedDraftCardModel {
   readonly edition?: "story" | "manuscript";
+  readonly lang?: string;
   readonly key: string;
   readonly source: "local" | "city";
   readonly format: "article" | "short";
@@ -129,9 +132,10 @@ function formatDate(ts: number): string {
 function DraftBlockCard(props: {
   readonly card: UnifiedDraftCardModel;
   readonly cityHost: string;
+  readonly locale: Locale;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
 }): ReactNode {
-  const { card, cityHost, t } = props;
+  const { card, cityHost, locale, t } = props;
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const visualItem = card.coverItem;
 
@@ -168,8 +172,8 @@ function DraftBlockCard(props: {
       <div className="zp-draft-card-top">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span className={`zp-draft-kind-pill ${isShort ? "short" : "article"}`}>
-            {card.edition
-              ? t(card.edition === "story" ? "studio.story" : "studio.manuscript")
+            {card.lang
+              ? formatDeckLangLabel(card.lang, locale)
               : t(isShort ? "hub.draftShortBadge" : "hub.draftArticleBadge")}
             {isShort && card.segmentCount > 1 ? ` · ${card.segmentCount}` : ""}
           </span>
@@ -404,6 +408,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         key: `local:${d.id}`,
         source: "local",
         ...(d.edition ? { edition: d.edition } : {}),
+        ...(d.lang ? { lang: d.lang } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,
@@ -439,6 +444,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         key: `city:${d.id}`,
         source: "city",
         ...(d.edition ? { edition: d.edition } : {}),
+        ...(d.lang ? { lang: d.lang } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,
@@ -770,6 +776,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     key={card.key}
                     card={card}
                     cityHost={session.cityHost}
+                    locale={locale}
                     t={t}
                   />
                 ))}

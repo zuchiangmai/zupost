@@ -8,6 +8,7 @@ export interface CityDraftSource {
   readonly revision: number;
   readonly owner?: "me" | "city" | "delegated";
   readonly edition?: "manuscript" | "story";
+  readonly lang?: string;
   readonly structured: boolean;
 }
 
@@ -20,6 +21,7 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     revision: draft.updatedAt,
     ...(draft.owner ? { owner: draft.owner } : {}),
     ...(draft.edition ? { edition: draft.edition } : {}),
+    ...(draft.lang ? { lang: draft.lang } : {}),
     structured: Boolean(draft.articleBlocks?.length),
   };
 }
@@ -30,7 +32,7 @@ export function canReopenCityEdit(
   session: CityScope,
 ): boolean {
   return Boolean(source && source.scope === cityScopeKey(session) && source.draftId === draft.id &&
-    source.edition === draft.edition && source.revision === draft.updatedAt);
+    source.edition === draft.edition && source.lang === draft.lang && source.revision === draft.updatedAt);
 }
 
 export function persistableBodyHtml(body: string): string {
