@@ -197,19 +197,15 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
     return label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? "multi" : "delegated";
   }
 
-  function confirmButton(): HTMLElement | null {
-    const explicit = document.querySelector('[data-testid="confirmationSheetConfirm"]');
-    if (explicit instanceof HTMLElement) return explicit;
-    const cancelRe = /^(?:cancel|close|取消|关闭|キャンセル|annuler|abbrechen|cancelar)$/i;
-    for (const button of document.querySelectorAll(
-      '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button',
-    )) {
-      if (!(button instanceof HTMLElement)) continue;
-      const tid = button.getAttribute("data-testid") ?? "";
-      if (tid === "app-bar-close" || tid === "confirmationSheetCancel") continue;
-      const text = `${button.getAttribute("aria-label") ?? ""} ${button.textContent ?? ""}`.replace(/\s+/g, " ").trim();
-      if (cancelRe.test(text)) continue;
-      if (!tid || /confirm/i.test(tid)) return button;
+  const confirmationButtons = '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button, [data-testid="confirmationSheetConfirm"]';
+
+  function confirmButton(existing: ReadonlySet<Element>): HTMLElement | null {
+    for (const button of document.querySelectorAll(confirmationButtons)) {
+      if (!(button instanceof HTMLElement) || existing.has(button) || button.matches(":disabled")) continue;
+      const label = (button.textContent || button.getAttribute("aria-label") || "").trim();
+      if (/^(?:switch accounts?|switch to @\w+|切换账号|切换帐号|切换账户|切換帳號|アカウントを切り替える|changer de compte)$/i.test(label)) {
+        return button;
+      }
     }
     return null;
   }
@@ -278,6 +274,16 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
     await waitFor(() => (collapsedHeaders(list).length === 0 ? true : null), SECTION_EXPAND_MS);
   }
 
+  if (list && wanted && active.toLowerCase() !== wanted) {
+    const targetVisible = () => {
+      const current = settledList();
+      return current && Array.from(current.querySelectorAll(CELL)).some((cell) =>
+        handleOf(cell).toLowerCase() === wanted) ? current : null;
+    };
+    list = await waitFor(targetVisible, SECTION_EXPAND_MS) ?? settledList();
+  }
+  const checked = list?.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  active = (checked && handleOf(checked)) || activeHandle();
   const accounts: BrowserDiscoveredAccount[] = [];
   for (const cell of list?.querySelectorAll(CELL) ?? []) {
     const handle = handleOf(cell);
@@ -295,10 +301,11 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
         isRadio || cell.matches('button, [role="button"], a')
           ? cell
           : (cell.querySelector('button, [role="button"]') ?? cell);
+      const existing = new Set(document.querySelectorAll(confirmationButtons));
       if (clickTarget instanceof HTMLElement) clickTarget.click();
       if (kind === "delegated" && !isRadio) {
         const outcome = await waitFor(() => {
-          const btn = confirmButton();
+          const btn = confirmButton(existing);
           if (btn) return { kind: "confirm" as const, btn };
           if (activeHandle().toLowerCase() === wanted) return { kind: "landed" as const };
           return null;

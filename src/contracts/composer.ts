@@ -507,7 +507,7 @@ export interface ComposerAdapter {
   readonly maxMediaPerSegment?: number;
   readonly preferredAspect?: AspectSlot;
   fillDraft(ctx: ComposerContext): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }>;
-  switchAccount?(tabId: number, handle: string): Promise<boolean>;
+  switchAccount?(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean>;
   matchPublishedUrl?(url: string): string | undefined;
 }
 

@@ -10,7 +10,8 @@ function sameHandle(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-async function runMenu(tabId: number, switchTo: string): Promise<XAccountMenuResult | undefined> {
+async function runMenu(tabId: number, switchTo: string, signal?: AbortSignal): Promise<XAccountMenuResult | undefined> {
+  signal?.throwIfAborted();
   return withDeadline(
     chrome.scripting.executeScript({
       target: { tabId },
@@ -25,40 +26,46 @@ async function runMenu(tabId: number, switchTo: string): Promise<XAccountMenuRes
     .catch(() => undefined);
 }
 
-async function landedOn(tabId: number, handle: string): Promise<boolean> {
-  const active = await waitForActiveHandle(tabId, (seen) => sameHandle(seen, handle), RELOAD_TIMEOUT_MS);
+async function landedOn(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean> {
+  const active = await waitForActiveHandle(tabId, (seen) => sameHandle(seen, handle), RELOAD_TIMEOUT_MS, signal);
   if (!sameHandle(active, handle)) return false;
-  await waitForTabComplete(tabId);
-  return true;
+  await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS, signal);
+  const confirmed = await waitForActiveHandle(tabId, () => true, 1200, signal);
+  return sameHandle(confirmed, handle);
 }
 
-export async function switchXAccount(tabId: number, handle: string): Promise<boolean> {
+export async function switchXAccount(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean> {
   const cleanTarget = handle.trim().replace(/^@+/, "");
-  if (!cleanTarget) return true;
+  signal?.throwIfAborted();
+  if (!/^[A-Za-z0-9_]{1,30}$/.test(cleanTarget)) return false;
 
   const visited = new Set<string>();
   let origin = "";
   let triedHome = false;
 
   for (;;) {
-    let menu = await runMenu(tabId, cleanTarget);
+    let menu = await runMenu(tabId, cleanTarget, signal);
     if ((!menu || menu.needsHome || (!menu.switching && menu.accounts.length === 0)) && !triedHome) {
       triedHome = true;
-      await navigateTabAndWait(tabId, "https://x.com/home", RELOAD_TIMEOUT_MS);
-      menu = await runMenu(tabId, cleanTarget);
+      await navigateTabAndWait(tabId, "https://x.com/home", RELOAD_TIMEOUT_MS, signal);
+      menu = await runMenu(tabId, cleanTarget, signal);
       if (!menu) {
         await new Promise((resolve) => setTimeout(resolve, 500));
-        await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS);
-        menu = await runMenu(tabId, cleanTarget);
+        await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS, signal);
+        menu = await runMenu(tabId, cleanTarget, signal);
       }
     }
 
-    if (!menu) return false;
-    if (menu.switching) return landedOn(tabId, cleanTarget);
+    signal?.throwIfAborted();
+    if (!menu) break;
+    if (menu.switching) {
+      if (await landedOn(tabId, cleanTarget, signal)) return true;
+      break;
+    }
 
     const active = menu.accounts.find((account) => account.isActive)?.handle ?? "";
     if (active && sameHandle(active, cleanTarget)) {
-      return true;
+      return landedOn(tabId, cleanTarget, signal);
     }
 
     origin ||= active;
@@ -69,13 +76,13 @@ export async function switchXAccount(tabId: number, handle: string): Promise<boo
     );
     if (!owner) break;
     visited.add(owner.handle.toLowerCase());
-    await runMenu(tabId, owner.handle);
-    if (!(await landedOn(tabId, owner.handle))) break;
+    await runMenu(tabId, owner.handle, signal);
+    if (!(await landedOn(tabId, owner.handle, signal))) break;
   }
 
   if (origin && visited.size > 1) {
-    await runMenu(tabId, origin);
-    await landedOn(tabId, origin);
+    await runMenu(tabId, origin, signal);
+    await landedOn(tabId, origin, signal);
   }
   return false;
 }

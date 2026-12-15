@@ -5,7 +5,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { createElement } from "react";
-import { createRoot } from "react-dom/client";
 import ts from "typescript";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
@@ -555,6 +554,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     import("../src/ui/SidePanelApp.tsx"),
   ]);
 
+  const { createRoot } = await import("react-dom/client");
   const studioRoot = createRoot(studioHost);
   const sidePanelRoot = createRoot(sidePanelHost);
 
@@ -657,6 +657,40 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     if (shortFmtBtn instanceof HTMLElement) shortFmtBtn.click();
 
     await sleep(30);
+    const preview = studioHost.querySelector(".zp-pc-textarea");
+    assert.ok(preview instanceof HTMLTextAreaElement);
+    const original = preview.value;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    assert.ok(setter);
+    preview.focus();
+    setter.call(preview, "Only for Alice");
+    preview.dispatchEvent(new uiWin.InputEvent("input", { bubbles: true, inputType: "insertText", data: "Only for Alice" }));
+    preview.dispatchEvent(new uiWin.Event("change", { bubbles: true }));
+    await waitUntil(() => Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).some(b => b.textContent === "Reset") ? true : null);
+    const remove = studioHost.querySelector(".zp-attach-rm");
+    assert.ok(remove instanceof HTMLElement);
+    remove.click();
+    const cityRow = accountRows.find(r => r.textContent?.includes("X Article"));
+    assert.ok(cityRow instanceof HTMLElement);
+    cityRow.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    const thread = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "Thread");
+    assert.ok(thread instanceof HTMLElement);
+    thread.click();
+    const cityText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(cityText instanceof HTMLTextAreaElement);
+    assert.equal(cityText.value, original, "a second X account must never inherit Alice's copy");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 3);
+    const article = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "X Article");
+    assert.ok(article instanceof HTMLElement);
+    article.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    aliceRow.click();
+    const aliceText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(aliceText instanceof HTMLTextAreaElement);
+    assert.equal(aliceText.value, "Only for Alice");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 2);
+
     const prepareCta = studioHost.querySelector(".zp-dist-cta-box .zp-cta");
     assert.ok(prepareCta instanceof HTMLElement);
     prepareCta.click();
@@ -790,6 +824,7 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
   const host = globalThis.document.createElement("div");
   globalThis.document.body.appendChild(host);
   const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+  const { createRoot } = await import("react-dom/client");
   const root = createRoot(host);
 
   try {
