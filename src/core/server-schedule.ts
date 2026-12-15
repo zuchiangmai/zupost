@@ -46,19 +46,11 @@ export function matchSchedulableTargets(
     const platform = channelToSchedulablePlatform(selected.defaultChannel);
     if (!platform) continue;
     const wantedHandle = normalizeHandle(selected.handle).toLowerCase();
-    const candidates = schedulableAccounts.filter((item) => item.platform === platform);
-    if (candidates.length === 0) continue;
-
-    const byEntityAndHandle = candidates.find(
-      (item) =>
-        item.entityIds.includes(activeEntityId) &&
-        (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
+    const candidates = schedulableAccounts.filter((item) =>
+      item.platform === platform && (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
     );
-    const byHandle = wantedHandle
-      ? candidates.find((item) => normalizeHandle(item.handle).toLowerCase() === wantedHandle)
-      : undefined;
-    const byEntity = candidates.find((item) => item.entityIds.includes(activeEntityId));
-    const hit = byEntityAndHandle ?? byHandle ?? byEntity;
+    const hit = candidates.find((item) => item.entityIds.includes(activeEntityId))
+      ?? (wantedHandle ? candidates[0] : undefined);
     if (!hit) continue;
 
     const dedupeKey = `${hit.platform}::${hit.owner}::${hit.id}`;
@@ -106,7 +98,7 @@ async function resolveScheduleMediaItem(asset: AssetRef): Promise<ServerSchedule
   };
 }
 
-export async function buildServerScheduleRequest(input: {
+interface ScheduleInput {
   readonly session: CityIdentitySession;
   readonly runAt: number;
   readonly title?: string;
@@ -115,7 +107,33 @@ export async function buildServerScheduleRequest(input: {
   readonly work: PublishWork;
   readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly matched: readonly MatchedSchedulableTarget[];
-}): Promise<ServerScheduleRequest> {
+}
+
+export async function buildServerScheduleRequests(input: ScheduleInput): Promise<readonly ServerScheduleRequest[]> {
+  const batches = new Map<string, {
+    matched: MatchedSchedulableTarget[];
+    overrides: ScheduleInput["overrides"];
+  }>();
+  for (const item of input.matched) {
+    const { id, defaultChannel, subtarget } = item.account;
+    const override = input.overrides[id] ?? input.overrides[defaultChannel];
+    const key = JSON.stringify([defaultChannel, subtarget, override ? id : null]);
+    const batch = batches.get(key);
+    if (batch) batch.matched.push(item);
+    else batches.set(key, {
+      matched: [item],
+      overrides: override ? { [defaultChannel]: override } : {},
+    });
+  }
+
+  const requests: ServerScheduleRequest[] = [];
+  for (const batch of batches.values()) {
+    requests.push(await buildServerScheduleRequest({ ...input, ...batch }));
+  }
+  return requests;
+}
+
+export async function buildServerScheduleRequest(input: ScheduleInput): Promise<ServerScheduleRequest> {
   const { session, runAt, title, eventId, sourceRefs, work, overrides, matched } = input;
   const primaryTarget = matched[0];
   const primaryChannel = primaryTarget?.account.defaultChannel ?? "x";
