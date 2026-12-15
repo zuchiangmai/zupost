@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { ChannelId } from "../contracts/composer.ts";
 import type { BrowserDiscoveredAccount, ChannelSessionInfo } from "../contracts/messages.ts";
 import {
@@ -6,7 +6,6 @@ import {
   type ConnectedChannelAccount,
   createConnectedAccount,
   defaultChannelForFamily,
-  makeConnectedAccountId,
   summarizeConnectedAccount,
 } from "../core/channel-accounts.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
@@ -14,6 +13,7 @@ import {
   FAMILY_LOGIN_URLS,
   FAMILY_SWITCH_URLS,
   formatSubstackDomainDisplay,
+  normalizeChannelHandle,
   normalizeSubstackSubdomain,
 } from "../core/channel-settings.ts";
 import {
@@ -85,6 +85,98 @@ function accountKindLabel(
   return t("ch.kindManual");
 }
 
+const X_HANDLE = /^@?[A-Za-z0-9_]{1,15}$/;
+
+function discoveredFor(familyId: string, accounts: readonly BrowserDiscoveredAccount[]): readonly BrowserDiscoveredAccount[] {
+  const matches = accounts.filter((item) => item.familyId === familyId);
+  if (familyId !== "x") return matches;
+  const byHandle = new Map<string, BrowserDiscoveredAccount>();
+  for (const item of matches) {
+    if (!X_HANDLE.test(item.handle.trim())) continue;
+    const handle = normalizeChannelHandle("x", item.handle);
+    const key = handle.toLowerCase();
+    const previous = byHandle.get(key);
+    const isActive = item.isActive || Boolean(previous?.isActive);
+    const delegated = item.kind === "delegated" || previous?.kind === "delegated";
+    byHandle.set(key, {
+      ...item,
+      handle,
+      isActive,
+      kind: delegated ? "delegated" : isActive ? "primary" : "multi",
+    });
+  }
+  return Array.from(byHandle.values());
+}
+
+type AccountDraft = Pick<ConnectedChannelAccount, "displayName" | "defaultChannel" | "handle"> & {
+  readonly subtarget: string;
+};
+
+function accountDraft(familyId: string, account?: ConnectedChannelAccount): AccountDraft {
+  const target = account?.subtarget ?? "";
+  return {
+    defaultChannel: account?.defaultChannel ?? defaultChannelForFamily(familyId),
+    displayName: account?.displayName ?? "",
+    handle: account?.handle ?? "",
+    subtarget: familyId === "substack"
+      ? formatSubstackDomainDisplay(target) || target
+      : familyId === "linkedin" ? target || "organization" : target,
+  };
+}
+
+function sameAccount(
+  existing: ConnectedChannelAccount,
+  candidate: Pick<ConnectedChannelAccount, "familyId" | "handle" | "subtarget">,
+): boolean {
+  if (existing.familyId !== candidate.familyId) return false;
+  const key = (value: string | undefined) => normalizeChannelHandle(existing.defaultChannel, value).toLowerCase();
+  const target = (value: string | undefined) => key(value || (existing.familyId === "linkedin" ? "organization" : ""));
+  if (existing.familyId === "substack") {
+    return key(existing.subtarget || existing.handle) === key(candidate.subtarget || candidate.handle);
+  }
+  if (key(existing.handle) !== key(candidate.handle)) return false;
+  return existing.familyId === "x" || target(existing.subtarget) === target(candidate.subtarget);
+}
+
+function validateDraft(
+  familyId: string,
+  draft: AccountDraft,
+  accounts: readonly ConnectedChannelAccount[],
+  locale: Locale,
+  original?: ConnectedChannelAccount,
+): AccountDraft | string {
+  const zh = locale === "zh-Hans";
+  const raw = draft.handle.trim();
+  let handle = normalizeChannelHandle(draft.defaultChannel, raw);
+  let subtarget = draft.subtarget.trim();
+  if (familyId === "x" && !X_HANDLE.test(raw)) {
+    return zh ? "请输入 X 用户名，限 1 至 15 个英文字母、数字或下划线。" : "Enter an X handle with 1 to 15 letters, numbers, or underscores.";
+  }
+  if (familyId === "substack") {
+    subtarget = normalizeSubstackSubdomain(subtarget || handle);
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(subtarget)) {
+      return zh ? "请输入专栏域名，如 zuzalu.substack.com。" : "Enter a publication like zuzalu.substack.com.";
+    }
+    if (!handle || (original && original.handle === original.subtarget && raw === original.handle)) handle = subtarget;
+  }
+  if (familyId === "reddit") {
+    if (!/^r\/[A-Za-z0-9_]{2,32}$/.test(subtarget)) {
+      return zh ? "请输入版块，如 r/Zuzalu。" : "Enter a subreddit like r/Zuzalu.";
+    }
+    handle = handle.replace(/^u\//i, "");
+  }
+  if ((raw && (!handle || /^@@/.test(raw) || /[\s@/?#]/.test(handle))) ||
+      (!handle && familyId !== "reddit" && !(original && !original.handle && familyId !== "x"))) {
+    return zh ? "请输入账号用户名。" : "Enter an account handle.";
+  }
+  if (accounts.some((item) => item.id !== original?.id && sameAccount(item, { familyId, handle, subtarget }))) {
+    return zh ? "已添加此账号。" : "This account is already added.";
+  }
+  const name = draft.displayName.trim();
+  const autoName = original && (name === original.handle || name === "@" + original.handle);
+  return { ...draft, handle, subtarget, displayName: autoName ? handle || subtarget : name || handle || subtarget };
+}
+
 export function ChannelsModal(props: ChannelsModalProps): ReactNode {
   const {
     locale,
@@ -110,20 +202,44 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
   const [setupFamilyId, setSetupFamilyId] = useState<string | null>(null);
   const [scanning, setScanning] = useState<boolean>(false);
   const [discovered, setDiscovered] = useState<readonly BrowserDiscoveredAccount[]>([]);
-  const [scanSignedIn, setScanSignedIn] = useState<boolean>(false);
-  const [showManual, setShowManual] = useState<boolean>(false);
-  const [manualHandle, setManualHandle] = useState<string>("");
-  const [manualName, setManualName] = useState<string>("");
-  const [manualSubtarget, setManualSubtarget] = useState<string>("");
-  const [manualFormat, setManualFormat] = useState<ChannelId>("");
+  const latestScan = useRef(0);
+  const [manualDrafts, setManualDrafts] = useState<Record<string, AccountDraft>>({});
+  const [showManual, setShowManual] = useState(false);
+  const [edit, setEdit] = useState<AccountDraft | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const editing = accounts.find((item) => item.id === expandedAccountId);
+  const checkedEdit = edit && editing ? validateDraft(editing.familyId, edit, accounts, locale, editing) : null;
+
+  const saveEdit = (): boolean => {
+    if (!editing || !checkedEdit) return true;
+    if (typeof checkedEdit === "string") return false;
+    const changed = checkedEdit.handle.toLowerCase() !== editing.handle.toLowerCase();
+    const kind = editing.familyId === "linkedin"
+      ? checkedEdit.subtarget === "organization" ? "org" : "manual"
+      : changed ? "manual" : editing.kind;
+    onUpdateAccount(editing.id, { ...checkedEdit, kind });
+    setEdit(null);
+    return true;
+  };
+
+  const close = (): void => {
+    if (!saveEdit()) return;
+    if (Object.keys(manualDrafts).length) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  };
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key !== "Escape" || ev.isComposing) return;
+      if (confirmDiscard) setConfirmDiscard(false);
+      else close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  });
 
   const orderedModalFamilies: readonly PlatformFamily[] = FAMILY_MODAL_ORDER.map((id) =>
     PLATFORM_FAMILIES.find((f) => f.id === id),
@@ -135,16 +251,21 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
 
   const scanBrowserForFamily = useCallback(
     async (family: PlatformFamily, openIfMissing: boolean): Promise<void> => {
+      const current = ++latestScan.current;
       setScanning(true);
+      setDiscovered([]);
       try {
         const channels = family.formats.map((f) => f.channel);
-        await requestChannelHostPermissions(channels).catch(() => false);
+        const granted = await requestChannelHostPermissions(channels).catch(() => false);
+        if (!granted || current !== latestScan.current) return;
         const res = await discoverPlatformAccounts(family.id, openIfMissing);
-        setScanSignedIn(res.signedIn);
-        setDiscovered(res.accounts);
+        if (current !== latestScan.current) return;
+        setDiscovered(discoveredFor(family.id, res.accounts));
         onRefreshSessions();
+      } catch {
+        if (current === latestScan.current) setDiscovered([]);
       } finally {
-        setScanning(false);
+        if (current === latestScan.current) setScanning(false);
       }
     },
     [onRefreshSessions],
@@ -152,60 +273,112 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
 
   const openFamilyConnect = (family: PlatformFamily): void => {
     setSetupFamilyId(family.id);
-    setDiscovered([]);
-    setScanSignedIn(false);
-    setShowManual(false);
-    setManualHandle("");
-    setManualName("");
-    setManualSubtarget(family.id === "linkedin" ? "organization" : "");
-    setManualFormat(defaultChannelForFamily(family.id));
+    setShowManual(Boolean(manualDrafts[family.id]));
     void scanBrowserForFamily(family, false);
   };
 
-  const handleBindDiscovered = (family: PlatformFamily, item: BrowserDiscoveredAccount): void => {
-    const candidateId = makeConnectedAccountId(family.id, item.handle, item.subtarget, activeEntityId);
-    const existing = accounts.find(
-      (a) =>
-        a.id === candidateId ||
-        (a.familyId === family.id &&
-          a.handle.toLowerCase() === item.handle.toLowerCase() &&
-          (a.subtarget ?? "") === (item.subtarget ?? "")),
-    );
-    if (existing) {
-      onRemoveAccount(existing.id);
-      return;
-    }
-    const created = createConnectedAccount({
-      entityId: activeEntityId,
-      familyId: family.id,
-      handle: item.handle,
-      displayName: item.displayName,
-      kind: item.kind,
-      defaultChannel: defaultChannelForFamily(family.id),
-      ...(item.subtarget ? { subtarget: item.subtarget } : {}),
-    });
-    onAddAccount(created);
+  const leaveSetup = (): void => {
+    latestScan.current += 1;
+    setSetupFamilyId(null);
   };
 
-  const handleAddManual = (family: PlatformFamily): void => {
-    const cleanSub =
-      family.id === "substack"
-        ? normalizeSubstackSubdomain(manualSubtarget || manualHandle) || manualSubtarget.trim()
-        : manualSubtarget.trim();
-    const created = createConnectedAccount({
+  const addAccount = (candidate: ConnectedChannelAccount): void => {
+    if (accounts.some((existing) => sameAccount(existing, candidate))) return;
+    let id = candidate.id;
+    let suffix = 1;
+    while (accounts.some((item) => item.id === id)) {
+      id = candidate.id + "::" + suffix++;
+    }
+    onAddAccount({ ...candidate, id });
+  };
+
+  const manual = setupFamily ? manualDrafts[setupFamily.id] ?? accountDraft(setupFamily.id) : null;
+  const checkedManual = setupFamily && manual ? validateDraft(setupFamily.id, manual, accounts, locale) : null;
+  const handleAddManual = (): void => {
+    if (!setupFamily || !checkedManual || typeof checkedManual === "string") return;
+    addAccount(createConnectedAccount({
+      ...checkedManual,
       entityId: activeEntityId,
-      familyId: family.id,
-      handle: manualHandle.trim() || (family.id === "substack" ? cleanSub : ""),
-      displayName: manualName.trim() || manualHandle.trim() || cleanSub || family.name,
-      kind: "manual",
-      defaultChannel: manualFormat || defaultChannelForFamily(family.id),
-      ...(cleanSub ? { subtarget: cleanSub } : {}),
-    });
-    onAddAccount(created);
-    setManualHandle("");
-    setManualName("");
+      familyId: setupFamily.id,
+      kind: setupFamily.id === "linkedin" && checkedManual.subtarget === "organization" ? "org" : "manual",
+    }));
+    const next = { ...manualDrafts };
+    delete next[setupFamily.id];
+    setManualDrafts(next);
     setShowManual(false);
   };
+
+  const fields = (
+    family: PlatformFamily,
+    values: AccountDraft,
+    update: (next: AccountDraft) => void,
+    error: string | null,
+  ): ReactNode => (
+    <>
+      <div className="zp-chset-controls">
+        <label className="zp-chset-field">
+          <span>{t("ch.fieldDisplayName")}</span>
+          <input
+            className="zp-chset-input compact"
+            value={values.displayName}
+            placeholder={t("ch.displayNamePlaceholder")}
+            onChange={(ev) => update({ ...values, displayName: ev.target.value })}
+          />
+        </label>
+        <label className="zp-chset-field">
+          <span>{t("ch.fieldExpectedHandle")}</span>
+          <input
+            className="zp-chset-input compact"
+            value={values.handle}
+            placeholder={t("ch.expectedPlaceholder")}
+            autoCapitalize="none"
+            spellCheck={false}
+            required={family.id === "x"}
+            onChange={(ev) => update({ ...values, handle: ev.target.value })}
+          />
+        </label>
+        {family.id === "substack" || family.id === "reddit" ? (
+          <label className="zp-chset-field">
+            <span>{t(family.id === "reddit" ? "ch.fieldRedditSub" : "ch.fieldSubstackDomain")}</span>
+            <input
+              className="zp-chset-input"
+              value={values.subtarget}
+              placeholder={t(family.id === "reddit" ? "ch.redditPlaceholder" : "ch.substackPlaceholder")}
+              onChange={(ev) => update({ ...values, subtarget: ev.target.value })}
+            />
+          </label>
+        ) : null}
+        {family.id === "linkedin" ? (
+          <label className="zp-chset-field">
+            <span>{t("ch.fieldLinkedinActor")}</span>
+            <select
+              className="zp-chset-select"
+              value={values.subtarget}
+              onChange={(ev) => update({ ...values, subtarget: ev.target.value })}
+            >
+              <option value="organization">{t("ch.linkedinOrg")}</option>
+              <option value="personal">{t("ch.linkedinPersonal")}</option>
+            </select>
+          </label>
+        ) : null}
+        {family.formats.length > 1 ? (
+          <label className="zp-chset-field">
+            <span>{t("ch.fieldDefaultFormat")}</span>
+            <select
+              className="zp-chset-select"
+              value={values.defaultChannel}
+              onChange={(ev) => update({ ...values, defaultChannel: ev.target.value })}
+            >
+              {family.formats.map((opt) => (
+                <option key={opt.channel} value={opt.channel}>{formatOptionLabel(opt, locale)}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+      </div>
+      {error ? <div role="alert" className="zp-chset-hint">{error}</div> : null}
+    </>
+  );
 
   const buildRowSummaryText = (account: ConnectedChannelAccount, family: PlatformFamily): string => {
     const parts: string[] = [];
@@ -227,7 +400,9 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
     if (account.handle) {
       parts.push(`@${account.handle}`);
     }
-    const kindText = accountKindLabel(account.kind, t);
+    const kindText = family.id === "x" && account.kind === "primary"
+      ? ""
+      : accountKindLabel(account.kind, t);
     if (kindText && !parts.includes(kindText)) {
       parts.push(kindText);
     }
@@ -237,7 +412,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
   const summaries = accounts.map((acc) => summarizeConnectedAccount(acc, sessions));
 
   return (
-    <div className="zp-modal-scrim" onClick={onClose}>
+    <div className="zp-modal-scrim" onClick={close}>
       <div
         className="zp-connect-modal"
         role="dialog"
@@ -251,7 +426,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
               type="button"
               className="zp-link-btn"
               style={{ justifySelf: "start" }}
-              onClick={() => setSetupFamilyId(null)}
+              onClick={leaveSetup}
             >
               {t("ch.modalBack")}
             </button>
@@ -284,7 +459,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                 type="button"
                 className="zp-link-btn accent"
                 style={{ minHeight: 36, padding: "0 8px" }}
-                onClick={() => setViewMode("add")}
+                onClick={() => { if (saveEdit()) setViewMode("add"); }}
               >
                 {t("ch.connectNewBtn")}
               </button>
@@ -293,14 +468,24 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
               type="button"
               className="zp-connect-close"
               aria-label="Close"
-              onClick={onClose}
+              onClick={close}
             >
               ✕
             </button>
           </div>
         </div>
 
-        {setupFamily ? (
+        {confirmDiscard ? (
+          <div role="alert" className="zp-connect-setup-foot">
+            <span>{locale === "en" ? "Discard unsaved accounts?" : "放弃未保存的账号？"}</span>
+            <button type="button" className="zp-link-btn" onClick={() => setConfirmDiscard(false)}>
+              {locale === "en" ? "Keep Editing" : "继续编辑"}
+            </button>
+            <button type="button" className="zp-link-btn clay" onClick={onClose}>
+              {locale === "en" ? "Discard" : "放弃"}
+            </button>
+          </div>
+        ) : setupFamily ? (
           <div className="zp-connect-setup">
             <div className="zp-connect-setup-hero">
               <ChannelBrandIcon familyOrChannel={setupFamily.id} size="lg" />
@@ -330,23 +515,18 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
               <div className="zp-discover-list">
                 <div className="zp-discover-head">{t("ch.browserFoundHead")}</div>
                 {discovered.map((item) => {
-                  const candidateId = makeConnectedAccountId(setupFamily.id, item.handle, item.subtarget, activeEntityId);
-                  const isBound = accounts.some(
-                    (a) =>
-                      a.id === candidateId ||
-                      (a.familyId === setupFamily.id &&
-                        a.handle.toLowerCase() === item.handle.toLowerCase() &&
-                        (a.subtarget ?? "") === (item.subtarget ?? "")),
-                  );
+                  const isBound = accounts.some((account) => sameAccount(account, item));
+                  const { kind } = item;
                   return (
                     <div key={`${item.familyId}-${item.handle || item.displayName}`} className="zp-discover-row">
                       <ChannelBrandIcon familyOrChannel={setupFamily.id} size="sm" />
                       <div className="zp-discover-body">
                         <div className="zp-discover-name">
                           <span>{item.displayName}</span>
-                          <span className={`zp-discover-kind ${item.kind}`}>
-                            {accountKindLabel(item.kind, t)}
-                          </span>
+                          <span className={`zp-discover-kind ${kind}`}>{accountKindLabel(kind, t)}</span>
+                          {item.isActive && kind !== "primary" && item.familyId === "x" ? (
+                            <span className="zp-discover-kind primary">{t("ch.kindPrimary")}</span>
+                          ) : null}
                         </div>
                         {item.handle ? (
                           <div className="zp-discover-handle">@{item.handle}</div>
@@ -355,7 +535,12 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                       <button
                         type="button"
                         className={`zp-chset-action-btn ${isBound ? "" : "primary"}`}
-                        onClick={() => handleBindDiscovered(setupFamily, item)}
+                        disabled={isBound}
+                        onClick={() => addAccount(createConnectedAccount({
+                          ...item,
+                          entityId: activeEntityId,
+                          defaultChannel: defaultChannelForFamily(setupFamily.id),
+                        }))}
                       >
                         {isBound ? `✓ ${t("ch.boundBtn")}` : t("ch.bindBtn")}
                       </button>
@@ -390,7 +575,6 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                     {t("ch.scanBrowserBtn")}
                   </button>
                 </div>
-                {scanSignedIn ? null : null}
               </div>
             )}
 
@@ -405,75 +589,20 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                 {t("ch.manualToggle")}
               </button>
 
-              {showManual ? (
+              {showManual && manual ? (
                 <div className="zp-chset-drawer" style={{ marginTop: 10 }}>
-                  <div className="zp-chset-controls">
-                    <label className="zp-chset-field">
-                      <span>{t("ch.fieldDisplayName")}</span>
-                      <input
-                        type="text"
-                        className="zp-chset-input"
-                        value={manualName}
-                        placeholder={t("ch.displayNamePlaceholder")}
-                        onChange={(ev) => setManualName(ev.target.value)}
-                      />
-                    </label>
-                    <label className="zp-chset-field">
-                      <span>{t("ch.fieldExpectedHandle")}</span>
-                      <input
-                        type="text"
-                        className="zp-chset-input"
-                        value={manualHandle}
-                        placeholder={t("ch.expectedPlaceholder")}
-                        onChange={(ev) => setManualHandle(ev.target.value)}
-                      />
-                    </label>
-                    {setupFamily.id === "substack" ? (
-                      <label className="zp-chset-field">
-                        <span>{t("ch.fieldSubstackDomain")}</span>
-                        <input
-                          type="text"
-                          className="zp-chset-input"
-                          value={manualSubtarget}
-                          placeholder={t("ch.substackPlaceholder")}
-                          onChange={(ev) => setManualSubtarget(ev.target.value)}
-                        />
-                      </label>
-                    ) : null}
-                    {setupFamily.id === "reddit" ? (
-                      <label className="zp-chset-field">
-                        <span>{t("ch.fieldRedditSub")}</span>
-                        <input
-                          type="text"
-                          className="zp-chset-input"
-                          value={manualSubtarget}
-                          placeholder={t("ch.redditPlaceholder")}
-                          onChange={(ev) => setManualSubtarget(ev.target.value)}
-                        />
-                      </label>
-                    ) : null}
-                    {setupFamily.formats.length > 1 ? (
-                      <label className="zp-chset-field">
-                        <span>{t("ch.fieldDefaultFormat")}</span>
-                        <select
-                          className="zp-chset-select"
-                          value={manualFormat}
-                          onChange={(ev) => setManualFormat(ev.target.value)}
-                        >
-                          {setupFamily.formats.map((opt) => (
-                            <option key={opt.channel} value={opt.channel}>
-                              {formatOptionLabel(opt, locale)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-                  </div>
+                  {fields(
+                    setupFamily,
+                    manual,
+                    (next) => setManualDrafts({ ...manualDrafts, [setupFamily.id]: next }),
+                    manualDrafts[setupFamily.id] && typeof checkedManual === "string" ? checkedManual : null,
+                  )}
                   <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 10 }}>
                     <button
                       type="button"
                       className="zp-ghost on"
-                      onClick={() => handleAddManual(setupFamily)}
+                      disabled={typeof checkedManual === "string"}
+                      onClick={handleAddManual}
                     >
                       {t("ch.manualAddBtn")}
                     </button>
@@ -488,7 +617,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                   type="button"
                   className="zp-cta"
                   onClick={() => {
-                    setSetupFamilyId(null);
+                    leaveSetup();
                     setViewMode("manage");
                   }}
                 >
@@ -590,7 +719,9 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                       <button
                         type="button"
                         className="zp-chset-action-btn"
-                        onClick={() => setExpandedAccountId((prev) => (prev === account.id ? null : account.id))}
+                        onClick={() => {
+                          if (saveEdit()) setExpandedAccountId(isExpanded ? null : account.id);
+                        }}
                       >
                         {isExpanded ? t("ch.doneConfigBtn") : t("ch.configureBtn")}
                       </button>
@@ -600,89 +731,17 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                   {isExpanded ? (
                     <div className="zp-chcard-expand">
                       <div className="zp-chset-drawer">
-                        <div className="zp-chset-controls">
-                          {family.formats.length > 1 ? (
-                            <label className="zp-chset-field">
-                              <span>{t("ch.fieldDefaultFormat")}</span>
-                              <select
-                                className="zp-chset-select"
-                                value={account.defaultChannel}
-                                onChange={(ev) =>
-                                  onUpdateAccount(account.id, { defaultChannel: ev.target.value })
-                                }
-                              >
-                                {family.formats.map((opt) => (
-                                  <option key={opt.channel} value={opt.channel}>
-                                    {formatOptionLabel(opt, locale)}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                          ) : null}
-
-                          <label className="zp-chset-field">
-                            <span>{t("ch.fieldDisplayName")}</span>
-                            <input
-                              type="text"
-                              className="zp-chset-input compact"
-                              defaultValue={account.displayName}
-                              onBlur={(ev) =>
-                                onUpdateAccount(account.id, { displayName: ev.target.value })
-                              }
-                            />
-                          </label>
-
-                          <label className="zp-chset-field">
-                            <span>{t("ch.fieldExpectedHandle")}</span>
-                            <input
-                              type="text"
-                              className="zp-chset-input compact"
-                              defaultValue={account.handle}
-                              placeholder={t("ch.expectedPlaceholder")}
-                              onBlur={(ev) =>
-                                onUpdateAccount(account.id, { handle: ev.target.value })
-                              }
-                            />
-                          </label>
-
-                          {family.id === "substack" ? (
-                            <label className="zp-chset-field">
-                              <span>{t("ch.fieldSubstackDomain")}</span>
-                              <input
-                                type="text"
-                                className="zp-chset-input"
-                                defaultValue={
-                                  account.subtarget
-                                    ? account.subtarget.includes(".")
-                                      ? account.subtarget
-                                      : formatSubstackDomainDisplay(account.subtarget)
-                                    : ""
-                                }
-                                placeholder={t("ch.substackPlaceholder")}
-                                onBlur={(ev) =>
-                                  onUpdateAccount(account.id, {
-                                    subtarget: normalizeSubstackSubdomain(ev.target.value) || ev.target.value,
-                                  })
-                                }
-                              />
-                            </label>
-                          ) : null}
-
-                          {family.id === "reddit" ? (
-                            <label className="zp-chset-field">
-                              <span>{t("ch.fieldRedditSub")}</span>
-                              <input
-                                type="text"
-                                className="zp-chset-input"
-                                defaultValue={account.subtarget ?? ""}
-                                placeholder={t("ch.redditPlaceholder")}
-                                onBlur={(ev) =>
-                                  onUpdateAccount(account.id, { subtarget: ev.target.value })
-                                }
-                              />
-                            </label>
-                          ) : null}
-                        </div>
+                        {fields(
+                          family,
+                          edit ?? accountDraft(family.id, account),
+                          setEdit,
+                          typeof checkedEdit === "string" ? checkedEdit : null,
+                        )}
+                        {edit ? (
+                          <button type="button" className="zp-link-btn" onClick={() => setEdit(null)}>
+                            {locale === "en" ? "Reset" : "重置"}
+                          </button>
+                        ) : null}
 
                         {family.id === "x" ? (
                           <div className="zp-chset-hint">{t("ch.xDelegateHint")}</div>
@@ -697,6 +756,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
                           type="button"
                           className="zp-link-btn clay"
                           onClick={() => {
+                            setEdit(null);
                             onRemoveAccount(account.id);
                             setExpandedAccountId(null);
                           }}
@@ -713,7 +773,7 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
             <button
               type="button"
               className="zp-chcard-add-trigger"
-              onClick={() => setViewMode("add")}
+              onClick={() => { if (saveEdit()) setViewMode("add"); }}
             >
               <span>{t("ch.connectNewBtn")}</span>
             </button>
