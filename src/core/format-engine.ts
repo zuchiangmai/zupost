@@ -226,6 +226,17 @@ function areCompanionDrafts(a: CityDraftSummary, b: CityDraftSummary): boolean {
   if (a.eventId && b.eventId && a.eventId !== b.eventId) return false;
   if (a.entityId && b.entityId && a.entityId !== b.entityId) return false;
   if (a.owner && b.owner && a.owner !== b.owner) return false;
+  if (a.lang || b.lang) {
+    return Boolean(
+      a.lang &&
+      b.lang &&
+      a.lang !== b.lang &&
+      a.eventId &&
+      a.eventId === b.eventId &&
+      a.pairedDraftId === b.id &&
+      b.pairedDraftId === a.id,
+    );
+  }
   if (!a.edition && !b.edition) return true;
   return Boolean(a.edition && b.edition && a.edition !== b.edition && a.eventId && a.eventId === b.eventId &&
     a.pairedDraftId === b.id && b.pairedDraftId === a.id);

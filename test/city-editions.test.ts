@@ -117,3 +117,52 @@ test("single-sided legacy pairs require an unambiguous origin and deck before se
   const literal = { ...legacy, id: "city:draft" };
   assert.equal(resolveVenueDraftPair([legacy, literal], literal.id)?.primary.id, literal.id);
 });
+
+test("bilingual single-article drafts pair across languages and isolate local edit state by lang", () => {
+  const en = parseDraft({
+    id: "recap-job-en",
+    lang: "en",
+    pairedDraftId: "recap-job-zh-Hans",
+    format: "article",
+    eventId: "event-1",
+    title: "Posture & Ergonomics",
+    fromRefs: ["arc:rec"],
+    articleBlocks: [
+      { kind: "heading", text: "Key Principles", level: 2 },
+      { kind: "paragraph", text: "The best posture is the next posture." },
+      { kind: "image", caption: "Slide 4", assetCids: ["slide-4"] },
+    ],
+    assets: [{ cid: "slide-4", mime: "image/png", fromRef: "arc:deck" }],
+    updatedAt: 200,
+  });
+  const zh = parseDraft({
+    id: "recap-job-zh-Hans",
+    lang: "zh-Hans",
+    pairedDraftId: "recap-job-en",
+    format: "article",
+    eventId: "event-1",
+    title: "姿势与人体工学",
+    fromRefs: ["arc:rec"],
+    articleBlocks: [
+      { kind: "heading", text: "核心原则", level: 2 },
+      { kind: "paragraph", text: "最好的姿势是下一个姿势。" },
+      { kind: "image", caption: "第 4 页课件", assetCids: ["slide-4"] },
+    ],
+    assets: [{ cid: "slide-4", mime: "image/png", fromRef: "arc:deck" }],
+    updatedAt: 200,
+  });
+  assert.ok(en && zh);
+  assert.equal(en.lang, "en");
+  assert.equal(zh.lang, "zh-Hans");
+  assert.equal(groupVenueDraftPairs([en, zh]).length, 1);
+  const picked = resolveVenueDraftPair([en, zh], "recap-job-zh-Hans", "event-1");
+  assert.equal(picked?.primary.id, "recap-job-zh-Hans");
+  assert.equal(picked?.articleDraft?.lang, "en");
+  assert.equal(picked?.deckDraft?.lang, "zh-Hans");
+  const account = { cityHost: "city.example.org", cityDid: "did:zu:city", viewerDid: "did:zu:viewer" };
+  const source = cityDraftSource(en, account);
+  assert.ok(source);
+  assert.equal(source.lang, "en");
+  assert.equal(canReopenCityEdit(source, en, account), true);
+  assert.equal(canReopenCityEdit(source, { ...en, lang: "zh-Hans" }, account), false);
+});

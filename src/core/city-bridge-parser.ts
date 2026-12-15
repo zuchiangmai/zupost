@@ -323,6 +323,10 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     typeof raw.pairedDraftId === "string" && raw.pairedDraftId.trim().length > 0
       ? raw.pairedDraftId.trim()
       : undefined;
+  const lang =
+    typeof raw.lang === "string" && raw.lang.trim().length > 0
+      ? raw.lang.trim()
+      : undefined;
 
   const uniqueMediaCids = new Set<string>();
   if (assets) {
@@ -362,6 +366,7 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(assetCids && assetCids.length > 0 ? { assetCids } : {}),
     ...(assets && assets.length > 0 ? { assets } : {}),
     ...(raw.edition === "story" || raw.edition === "manuscript" ? { edition: raw.edition } : {}),
+    ...(lang ? { lang } : {}),
     ...(articleBlocks.length ? { articleBlocks } : {}),
     ...(pairedDraftId ? { pairedDraftId } : {}),
     mediaCount: typeof raw.mediaCount === "number" && Number.isFinite(raw.mediaCount) ? raw.mediaCount : uniqueMediaCids.size,
@@ -646,7 +651,7 @@ export function mergeCityDraftLists(
     const parsed = parseDraft(raw) ?? raw;
     const prev = byId.get(parsed.id);
     if (prev && prev.updatedAt > parsed.updatedAt) continue;
-    if (!prev || parsed.edition || parsed.articleBlocks) {
+    if (!prev || parsed.edition || parsed.lang || parsed.articleBlocks) {
       byId.set(parsed.id, parsed);
       continue;
     }
@@ -656,6 +661,7 @@ export function mergeCityDraftLists(
       ...(parsed.deckSections ?? prev.deckSections ? { deckSections: parsed.deckSections ?? prev.deckSections } : {}),
       ...(parsed.assetCids ?? prev.assetCids ? { assetCids: parsed.assetCids ?? prev.assetCids } : {}),
       ...(parsed.assets ?? prev.assets ? { assets: parsed.assets ?? prev.assets } : {}),
+      ...(parsed.lang ?? prev.lang ? { lang: parsed.lang ?? prev.lang } : {}),
       ...(parsed.pairedDraftId ?? prev.pairedDraftId ? { pairedDraftId: parsed.pairedDraftId ?? prev.pairedDraftId } : {}),
       ...(parsed.fromRefs ?? prev.fromRefs ? { fromRefs: parsed.fromRefs ?? prev.fromRefs } : {}),
       ...(parsed.eventId ?? prev.eventId ? { eventId: parsed.eventId ?? prev.eventId } : {}),
