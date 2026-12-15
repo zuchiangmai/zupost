@@ -38,6 +38,7 @@ import {
   withWaitReasons,
   workTitle,
 } from "./delivery-run.ts";
+import { resolveDeliveryForChannel } from "./format-engine.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { navigateTabAndWait, waitForTabComplete, withDeadline } from "./scripting-deadline.ts";
 
@@ -69,8 +70,8 @@ async function preferredXTab(tabs: readonly chrome.tabs.Tab[]): Promise<chrome.t
   )[0];
 }
 
-async function checkXPostEditor(tabId: number, draftUrl: string, expected: string): Promise<void> {
-  const missing = new AdapterStopError("The X composer is empty or unavailable. Check the draft in X before retrying.", "dom-changed");
+async function readXPostEditor(tabId: number, draftUrl: string, expected: string): Promise<string> {
+  const missing = new AdapterStopError("The X composer is unavailable. Check the draft in X before retrying.", "dom-changed");
   const frames = await withDeadline(
     chrome.scripting.executeScript({
       target: { tabId },
@@ -79,26 +80,34 @@ async function checkXPostEditor(tabId: number, draftUrl: string, expected: strin
         if (location.pathname !== path || !/^https:\/\/(x|twitter)\.com$/.test(location.origin)) return "missing";
         const dialog = document.querySelector('[role="dialog"]');
         if (!dialog && !/^\/compose\/(post|tweet)\/?$/.test(path)) return "missing";
-        const avatar = dialog?.querySelector('img[alt^="@"]')?.getAttribute("alt");
-        if (avatar && avatar.toLowerCase() !== `@${handle.toLowerCase()}`) return "mismatch";
         const root = dialog ?? document;
-        const editor = root.querySelector(
+        const boxes = Array.from(root.querySelectorAll(
           '[data-testid^="tweetTextarea_"][contenteditable="true"], [data-testid^="tweetTextarea_"] [contenteditable="true"], ' +
-          '.public-DraftEditor-content[contenteditable="true"], [role="dialog"] textarea, main textarea',
-        );
-        if (!editor || editor.closest('[hidden], [aria-hidden="true"], [aria-disabled="true"]')) return "missing";
-        if (editor instanceof HTMLTextAreaElement && (editor.disabled || editor.readOnly)) return "missing";
-        const filled = /[^\s\u200b\ufeff]/.test(editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent ?? "");
-        return filled ? "ready" : "missing";
+          '.public-DraftEditor-content[contenteditable="true"], textarea',
+        )).filter((box) => !box.closest('[hidden], [aria-hidden="true"], [aria-disabled="true"]') &&
+          !(box instanceof HTMLTextAreaElement && (box.disabled || box.readOnly)));
+        if (!boxes.length) return "missing";
+        const texts = boxes.map((box) => (box instanceof HTMLTextAreaElement ? box.value : box.textContent ?? "")
+          .replace(/[\u200b\ufeff]/g, ""));
+        const images = Array.from(root.querySelectorAll('[data-testid="attachments"] img[src]'), (img) => img.getAttribute("src"));
+        const controls = root.querySelectorAll('[data-testid="attachments"] [aria-label="Remove media" i], [data-testid="attachments"] [aria-label="移除媒体"]').length;
+        if (!texts.some((t) => t.trim()) && !images.length && !controls) return "empty";
+        const avatar = dialog?.querySelector('img[alt^="@"]')?.getAttribute("alt");
+        if (avatar && avatar.toLowerCase() !== '@' + handle.toLowerCase()) return "mismatch";
+        return JSON.stringify([texts, images, controls]);
       },
     }).catch(() => undefined),
     3000,
     missing,
   );
-  if (frames?.[0]?.result === "mismatch") {
-    throw new AdapterStopError(`The X composer is using another account. Switch to @${expected} before retrying.`, "account-mismatch");
+  const content = frames?.[0]?.result;
+  if (content === "mismatch") {
+    throw new AdapterStopError('The X composer is using another account. Check the draft before switching.', "account-mismatch");
   }
-  if (frames?.[0]?.result !== "ready") throw missing;
+  if (content === "empty") return "";
+  if (!content || content === "missing") throw missing;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function checkXArticleEditor(tabId: number, url: string): Promise<void> {
@@ -222,6 +231,7 @@ function resolveEntityOwner(entityId: string): "city" | "delegated" | "me" {
 }
 
 export interface RunnerBridgeCallbacks {
+  readonly canRun?: (job: PublishJob) => Promise<boolean>;
   readonly onReceipt: (
     req: UpsertReceiptRequest,
   ) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
@@ -236,6 +246,7 @@ export class SequentialRunner {
   private activeTask: { ref: DeliveryTargetRef; controller: AbortController } | undefined;
   private pendingFocus: { ref: DeliveryTargetRef; tabId: number } | undefined;
   private readonly ready: Promise<void>;
+  private readonly canRun: RunnerBridgeCallbacks["canRun"];
   private readonly saveRuns: ((runs: readonly ActiveDeliveryRun[]) => Promise<void>) | undefined;
   private readonly handleCache = new Map<string, { readonly cookieFp: string; readonly handle: string }>();
   private readonly browserAccount = new Map<string, string>();
@@ -244,6 +255,7 @@ export class SequentialRunner {
 
   constructor(callbacks: RunnerBridgeCallbacks) {
     this.onReceipt = callbacks.onReceipt;
+    this.canRun = callbacks.canRun;
     this.readBlobBytes = callbacks.readBlobBytes;
     this.saveRuns = callbacks.saveRuns;
     this.ready = this.restore(callbacks.loadRuns);
@@ -588,9 +600,19 @@ export class SequentialRunner {
         normalizeChannelHandle(target.channel, handle)?.toLowerCase() === expected.toLowerCase();
       const savedArticle = target.channel === "x-article" &&
         /^https:\/\/(?:x|twitter)\.com\/compose\/articles\/edit\/\d+\/?(?:[?#].*)?$/.test(draftUrl);
-      if (matches(live) && matches(this.browserAccount.get(family))) {
+      const sameAccount = matches(live) && matches(this.browserAccount.get(family));
+      if (target.channel === "x" || target.channel === "x-long") {
+        const current = await readXPostEditor(tabId, draftUrl, expected);
+        if (signal.aborted || this.locate(ref)?.state !== state) return;
+        if (sameAccount && !current) {
+          throw new AdapterStopError("The X composer is empty. Check the draft before retrying.", "dom-changed");
+        }
+        if (!sameAccount && current && current !== state.composerDigest) {
+          throw new AdapterStopError("This draft was edited in X. Save your edits before switching accounts.", "dom-changed");
+        }
+      }
+      if (sameAccount) {
         if (savedArticle) await checkXArticleEditor(tabId, draftUrl);
-        if (target.channel === "x" || target.channel === "x-long") await checkXPostEditor(tabId, draftUrl, expected);
         return;
       }
 
@@ -680,10 +702,10 @@ export class SequentialRunner {
   ): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
     const found = this.locate(ref);
-    if (!found || found.state?.state !== "draft-ready") return this.runs;
+    if (!found || found.run.paused || found.state?.state !== "draft-ready") return this.runs;
     const tabId = openTabId(found.state);
     const tab = tabId === undefined ? undefined : await chrome.tabs.get(tabId).catch(() => undefined);
-    const candidate = explicitUrl?.trim() || tab?.url;
+    const candidate = explicitUrl?.trim() || (familyOfChannel(found.target.channel) === "x" ? undefined : tab?.url);
     const expected =
       found.target.channel === "substack"
         ? resolveTargetOverride(found.run.job, found.target)?.destinationSubtarget
@@ -710,24 +732,12 @@ export class SequentialRunner {
     const ref = url ? findTargetByTab(this.runs, tabId) : undefined;
     const found = ref ? this.locate(ref) : undefined;
     if (!url || !ref || !found || found.state?.state !== "draft-ready") return;
+    if (found.run.paused || familyOfChannel(found.target.channel) === "x") return;
     const expected =
       found.target.channel === "substack"
         ? resolveTargetOverride(found.run.job, found.target)?.destinationSubtarget
         : found.target.expectedHandle;
-    let matched = receiptPermalink(found.target.channel, url, expected, found.state.activeHandle);
-    if (
-      !matched &&
-      (found.target.channel === "x" || found.target.channel === "x-article" || found.target.channel === "x-long") &&
-      /^https:\/\/(?:x|twitter)\.com\/home\b/i.test(url)
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 650));
-      matched = await this.probeTabPublishedPermalink(
-        tabId,
-        found.target.channel,
-        expected,
-        found.state.activeHandle,
-      );
-    }
+    const matched = receiptPermalink(found.target.channel, url, expected, found.state.activeHandle);
     if (matched && this.locate(ref)?.state === found.state) await this.recordPublished(ref, matched);
   }
 
@@ -815,6 +825,13 @@ export class SequentialRunner {
       signal.addEventListener("abort", () => resolve(), { once: true });
     });
     try {
+      const run = this.locate(ref)?.run;
+      if (!run || run.paused) return;
+      if (this.canRun && !await this.canRun(run.job).catch(() => false)) {
+        await this.pauseRun(ref.runId);
+        return;
+      }
+      if (signal.aborted) return;
       const work = focusing ? this.focusAndRestore(ref, signal) : this.fillTarget(ref, signal);
       await Promise.race([work, interrupted]);
     } finally {
@@ -841,9 +858,11 @@ export class SequentialRunner {
 
   private async recordPublished(ref: DeliveryTargetRef, publishedUrl: string): Promise<void> {
     const found = this.locate(ref);
-    if (!found || found.state?.state !== "draft-ready") return;
+    if (!found || found.run.paused || found.state?.state !== "draft-ready") return;
     const { run, target, state } = found;
     const { job } = run;
+    if (this.canRun && !await this.canRun(job)) return;
+    if (this.locate(ref)?.state !== state || this.locate(ref)?.run.paused) return;
     const activeHandle =
       (state && "activeHandle" in state ? state.activeHandle : undefined) ??
       inferHandleFromPublishedUrl(target.channel, publishedUrl) ??
@@ -863,19 +882,25 @@ export class SequentialRunner {
       })),
     );
 
-    const excerpt =
-      job.work.kind === "article"
-        ? job.work.lead ?? job.work.plainText.slice(0, 200)
-        : job.work.kind === "short"
-          ? job.work.segments.map((s) => s.text).join(" ").slice(0, 200)
-          : "";
+    const adapter = getComposerAdapter(target.channel);
+    const override = resolveTargetOverride(job, target);
+    const delivery = resolveDeliveryForChannel(target.channel, job.work, {
+      ...(override ? { override } : {}),
+      ...(run.canonicalUrl ? { canonicalUrl: run.canonicalUrl } : {}),
+      ...(adapter?.preferredAspect ? { preferredAspect: adapter.preferredAspect } : {}),
+      ...(adapter?.maxSegmentChars ? { maxSegmentChars: adapter.maxSegmentChars } : {}),
+      ...(adapter?.maxMediaPerSegment ? { maxMediaPerSegment: adapter.maxMediaPerSegment } : {}),
+    });
+    const excerpt = (delivery.kind === "thread" ? delivery.segments.map((item) => item.text).join(" ")
+      : delivery.kind === "article" ? delivery.lead ?? delivery.plainText
+      : delivery.kind === "carousel" ? delivery.caption : delivery.description).slice(0, 200);
     const receipt = await this.onReceipt({
       cityHost: job.cityHost,
       ...(job.cityDid ? { cityDid: job.cityDid } : {}),
       viewerDid: job.authorDid,
       draftId: job.draftId,
       ...(run.noteKey ? { noteKey: run.noteKey } : {}),
-      title: workTitle(job.work) || "Published Post",
+      title: delivery.title || workTitle(job.work) || "Published Post",
       excerpt,
       channel: target.channel,
       publishedUrl,
@@ -1032,10 +1057,14 @@ export class SequentialRunner {
         this.rememberDetectedHandle(target.channel, res.activeHandle);
         if (actual) this.browserAccount.set(familyOfChannel(target.channel), actual);
       }
-      if (this.locate(ref)?.state?.state !== "running") return;
+      const post = target.channel === "x" || target.channel === "x-long";
+      const composerDigest = post ? await readXPostEditor(filling, res.draftUrl, expected ?? actual ?? "") : undefined;
+      if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
+      if (post && !composerDigest) throw new AdapterStopError("X did not keep this draft.", "dom-changed");
       this.commit(
         patchTarget(this.runs, ref, {
           state: "draft-ready",
+          ...(composerDigest ? { composerDigest } : {}),
           draftUrl: res.draftUrl,
           tabId: filling,
           ...(res.activeHandle ? { activeHandle: res.activeHandle } : {}),

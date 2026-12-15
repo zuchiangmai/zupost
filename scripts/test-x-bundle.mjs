@@ -32,7 +32,32 @@ const memory = () => {
     },
   };
 };
-const session = { active: "alice", confirmed: 0, cancelled: 0 };
+const session = { active: "alice", confirmed: 0, cancelled: 0, restoreDelegate: true };
+const pictures = new Map(["alice", "bob", "cityhall"].map((handle, index) => {
+  const size = [16, 48, 128][index];
+  const bytes = fs.readFileSync(path.join(bundle, "icon", size + ".png"));
+  return [handle, { cid: "logo-" + handle, name: handle + ".png", mime: "image/png", size: bytes.length,
+    source: { kind: "inline", bytes: new Uint8Array(bytes) } }];
+}));
+const mountComposer = (win, url) => {
+  mountPage(win, session, url);
+  const editor = win.document.querySelector('[data-testid="tweetTextarea_0"]');
+  if (!editor) return;
+  const dialog = win.document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  editor.replaceWith(dialog);
+  dialog.appendChild(editor);
+  dialog.insertAdjacentHTML("beforebegin", '<main><div data-testid="tweetTextarea_0" contenteditable="true"></div><input type="file"></main>');
+  dialog.insertAdjacentHTML("beforeend", '<input type="file" data-testid="fileInput"><div role="progressbar" aria-valuenow="16"></div>');
+  const input = dialog.querySelector("input");
+  input.addEventListener("change", () => {
+    dialog.insertAdjacentHTML("beforeend", '<div role="progressbar" aria-label="正在准备媒体..."></div>');
+    setTimeout(() => {
+      dialog.insertAdjacentHTML("beforeend", '<div data-testid="attachments"><button aria-label="移除媒体"></button></div>');
+      dialog.querySelector("[aria-label^=正在]")?.remove();
+    }, 300);
+  });
+};
 const tabs = new Map(),
   loading = new Set(),
   created = [];
@@ -101,7 +126,7 @@ globalThis.chrome = {
         },
       });
       win.fetch = globalThis.fetch;
-      mountPage(win, session, url);
+      mountComposer(win, url);
       tabs.set(id, win);
       created.push(id);
       return view(id);
@@ -110,7 +135,7 @@ globalThis.chrome = {
       const win = loadTab(id);
       if (props.url) {
         assert.equal(new URL(props.url).hostname, "x.com");
-        mountPage(win, session, props.url);
+        mountComposer(win, props.url);
       }
       if (props.active && active !== id) {
         active = id;
@@ -156,7 +181,7 @@ const job = {
   contentCid: "demo",
   targets: handles.map((h) => ({ id: "acc-" + h, channel: "x", expectedHandle: "@" + h })),
   overrides: Object.fromEntries(
-    handles.map((h) => ["acc-" + h, { mode: "customized", segments: [{ text: message(h), media: [] }] }]),
+    handles.map((h) => ["acc-" + h, { mode: "customized", segments: [{ text: message(h), media: [pictures.get(h)] }] }]),
   ),
   work: { kind: "short", segments: [{ text: "Baseline only.", media: [] }], tags: [] },
 };
@@ -166,10 +191,17 @@ const assess = async (handle) => {
   for (const h of handles) {
     const state = run.states["acc-" + h];
     assert.equal(state.state, "draft-ready", JSON.stringify(state));
-    const text = loadTab(state.tabId).document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent;
+    const doc = loadTab(state.tabId).document;
+    assert.equal(doc.querySelector("main input")?.files?.length, 0);
+    assert.equal(doc.querySelector("main div")?.textContent, "");
+    assert.ok(doc.querySelector('[data-testid="attachments"]'));
+    const file = doc.querySelector('[role="dialog"] input')?.files?.[0];
+    assert.equal(file?.name, h + ".png");
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), pictures.get(h).source.bytes);
+    const text = doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]')?.textContent;
     assert.equal(text, h + ": filled " + message(h));
   }
-  console.log("verified active", handle, "and all three exact texts");
+  console.log("verified active", handle, "and all three texts and PNG files");
 };
 const focus = async (h) => send({ type: "FOCUS_TARGET_TAB", ref: { runId: "queue", targetId: "acc-" + h } });
 try {
@@ -185,7 +217,7 @@ try {
     );
   });
   await assess("alice");
-  for (const h of ["bob", "cityhall", "bob", "alice"]) {
+  for (const h of ["bob", "cityhall", "alice", "cityhall", "bob", "alice"]) {
     await focus(h);
     await assess(h);
   }

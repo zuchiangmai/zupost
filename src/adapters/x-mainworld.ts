@@ -315,7 +315,7 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
           outcome.btn.click();
         }
       }
-      return { signedIn: true, accounts, switching: true };
+      return { signedIn: true, accounts, switching: true, previousHandle: active };
     }
   }
 
@@ -1696,6 +1696,20 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       }
       return null;
     }
+    function previewCount(scope: ParentNode): number {
+      return Array.from(scope.querySelectorAll('[data-testid="attachments"]')).reduce((total, group) => {
+        const controls = group.querySelectorAll('[aria-label="Remove media" i], [aria-label="移除媒体"]').length;
+        const images = group.querySelectorAll('img[src]:not([src*="/emoji/"])').length;
+        return total + (controls || images);
+      }, 0);
+    }
+    function preparingMedia(scope: ParentNode): boolean {
+      if (scope.querySelector('[data-testid="attachments"] [role="progressbar"]')) return true;
+      return Array.from(scope.querySelectorAll('[aria-label], [role="status"]')).some((node) =>
+        /preparing (?:your )?media|uploading (?:media|image)|准备媒体|正在上传/i.test(node.getAttribute("aria-label") || node.textContent || ""),
+      );
+    }
+    let expectedImages = 0;
     for (const [idx, seg] of payload.segments.entries()) {
       const beforeAdd = verifyPosts(idx);
       if (beforeAdd) return beforeAdd;
@@ -1711,6 +1725,10 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
 
       const editor = listComposers()[idx];
       if (!editor) return segmentError(idx, "Couldn’t find the X composer. Paste this post manually.");
+      const scope = editor.closest('[role="dialog"]') ?? document;
+      if (previewCount(scope) !== expectedImages || preparingMedia(scope)) {
+        return segmentError(idx, "The media in this composer changed. Check the draft and retry.");
+      }
       const text = texts[idx] ?? seg.text;
       const before = readText(editor);
       if (before && before !== normalize(text)) {
@@ -1760,7 +1778,6 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       if (rejected) return rejected;
 
       if (seg.files.length > 0) {
-        const scope = editor.closest('[role="dialog"]') ?? document;
         const inputs = scope.querySelectorAll('input[type="file"]');
         const fileInput = inputs.length === 1 ? inputs[0] : inputs[idx];
         if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled || seg.files.length > 4) {
@@ -1771,7 +1788,27 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
         fileInput.files = fileTransfer.files;
         fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
         fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
-        await sleep(200);
+        expectedImages += seg.files.length;
+        const deadline = Date.now() + 12000;
+        let stableSince = 0;
+        for (;;) {
+          const invalid = verifyPosts(idx + 1);
+          if (invalid) return invalid;
+          const alert = scope.querySelector('[role="alert"]')?.textContent ?? "";
+          if (!editor.isConnected || /fail|error|couldn.t|cannot|invalid|too large|失败|错误|无法|过大/i.test(alert)) {
+            return segmentError(idx, "X couldn’t attach the media. Check the draft and retry.");
+          }
+          if (previewCount(scope) === expectedImages && !preparingMedia(scope)) {
+            stableSince ||= Date.now();
+            if (Date.now() - stableSince >= 350) break;
+          } else {
+            stableSince = 0;
+          }
+          if (Date.now() >= deadline) {
+            return segmentError(idx, "X didn’t confirm all media previews. Check the upload before retrying.");
+          }
+          await sleep(100);
+        }
       }
     }
 

@@ -53,3 +53,12 @@ test("a blank X identity cannot schedule on the first account of an entity", () 
   const blank = accounts.map((item) => ({ ...item, handle: "" }));
   assert.deepEqual(scheduling.matchSchedulableTargets(blank, city, "entity:zcm"), []);
 });
+
+test("scheduling refuses unrelated entities and ambiguous delegated holders", () => {
+  const first = city[0];
+  assert.ok(first);
+  const selected = accounts.slice(0, 1);
+  assert.deepEqual(scheduling.matchSchedulableTargets(selected, [{ ...first, entityIds: ["elsewhere"] }], "entity:zcm"), []);
+  const ambiguous = ["one", "two"].map((holder) => ({ ...first, owner: "delegated" as const, holder }));
+  assert.deepEqual(scheduling.matchSchedulableTargets(selected, ambiguous, "entity:zcm"), []);
+});

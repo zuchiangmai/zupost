@@ -159,6 +159,10 @@ export function probePublishedPermalinkMainWorld(): readonly string[] {
       if (!candidates.includes(resolved)) candidates.push(resolved);
     } catch {}
   };
+  if (/(?:^|\.)(?:x|twitter)\.com$/i.test(location.hostname)) {
+    for (const link of document.querySelectorAll('[data-testid="toast"] a[href]')) pushHref(link.getAttribute("href"));
+    return candidates.length === 1 ? candidates : [];
+  }
   pushHref(location.href);
   const selectors = [
     '#layers [data-testid="toast"] a[href]',

@@ -69,6 +69,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
   const available = new Map((draft.assets ?? []).map((a) => [a.cid, a]));
   const html: string[] = [];
   let cover: AssetRef | undefined;
+  let missingMedia = false;
   for (const block of draft.articleBlocks ?? []) {
     const text = escaped(block.text ?? "").replaceAll("\n", "<br>");
     const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
@@ -90,7 +91,11 @@ export function cityArticleContent(draft: CityDraftSummary) {
       case "image":
         for (const cid of block.assetCids ?? []) {
           const asset = available.get(cid);
-          if (!asset || !asset.mime.toLowerCase().startsWith("image/")) continue;
+          if (!asset) {
+            missingMedia = true;
+            continue;
+          }
+          if (!asset.mime.toLowerCase().startsWith("image/")) continue;
           media.set(cid, asset);
           if (asset.fromRef) sources.add(asset.fromRef);
           if (block.cover && !cover) {
@@ -114,6 +119,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
   }
   return {
     bodyHtml: html.join(""),
+    missingMedia,
     assets: [...media.values()],
     sourceRefs: [...sources],
     ...(cover ? { cover } : {}),

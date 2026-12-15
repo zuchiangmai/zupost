@@ -575,3 +575,67 @@ test("selecting another ready X account changes the action target until it is fi
   assert.equal(currentTarget(ready, { ...picked, runId: "other" })?.id, "acc-alice");
   assert.equal(currentTarget({ ...ready, states: { ...ready.states, "acc-bob": { state: "skipped" } } }, picked)?.id, "acc-alice");
 });
+
+for (const target of ["alice", "cityhall"]) {
+  test("X restores a delegate when selecting its owner en route to " + target, async () => {
+    const browser = installBrowser("bob");
+    browser.session.restoreDelegate = true;
+    const runner = makeRunner();
+    await runner.start(job("restored", [xAccount(target)]));
+    await runner.settled();
+    assert.equal(browser.session.active, target);
+    assert.equal(statesOf(await runner.getRuns(), "restored")["acc-" + target], "draft-ready");
+    assert.ok(text(browser.tabs.get(100)).startsWith(target + ": filled"));
+  });
+}
+
+test("X never infers publication from old timeline links or unrelated navigation", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  await runner.start(job("story", [xAccount("alice")]));
+  await runner.settled();
+  const win = browser.tabs.get(100);
+  assert.ok(win);
+  win.happyDOM.setURL("https://x.com/home");
+  win.document.body.innerHTML = '<main><article><a href="/alice/status/123">old</a></article></main>';
+  await runner.handleTabUpdated(100, win.location.href);
+  const ref = { runId: "job-story", targetId: "acc-alice" };
+  await runner.confirmTargetPublished(ref);
+  assert.equal(statesOf(await runner.getRuns(), "story")["acc-alice"], "draft-ready");
+  await runner.handleTabUpdated(100, "https://x.com/alice/status/123");
+  assert.equal(statesOf(await runner.getRuns(), "story")["acc-alice"], "draft-ready");
+});
+
+test("X leaves a manually edited delegated draft intact when returning from a personal account", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  await runner.start(job("story", [xAccount("alice"), xAccount("cityhall")]));
+  await runner.settled();
+  assert.equal(browser.session.active, "alice");
+  const page = browser.tabs.get(101);
+  assert.ok(page);
+  const editor = page.document.querySelector('[data-testid="tweetTextarea_0"]');
+  assert.ok(editor);
+  editor.textContent = "Manual edit in X";
+  await runner.focusTargetTab({ runId: "job-story", targetId: "acc-cityhall" });
+  assert.equal(text(page), "Manual edit in X");
+  assert.equal(statesOf(await runner.getRuns(), "story")["acc-cityhall"], "stopped");
+});
+
+test("the confirmed receipt summarizes the selected account's edited text", async () => {
+  installBrowser("alice");
+  let excerpt = "";
+  const runner = new SequentialRunner({
+    onReceipt: async (receipt) => {
+      excerpt = receipt.excerpt ?? "";
+      return { noteKey: "note", receiptCount: 1 };
+    },
+  });
+  await runner.start({
+    ...job("story", [xAccount("alice")]),
+    overrides: { "acc-alice": { mode: "customized", segments: [{ text: "Edited for this account", media: [] }] } },
+  });
+  await runner.settled();
+  await runner.confirmTargetPublished({ runId: "job-story", targetId: "acc-alice" }, "https://x.com/alice/status/321");
+  assert.equal(excerpt, "Edited for this account");
+});

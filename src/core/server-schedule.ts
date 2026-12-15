@@ -47,13 +47,13 @@ export function matchSchedulableTargets(
     if (!platform || (platform === "x" && !X_HANDLE.test(selected.handle.trim()))) continue;
     const wantedHandle = normalizeHandle(selected.handle).toLowerCase();
     const candidates = schedulableAccounts.filter((item) =>
-      item.platform === platform && (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
+      item.entityIds.includes(activeEntityId) && item.platform === platform &&
+      (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
     );
-    const hit = candidates.find((item) => item.entityIds.includes(activeEntityId))
-      ?? (wantedHandle ? candidates[0] : undefined);
-    if (!hit) continue;
+    const hit = candidates[0];
+    if (selected.entityId !== activeEntityId || !hit || candidates.length !== 1) continue;
 
-    const dedupeKey = `${hit.platform}::${hit.owner}::${hit.id}`;
+    const dedupeKey = `${hit.platform}::${hit.owner}::${hit.id}::${hit.holder ?? ""}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 

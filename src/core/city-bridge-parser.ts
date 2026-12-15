@@ -659,6 +659,8 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
   const newDraft = raw.newDraft === true || nested?.newDraft === true;
   const single = drafts?.length === 1 ? drafts[0] : undefined;
   const eventId = explicitEventId ?? draft?.eventId ?? single?.eventId;
+  if ((raw.draft !== undefined || nested?.draft !== undefined) && !draft) return null;
+  if (explicitDraftId && draft && draft.id !== explicitDraftId && "city:" + draft.id !== explicitDraftId) return null;
   const draftId = explicitDraftId ?? draft?.id ?? single?.id;
 
   return {
@@ -752,7 +754,8 @@ export async function runOpenStudioHandoff(
   readonly handoff: StudioHandoffState | null;
   readonly reusedTabId?: number;
 }> {
-  const parsed = parseOpenStudioBridgeMessage(rawReq) ?? {};
+  const parsed = parseOpenStudioBridgeMessage(rawReq);
+  if (!parsed) throw new Error("The draft could not be verified. Reopen it from Post.");
   const incomingDrafts: CityDraftSummary[] = [
     ...(parsed.bundle?.drafts ?? []),
     ...(parsed.drafts ?? []),

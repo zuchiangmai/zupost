@@ -1052,6 +1052,10 @@ export function StudioApp(): ReactNode {
         return;
       }
       const content = draft.articleBlocks?.length ? cityArticleContent(draft) : undefined;
+      if (content?.missingMedia) {
+        showToast(t("studio.sourceUnavailable"));
+        return;
+      }
       const saved = visibleDrafts.find((rec) => canReopenCityEdit(rec.citySource, draft, citySession));
       if (saved) {
         if (!saved.coverCid && content?.cover) {
@@ -1117,7 +1121,7 @@ export function StudioApp(): ReactNode {
         updatedAt: draft.updatedAt,
       });
     },
-    [activeEntityId, citySession, entities, handleConvertToArticle, openDraftRecord, showToast, t, visibleDrafts],
+    [activeEntityId, citySession, entities, handleConvertToArticle, materials, openDraftRecord, showToast, t, visibleDrafts],
   );
 
   const deepLinkOpenedRef = useRef(false);

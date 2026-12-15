@@ -2,6 +2,7 @@ import type { Window } from "happy-dom";
 
 export interface Session {
   active: string;
+  restoreDelegate?: boolean;
   confirmed: number;
   cancelled: number;
 }
@@ -56,7 +57,7 @@ export function mountPage(win: Window, session: Session, url: string, options: M
     : cell("bob", "Bob", `${switchTo} @bob`, false);
   const reload = (next: string): void => {
     setTimeout(() => {
-      session.active = next;
+      session.active = session.restoreDelegate && session.active === "bob" && next === "alice" ? "cityhall" : next;
       mountPage(win, session, "https://x.com/home", options);
     }, 30);
   };

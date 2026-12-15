@@ -258,3 +258,28 @@ test("X Articles waits for media and uses the final editor URL after a confirmed
   assert.equal(result.ok, true);
   assert.ok(result.draftUrl.endsWith("/edit/456"));
 });
+
+test("X waits for the foreground media preview and ignores character counters", async () => {
+  const win = fixture(account + '<input type="file"><div role="dialog"><textarea></textarea><input type="file"><div role="progressbar" aria-valuenow="16"></div></div>');
+  const dialog = win.document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  let finished = false;
+  dialog.querySelector("input")?.addEventListener("change", () => {
+    dialog.insertAdjacentHTML("beforeend", '<div data-testid="attachments"><img src="test.png"></div><div role="progressbar" aria-label="正在准备媒体..."></div>');
+    setTimeout(() => {
+      dialog.querySelector("[aria-label]")?.remove();
+      finished = true;
+    }, 450);
+  });
+  const result = await run(win, injectXThreadMainWorld, caption);
+  assert.equal(result.ok, true, result.detail);
+  assert.equal(finished, true);
+});
+
+test("X stops on a rejected media upload without reporting a ready draft", async () => {
+  const win = fixture(account + '<div role="dialog"><textarea></textarea><input type="file"></div>');
+  win.document.querySelector("input")?.addEventListener("change", () => {
+    win.document.querySelector("textarea")?.insertAdjacentHTML("afterend", '<div role="alert">Upload failed</div>');
+  });
+  assert.equal((await run(win, injectXThreadMainWorld, caption)).ok, false);
+});

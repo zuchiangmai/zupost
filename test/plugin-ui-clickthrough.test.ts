@@ -84,6 +84,11 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
   win.document.body.innerHTML = `${navHtml}${bodyEditorHtml}<div id="layers"></div>`;
 
   if (onPost) {
+    const input = win.document.querySelector("input");
+    input?.addEventListener("change", () => {
+      const images = Array.from(input.files ?? [], () => '<img src="slide.png">').join("");
+      input.insertAdjacentHTML("afterend", '<div data-testid="attachments">' + images + '</div>');
+    });
     const tweetBox = win.document.querySelector('[data-testid="tweetTextarea_0"]');
     tweetBox?.addEventListener("paste", (event) => {
       if (!(event instanceof win.ClipboardEvent) || !event.clipboardData) return;

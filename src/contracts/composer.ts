@@ -449,7 +449,13 @@ export interface DeliveryWait {
 export type ChannelRunState =
   | { readonly state: "queued"; readonly waitingOn?: DeliveryWait }
   | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number }
-  | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number; readonly activeHandle?: string }
+  | {
+      readonly state: "draft-ready";
+      readonly draftUrl: string;
+      readonly tabId: number;
+      readonly activeHandle?: string;
+      readonly composerDigest?: string;
+    }
   | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string; readonly activeHandle?: string }
   | { readonly state: "skipped" }
   | {

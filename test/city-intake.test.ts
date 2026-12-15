@@ -4,7 +4,8 @@ import { cityDraftAttachments, photosBySegment, selectedCityAccounts } from "../
 import { createConnectedAccount } from "../src/core/channel-accounts.ts";
 import { enqueueJob } from "../src/core/delivery-run.ts";
 import type { PublishJob } from "../src/contracts/composer.ts";
-import { mergeCityDraftLists, parseDraft, parseStudioHandoff } from "../src/core/city-bridge-parser.ts";
+import { cityArticleContent } from "../src/core/city-article.ts";
+import { mergeCityDraftLists, parseDraft, parseStudioHandoff, parseOpenStudioBridgeMessage } from "../src/core/city-bridge-parser.ts";
 
 const photo = (cid: string) => ({ cid, mime: "image/png", fromRef: "ref-" + cid });
 const raw = {
@@ -80,4 +81,21 @@ test("a new city revision cannot absorb an earlier draft or its open tab", () =>
     { ...job, jobId: "new", sourceRevision: 2 }, 2);
   assert.deepEqual(next.staleTabIds, []);
   assert.deepEqual(next.runs.map((item) => item.job.jobId), ["old", "new"]);
+});
+
+test("an invalid inline draft cannot fall back to a cached draft by ID", () => {
+  assert.equal(parseOpenStudioBridgeMessage({ draftId: "d", draft: { ...raw, segments: [{}] } }), null);
+  assert.equal(parseOpenStudioBridgeMessage({ draftId: "other", draft: raw }), null);
+});
+
+test("structured article import flags missing photos before editing or preparing a partial draft", () => {
+  const article = parseDraft({
+    id: "figures", format: "article", assets: [photo("a")],
+    articleBlocks: [{ kind: "image", assetCids: ["a", "b"] }],
+  });
+  assert.ok(article);
+  assert.equal(cityArticleContent(article).missingMedia, true);
+  const complete = parseDraft({ ...article, assets: [photo("a"), photo("b")] });
+  assert.ok(complete);
+  assert.equal(cityArticleContent(complete).missingMedia, false);
 });

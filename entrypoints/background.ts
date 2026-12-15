@@ -28,7 +28,7 @@ import {
   runOpenStudioHandoff,
 } from "../src/core/city-bridge-parser.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
-import { canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
+import { canAccessDelivery, cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
 import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
 import {
   createReceiptLedger,
@@ -494,7 +494,25 @@ export default defineBackground(() => {
     deliver: upsertReceiptOnCityTab,
   });
 
+  let writes = Promise.resolve();
+
+  async function currentSession(): Promise<CityIdentitySession | undefined> {
+    const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+    const stored: unknown = raw[STORAGE_CITY_KEY];
+    return isRecord(stored) ? parseSession(stored.session) ?? undefined : undefined;
+  }
+
+  function visibleHandoff(raw: unknown, session?: CityIdentitySession) {
+    const item = parseStudioHandoff(raw);
+    if (item?.newDraft && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
+    return item?.scope && item.scope === cityScopeKey(session) ? item : null;
+  }
+
   const runner = new SequentialRunner({
+    canRun: async (job) => {
+      await writes;
+      return canAccessDelivery(job, await currentSession());
+    },
     loadRuns: async () => {
       if (!chrome.storage.session?.get) return [];
       const raw = await chrome.storage.session.get<{ [STORAGE_DELIVERIES_KEY]?: readonly ActiveDeliveryRun[] }>(
@@ -573,7 +591,25 @@ export default defineBackground(() => {
     }, 450);
   });
 
+  async function pauseOtherSessions(session: CityIdentitySession): Promise<void> {
+    const other = (await runner.getRuns()).filter((run) => !run.paused && !canAccessDelivery(run.job, session));
+    await Promise.all(other.map((run) => runner.pauseRun(run.job.jobId)));
+  }
+
   async function handleRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
+    if (req.type === "BRIDGE_SYNC_CITY" || req.type === "OPEN_STUDIO" || req.type === "CONSUME_STUDIO_HANDOFF") {
+      const operation = writes.then(() => executeRequest(req));
+      writes = operation.then(() => {}, () => {});
+      return operation;
+    }
+    if (req.type !== "PING") await writes;
+    const result = await executeRequest(req);
+    if (!result.ok || !("runs" in result)) return result;
+    const session = await currentSession();
+    return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
+  }
+
+  async function executeRequest(req: ExtensionRequest): Promise<ExtensionResponse> {
     if (
       req.type === "START_DELIVERY" ||
       req.type === "RETRY_TARGET" ||
@@ -584,13 +620,8 @@ export default defineBackground(() => {
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
     ) {
-      const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
-      const stored: unknown = raw[STORAGE_CITY_KEY];
-      const session = isRecord(stored) ? parseSession(stored.session) : null;
-      if (req.type === "GET_DELIVERIES") {
-        const all = await runner.getRuns();
-        return { ok: true, runs: all.filter((item) => canAccessDelivery(item.job, session ?? undefined)) };
-      }
+      if (req.type === "GET_DELIVERIES") return { ok: true, runs: await runner.getRuns() };
+      const session = await currentSession();
       const runId = req.type === "START_DELIVERY" ? undefined : "runId" in req ? req.runId : req.ref.runId;
       const targetJob =
         req.type === "START_DELIVERY"
@@ -652,6 +683,10 @@ export default defineBackground(() => {
         return { ok: true, openedTabId: created.id ?? -1 };
       }
       case "OPEN_STUDIO": {
+        const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
+        if ((req.draftId || req.draft || req.drafts?.length || req.eventId) && !scope) {
+          return { ok: false, error: "Reconnect the city account and open this draft again." };
+        }
         await runOpenStudioHandoff(req, {
           defaultSession: EMPTY_CITY_SESSION,
           studioBaseUrl: chrome.runtime.getURL("studio.html"),
@@ -662,10 +697,15 @@ export default defineBackground(() => {
             return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
           },
           writeCityCache: async (nextCity) => {
+            await pauseOtherSessions(nextCity.session);
+            const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
+            if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
+              await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
+            }
             await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
           },
           writeHandoff: async (handoff) => {
-            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: handoff });
+            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
           },
           broadcastCityState: (nextCity) => {
             chrome.runtime
@@ -679,7 +719,7 @@ export default defineBackground(() => {
             chrome.runtime
               .sendMessage({
                 type: "STUDIO_HANDOFF_UPDATED",
-                handoff,
+                handoff: scope ? { ...handoff, scope } : handoff,
               })
               .catch(() => {});
           },
@@ -694,11 +734,11 @@ export default defineBackground(() => {
             await chrome.tabs.create({ url, active: true });
           },
         });
-        return { ok: true, runs: await runner.getRuns() };
+        return { ok: true, runs: [] };
       }
       case "CONSUME_STUDIO_HANDOFF": {
         const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
-        const current = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const current = visibleHandoff(raw[STORAGE_HANDOFF_KEY], await currentSession());
         if (!current) {
           return { ok: true, handoff: null };
         }
@@ -709,10 +749,12 @@ export default defineBackground(() => {
         return { ok: true, handoff: current };
       }
       case "BRIDGE_SYNC_CITY": {
+        await pauseOtherSessions(req.session);
         const localReceipts = await ledger.retry(req.session);
         const rawPrev = await chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]);
         const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(rawPrev[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(rawPrev[STORAGE_HANDOFF_KEY], req.session);
+        if (!handoff && rawPrev[STORAGE_HANDOFF_KEY]) await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
         const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
         const mergedDrafts = mergeCityDraftLists(
           sameCityScope(req.session, prevCity?.session) ? prevCity?.drafts ?? [] : [],
@@ -756,7 +798,7 @@ export default defineBackground(() => {
           readLocalReceipts(),
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(raw[STORAGE_HANDOFF_KEY], cached?.session);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -790,12 +832,13 @@ export default defineBackground(() => {
       case "REFRESH_CITY_BRIDGE": {
         await pingCityTabsForState();
         await new Promise((r) => setTimeout(r, 350));
+        await writes;
         const [raw, localReceipts] = await Promise.all([
           chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
           readLocalReceipts(),
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(raw[STORAGE_HANDOFF_KEY], cached?.session);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -902,6 +945,10 @@ export default defineBackground(() => {
   });
 
   chrome.runtime.onMessageExternal.addListener((message: ExtensionRequest, _sender, sendResponse) => {
+    if (message.type !== "PING") {
+      sendResponse({ ok: false, error: "Use the city bridge to open ZuPost." });
+      return false;
+    }
     void handleRequest(message)
       .then((res) => {
         try {
