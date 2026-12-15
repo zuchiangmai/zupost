@@ -78,7 +78,7 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
         '<div role="status">Saved</div>',
       ].join("")
     : onPost
-      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div>'
+      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div><input data-testid="fileInput" type="file" accept="image/*" multiple>'
       : "";
 
   win.document.body.innerHTML = `${navHtml}${bodyEditorHtml}<div id="layers"></div>`;
@@ -227,6 +227,7 @@ function mountSimulatedSubstackPage(win: Window, url: string): void {
   win.document.body.innerHTML = [
     '<a href="/publish/home">Dashboard</a>',
     '<textarea placeholder="Title"></textarea>',
+    '<input type="file" id="cover-file" accept="image/*">',
     '<textarea placeholder="Add a subtitle"></textarea>',
     '<div class="ProseMirror" contenteditable="true" role="textbox"></div>',
   ].join("");

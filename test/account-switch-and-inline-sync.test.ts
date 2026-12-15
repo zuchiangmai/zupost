@@ -150,7 +150,9 @@ test("SequentialRunner prepares both X accounts up front via /home fallback and 
       const box = win.document.querySelector('[data-testid="tweetTextarea_0"]');
       box?.addEventListener("paste", (ev) => {
         ev.preventDefault();
-        if (box) box.textContent = `${active}: post draft`;
+        if (box && ev instanceof win.ClipboardEvent) {
+          box.textContent = `${active}: ${ev.clipboardData?.getData("text/plain") ?? ""}`;
+        }
       });
     } else {
       win.document.body.innerHTML = [
@@ -613,7 +615,7 @@ test("Substack, LinkedIn Article, Medium, and Reddit preserve inline images inte
   }
 
   const redditWin = new Window({ url: "https://www.reddit.com/r/longevity/submit" });
-  redditWin.document.body.innerHTML = '<shreddit-composer name="body"><div contenteditable="true"></div></shreddit-composer>';
+  redditWin.document.body.innerHTML = '<textarea name="title"></textarea><shreddit-composer name="body"><div contenteditable="true"></div></shreddit-composer>';
   const redditEvents: string[] = [];
   redditWin.document.querySelector('div[contenteditable="true"]')?.addEventListener("paste", (ev) => {
     if (!(ev instanceof redditWin.ClipboardEvent) || !ev.clipboardData) return;
@@ -621,7 +623,9 @@ test("Substack, LinkedIn Article, Medium, and Reddit preserve inline images inte
     if (ev.clipboardData.files.length > 0) {
       redditEvents.push(`FILE:${ev.clipboardData.files[0]?.name}`);
     } else {
-      redditEvents.push(`TEXT:${ev.clipboardData.getData("text/plain")}`);
+      const text = ev.clipboardData.getData("text/plain");
+      if (ev.target instanceof redditWin.HTMLElement) ev.target.textContent += text;
+      redditEvents.push(`TEXT:${text}`);
     }
   });
   const redditRes = await evaluateInPage(redditWin, injectRedditMainWorld.toString(), [

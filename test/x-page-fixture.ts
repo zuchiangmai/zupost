@@ -40,7 +40,9 @@ export function mountPage(win: Window, session: Session, url: string, options: M
   const composer = win.document.querySelector('[data-testid="tweetTextarea_0"]');
   composer?.addEventListener("paste", (event) => {
     event.preventDefault();
-    composer.textContent = `${session.active}: filled with a full draft of the post text`;
+    if (event instanceof win.ClipboardEvent) {
+      composer.textContent = `${session.active}: filled ${event.clipboardData?.getData("text/plain") ?? ""}`;
+    }
   });
 
   const layers = win.document.getElementById("layers");
