@@ -415,3 +415,70 @@ for (const scenario of ["empty", "redirected", "other account", "loaded"] as con
     }
   });
 }
+
+for (const selection of ["focused", "recent active", "recent background"] as const) {
+  test(`X session and account discovery prefer the ${selection} tab without opening a menu on a user draft`, async () => {
+    const browser = installBrowser("alice");
+    const draftUrl = "https://x.com/compose/post";
+    await chrome.tabs.create({ url: draftUrl });
+    browser.session.active = "bob";
+    await chrome.tabs.create({ url: draftUrl });
+    const active = selection !== "recent background";
+    Object.defineProperties(chrome, {
+      cookies: { value: { get: async () => ({ value: "signed-in" }) } },
+      windows: { value: { getLastFocused: async () => ({ id: selection === "focused" ? 2 : 3 }) } },
+    });
+    Object.defineProperty(chrome.tabs, "query", { value: async () => [
+      { id: 100, windowId: 1, active, lastAccessed: selection === "focused" ? 300 : 100, url: draftUrl },
+      { id: 101, windowId: 2, active, lastAccessed: 200, url: draftUrl },
+    ] });
+    let clicks = 0;
+    for (const win of browser.tabs.values()) {
+      win.document.addEventListener("click", () => { clicks += 1; });
+      const editor = win.document.querySelector('[data-testid="tweetTextarea_0"]');
+      assert.ok(editor);
+      editor.textContent = "Edited by the writer";
+    }
+
+    const runner = makeRunner();
+    const sessions = await runner.probeSessions(["x", "x-article"]);
+    const discovered = await runner.discoverPlatformAccounts("x");
+    assert.deepEqual(sessions.map((session) => session.activeHandle), ["bob", "bob"]);
+    assert.equal(discovered.accounts.find((account) => account.isActive)?.handle, "bob");
+    assert.equal(clicks, 0);
+    assert.deepEqual(browser.opened, [100, 101]);
+    if (selection === "focused") {
+      const explicit = await runner.discoverPlatformAccounts("x", true);
+      assert.equal(explicit.accounts.find((account) => account.isActive)?.handle, "bob");
+      assert.ok(explicit.accounts.some((account) => account.handle === "alice"));
+      assert.deepEqual(browser.opened, [100, 101, 102]);
+      assert.deepEqual([...browser.tabs.keys()], [100, 101]);
+      assert.equal(clicks, 0);
+    }
+    for (const win of browser.tabs.values()) assert.equal(text(win), "Edited by the writer");
+  });
+}
+
+test("X discovery never falls back to an old profile when a focused tab is blank or its login expires", async () => {
+  const browser = installBrowser("alice");
+  const url = "https://x.com/home";
+  await chrome.tabs.create({ url });
+  browser.session.active = "bob";
+  await chrome.tabs.create({ url });
+  let signedIn = true;
+  Object.defineProperty(chrome, "cookies", { value: { get: async () => signedIn ? { value: "signed-in" } : null } });
+  Object.defineProperty(chrome.tabs, "query", { value: async () => [
+    { id: 100, active: false, lastAccessed: 300, url },
+    { id: 101, active: true, lastAccessed: 100, url },
+  ] });
+  const runner = makeRunner();
+  const current = browser.tabs.get(101);
+  assert.ok(current);
+  assert.equal((await runner.probeSessions(["x"]))[0]?.activeHandle, "bob");
+  current.document.body.replaceChildren();
+  assert.equal((await runner.probeSessions(["x"]))[0]?.activeHandle, undefined);
+  assert.deepEqual((await runner.discoverPlatformAccounts("x")).accounts, []);
+  mountPage(current, browser.session, url);
+  signedIn = false;
+  assert.deepEqual(await runner.discoverPlatformAccounts("x"), { signedIn: false, accounts: [] });
+});

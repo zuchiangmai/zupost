@@ -60,6 +60,15 @@ const SWITCHABLE_HANDLE_WAIT_MS = 2500;
 const READ_ONLY_HANDLE_WAIT_MS = 3000;
 const TAB_GROUP_TITLE_CHARS = 24;
 
+async function preferredXTab(tabs: readonly chrome.tabs.Tab[]): Promise<chrome.tabs.Tab | undefined> {
+  if (tabs.length < 2) return tabs[0];
+  const focused = await chrome.windows?.getLastFocused?.().catch(() => undefined);
+  const rank = (tab: chrome.tabs.Tab): number => !tab.active ? 0 : focused && tab.windowId === focused.id ? 2 : 1;
+  return tabs.filter((tab) => tab.id !== undefined).sort((a, b) =>
+    rank(b) - rank(a) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0),
+  )[0];
+}
+
 async function checkXArticleEditor(tabId: number, url: string): Promise<void> {
   const frames = await withDeadline(
     chrome.scripting.executeScript({
@@ -227,11 +236,12 @@ export class SequentialRunner {
 
   private async probeHandleFromOpenTab(channel: ChannelId, cookieFp: string): Promise<string | undefined> {
     const patterns = CHANNEL_TAB_PATTERNS[channel];
+    const isX = familyOfChannel(channel) === "x";
     if (patterns && chrome.tabs?.query && chrome.scripting?.executeScript) {
       try {
         const tabs = await chrome.tabs.query({ url: [...patterns] });
-        for (const tab of tabs) {
-          if (tab.id === undefined) continue;
+        for (const tab of isX ? [await preferredXTab(tabs)] : tabs) {
+          if (tab?.id === undefined) continue;
           const res = await chrome.scripting
             .executeScript({
               target: { tabId: tab.id },
@@ -246,11 +256,13 @@ export class SequentialRunner {
           }
         }
       } catch {
+        if (isX) return undefined;
         return this.handleCache.get(channel)?.cookieFp === cookieFp
           ? this.handleCache.get(channel)?.handle
           : undefined;
       }
     }
+    if (isX) return undefined;
     const cached = this.handleCache.get(channel);
     if (cached && (cached.cookieFp === cookieFp || cached.cookieFp === "live")) {
       return cached.handle;
@@ -339,44 +351,25 @@ export class SequentialRunner {
       .get({ url: adapter.loginCookie.url, name: adapter.loginCookie.name })
       .catch(() => null);
     const cookieSignedIn = Boolean(cookie && cookie.value.length > 0);
-    const patterns = CHANNEL_TAB_PATTERNS[channel];
-    const openTabs =
-      patterns && chrome.tabs?.query
-        ? await chrome.tabs.query({ url: [...patterns] }).catch(() => [])
-        : [];
-
     if (familyId === "x") {
-      const existingTab = openTabs.find((t) => t.id !== undefined);
-      if (existingTab?.id !== undefined && chrome.scripting?.executeScript) {
-        const res = await chrome.scripting
-          .executeScript({
-            target: { tabId: existingTab.id },
-            world: "MAIN",
-            func: runXAccountMenuMainWorld,
-            args: [{}],
-          })
-          .catch(() => undefined);
-        const discovered = res?.[0]?.result;
-        if (discovered && (discovered.accounts.length > 0 || discovered.signedIn)) {
-          const active = discovered.accounts.find((a) => a.isActive);
-          if (active?.handle) {
-            this.rememberDetectedHandle("x", active.handle);
-            this.rememberDetectedHandle("x-article", active.handle);
-            this.rememberDetectedHandle("x-long", active.handle);
-          }
-          return discovered;
-        }
-      }
-
-      if (!cookieSignedIn) {
+      if (!cookieSignedIn || !cookie) {
         if (openTabIfMissing && chrome.tabs?.create) {
-          await chrome.tabs.create({ url: FAMILY_LOGIN_URLS.x ?? "https://x.com/i/flow/login", active: true }).catch(() => {});
-          return { signedIn: false, accounts: [], openedTab: true };
+          const login = await chrome.tabs.create({ url: FAMILY_LOGIN_URLS.x ?? "https://x.com/i/flow/login", active: true })
+            .catch(() => undefined);
+          if (login) return { signedIn: false, accounts: [], openedTab: true };
         }
         return { signedIn: false, accounts: [] };
       }
 
-      if (openTabIfMissing && chrome.tabs?.create && chrome.scripting?.executeScript) {
+      if (!openTabIfMissing) {
+        const handle = await this.probeHandleFromOpenTab(channel, cookie.value.slice(0, 18));
+        return {
+          signedIn: true,
+          accounts: handle ? [{ familyId, handle, displayName: `@${handle}`, kind: "primary", isActive: true }] : [],
+        };
+      }
+
+      if (chrome.tabs?.create && chrome.scripting?.executeScript) {
         const probeTab = await chrome.tabs.create({ url: "https://x.com/home", active: false }).catch(() => undefined);
         if (probeTab?.id !== undefined) {
           try {
@@ -407,6 +400,12 @@ export class SequentialRunner {
       }
       return { signedIn: cookieSignedIn, accounts: [] };
     }
+
+    const patterns = CHANNEL_TAB_PATTERNS[channel];
+    const openTabs =
+      patterns && chrome.tabs?.query
+        ? await chrome.tabs.query({ url: [...patterns] }).catch(() => [])
+        : [];
 
     const existingTab = openTabs.find((t) => t.id !== undefined);
     let detectedHandle = "";
