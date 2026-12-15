@@ -69,6 +69,38 @@ async function preferredXTab(tabs: readonly chrome.tabs.Tab[]): Promise<chrome.t
   )[0];
 }
 
+async function checkXPostEditor(tabId: number, draftUrl: string, expected: string): Promise<void> {
+  const missing = new AdapterStopError("The X composer is empty or unavailable. Check the draft in X before retrying.", "dom-changed");
+  const frames = await withDeadline(
+    chrome.scripting.executeScript({
+      target: { tabId },
+      args: [new URL(draftUrl).pathname, expected],
+      func: (path: string, handle: string): string => {
+        if (location.pathname !== path || !/^https:\/\/(x|twitter)\.com$/.test(location.origin)) return "missing";
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!dialog && !/^\/compose\/(post|tweet)\/?$/.test(path)) return "missing";
+        const avatar = dialog?.querySelector('img[alt^="@"]')?.getAttribute("alt");
+        if (avatar && avatar.toLowerCase() !== `@${handle.toLowerCase()}`) return "mismatch";
+        const root = dialog ?? document;
+        const editor = root.querySelector(
+          '[data-testid^="tweetTextarea_"][contenteditable="true"], [data-testid^="tweetTextarea_"] [contenteditable="true"], ' +
+          '.public-DraftEditor-content[contenteditable="true"], [role="dialog"] textarea, main textarea',
+        );
+        if (!editor || editor.closest('[hidden], [aria-hidden="true"], [aria-disabled="true"]')) return "missing";
+        if (editor instanceof HTMLTextAreaElement && (editor.disabled || editor.readOnly)) return "missing";
+        const filled = /[^\s\u200b\ufeff]/.test(editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent ?? "");
+        return filled ? "ready" : "missing";
+      },
+    }).catch(() => undefined),
+    3000,
+    missing,
+  );
+  if (frames?.[0]?.result === "mismatch") {
+    throw new AdapterStopError(`The X composer is using another account. Switch to @${expected} before retrying.`, "account-mismatch");
+  }
+  if (frames?.[0]?.result !== "ready") throw missing;
+}
+
 async function checkXArticleEditor(tabId: number, url: string): Promise<void> {
   const frames = await withDeadline(
     chrome.scripting.executeScript({
@@ -558,6 +590,7 @@ export class SequentialRunner {
         /^https:\/\/(?:x|twitter)\.com\/compose\/articles\/edit\/\d+\/?(?:[?#].*)?$/.test(draftUrl);
       if (matches(live) && matches(this.browserAccount.get(family))) {
         if (savedArticle) await checkXArticleEditor(tabId, draftUrl);
+        if (target.channel === "x" || target.channel === "x-long") await checkXPostEditor(tabId, draftUrl, expected);
         return;
       }
 

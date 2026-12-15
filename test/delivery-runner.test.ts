@@ -482,3 +482,80 @@ test("X discovery never falls back to an old profile when a focused tab is blank
   signedIn = false;
   assert.deepEqual(await runner.discoverPlatformAccounts("x"), { signedIn: false, accounts: [] });
 });
+
+for (const channel of ["x", "x-long"] as const) {
+  for (const scenario of ["empty", "missing", "edited", "edited dialog", "other account", "redirected"] as const) {
+    test(`same-account focus checks the ${channel} composer without changing the page (${scenario})`, async () => {
+      const browser = installBrowser("alice");
+      const runner = makeRunner();
+      const target = { ...xAccount("alice"), channel };
+      await runner.start(job("story", [target]));
+      await runner.settled();
+      const page = browser.tabs.get(100);
+      assert.ok(page);
+      assert.equal((await runner.getRuns())[0]?.states[target.id]?.state, "draft-ready");
+      mountPage(page, browser.session, "https://x.com/compose/post");
+      const editor = page.document.querySelector('[data-testid="tweetTextarea_0"]');
+      assert.ok(editor);
+      if (scenario === "missing") editor.remove();
+      if (scenario === "edited") editor.textContent = "My last-minute edit";
+      if (scenario === "edited dialog") {
+        page.document.body.insertAdjacentHTML("beforeend",
+          '<div role="dialog"><img alt="@alice"><textarea>Edited post</textarea></div>',
+        );
+      }
+      if (scenario === "other account") {
+        page.document.body.insertAdjacentHTML("beforeend",
+          '<div role="dialog"><img alt="@bob"><textarea>Another post</textarea></div>',
+        );
+      }
+      if (scenario === "redirected") {
+        page.happyDOM.setURL("https://x.com/home");
+        editor.textContent = "A different post";
+      }
+      const markup = page.document.body.innerHTML;
+      const runs = await runner.focusTargetTab({ runId: "job-story", targetId: target.id });
+      const state = runs[0]?.states[target.id];
+      assert.equal(state?.state, scenario.startsWith("edited") ? "draft-ready" : "stopped");
+      if (state?.state === "stopped") {
+        assert.equal(state.code, scenario === "other account" ? "account-mismatch" : "dom-changed");
+        assert.equal(state.tabId, 100);
+      }
+      assert.equal(page.document.body.innerHTML, markup);
+      assert.deepEqual(browser.opened, [100]);
+      assert.equal(browser.session.active, "alice");
+    });
+  }
+}
+
+test("three X accounts keep their exact individual drafts across repeated switches", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  const messages = [
+    ["alice", "Our first note on sleep and memory."],
+    ["bob", "Join the morning reading group."],
+    ["cityhall", "Community update for the next gathering."],
+  ] as const;
+  const targets = messages.map(([handle]) => xAccount(handle));
+  const overrides = Object.fromEntries(messages.map(([handle, text]) => [
+    xAccount(handle).id, { mode: "customized" as const, segments: [{ text, media: [] }] },
+  ]));
+  await runner.start({ ...job("story", targets), overrides });
+  await runner.settled();
+  const assertDrafts = async (active: string): Promise<void> => {
+    const runs = await runner.getRuns();
+    assert.equal(browser.session.active, active);
+    assert.deepEqual(browser.opened, [100, 101, 102]);
+    for (const [index, [handle, message]] of messages.entries()) {
+      const state = runs[0]?.states[xAccount(handle).id];
+      assert.equal(state?.state, "draft-ready");
+      assert.equal(state.tabId, 100 + index);
+      assert.equal(text(browser.tabs.get(state.tabId)), `${handle}: filled ${message}`);
+    }
+  };
+  await assertDrafts("alice");
+  for (const handle of ["bob", "cityhall", "bob", "alice", "cityhall", "alice"]) {
+    await runner.focusTargetTab({ runId: "job-story", targetId: xAccount(handle).id });
+    await assertDrafts(handle);
+  }
+});
