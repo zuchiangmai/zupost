@@ -181,7 +181,11 @@ async function fillXArticleDraft(
   const total = 1 + (delivery.cover ? 1 : 0) + delivery.inlineFigures.length;
   ctx.reportProgress(0, total);
   await chrome.tabs.update(ctx.tabId, { active: true }).catch(() => {});
-  const textResult = settledInject(await fillXArticleText(ctx.tabId, textPayload));
+  const textResult = settledInject(
+    ctx.job.automatic
+      ? await runInjected(ctx.tabId, injectXArticleMainWorld, textPayload, 18000)
+      : await fillXArticleText(ctx.tabId, textPayload),
+  );
   ctx.reportProgress(1, total);
   let uploaded = 1;
   if (delivery.cover) {

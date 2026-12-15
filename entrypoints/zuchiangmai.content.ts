@@ -23,7 +23,7 @@ interface PendingRpc {
 }
 
 export default defineContentScript({
-  matches: ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "http://127.0.0.1/*"],
+  matches: ["https://zuchiangmai.com/*", "https://*.zuzalu.ink/*", "https://polis.exe.xyz/*", "http://127.0.0.1/*"],
   runAt: "document_idle",
   main() {
     try {
@@ -130,11 +130,14 @@ export default defineContentScript({
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
         if (parsed.bundle) current = parsed.bundle;
         if ((parsed.draft?.edition || parsed.drafts?.some((draft) => draft.edition)) && !cityScopeKey(current?.session)) return;
+        const approved = current?.drafts.find(item => item.autoFill && item.id === parsed.draft?.id &&
+          item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
+          item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
         safeSend({
           type: "OPEN_STUDIO",
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
-          ...(parsed.draft ? { draft: parsed.draft } : {}),
+          ...(parsed.draft ? { draft: approved ?? parsed.draft } : {}),
           ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
           ...(current ? { bundle: current } : {}),
           ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
@@ -172,6 +175,22 @@ export default defineContentScript({
         );
         safeRespond(sendResponse, { ok: true });
         return false;
+      }
+      if (rawMsg.type === "CITY_RPC_CHECK_DRAFT" && isRecord(rawMsg.payload)) {
+        const { cityHost, cityDid, viewerDid, draftId, revision } = rawMsg.payload;
+        if (
+          typeof cityDid !== "string" ||
+          typeof viewerDid !== "string" ||
+          cityHost !== window.location.host ||
+          !sameCityScope(current?.session, { cityHost: window.location.host, cityDid, viewerDid })
+        ) {
+          safeRespond(sendResponse, { ok: false });
+          return false;
+        }
+        void callCityRpc("ZUPOST_CHECK_DRAFT", { cityDid, viewerDid, draftId, revision }).then((res) =>
+          safeRespond(sendResponse, { ok: res.ok === true, data: res.ok ? parseDraft(res.data) : null }),
+        );
+        return true;
       }
       if (rawMsg.type === "CITY_RPC_READ_BLOB" && typeof rawMsg.cid === "string") {
         void callCityRpc("ZUPOST_READ_BLOB", {

@@ -351,6 +351,26 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
 
   return {
     id: raw.id,
+    ...(isRecord(raw.autoFill) &&
+    typeof raw.autoFill.bot === "string" &&
+    raw.autoFill.bot &&
+    typeof raw.autoFill.source === "string" &&
+    raw.autoFill.source &&
+    typeof raw.autoFill.revision === "string" &&
+    /^[a-f0-9]{64}$/.test(raw.autoFill.revision) &&
+    typeof raw.autoFill.received === "number" &&
+    Number.isSafeInteger(raw.autoFill.received) &&
+    Array.isArray(raw.articleBlocks) &&
+    raw.articleBlocks.length === articleBlocks.length
+      ? {
+          autoFill: {
+            bot: raw.autoFill.bot,
+            source: raw.autoFill.source,
+            revision: raw.autoFill.revision,
+            received: raw.autoFill.received,
+          },
+        }
+      : {}),
     format: raw.format === "article" ? "article" : "short",
     title: typeof raw.title === "string" ? raw.title : "",
     lead: typeof raw.lead === "string" ? raw.lead : "",

@@ -52,6 +52,7 @@ export default defineConfig({
         "sidePanel",
       ],
       host_permissions: [
+        "https://polis.exe.xyz/*",
         "https://zuchiangmai.com/*",
         "https://*.zuzalu.ink/*",
         ...devHosts,

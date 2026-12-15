@@ -5,6 +5,7 @@ import type {
   ChannelId,
   ChannelOverride,
   CityMaterialItem,
+  CityDraftSummary,
   DeliveryTarget,
   PublishWork,
 } from "../contracts/composer.ts";
@@ -28,6 +29,7 @@ import {
   type PlatformFormatOption,
 } from "../core/material-usage.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
+import { DraftRule } from "./DraftRule.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { targetName, waitText } from "./delivery-text.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
@@ -41,6 +43,8 @@ export interface AttachedMediaItem {
 export interface DistributeStudioProps {
   readonly locale: Locale;
   readonly draftTitle: string;
+  readonly fillScope?: string | undefined;
+  readonly sourceDraft?: CityDraftSummary | undefined;
   readonly draftLead: string;
   readonly draftHtml: string;
   readonly work: PublishWork;
@@ -483,7 +487,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       {t("dist.skipChannel")}
                     </button>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {!activeRun.job.automatic && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {curState.code === "account-mismatch" ? (
                       <>
                         <button
@@ -528,7 +532,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     >
                       {t("dist.retryChannel", { name: curName })}
                     </button>
-                  </div>
+                  </div>}
                 </>
               ) : (
                 <>
@@ -1009,6 +1013,16 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
 
           <div className="zp-dist-cta-box">
+            {props.fillScope ? (
+              <DraftRule
+                key={props.fillScope}
+                scope={props.fillScope}
+                draft={props.sourceDraft}
+                account={selectedAccounts.length === 1 ? selectedAccounts[0] : undefined}
+                session={selectedAccounts[0] ? sessions[selectedAccounts[0].defaultChannel] : undefined}
+                t={t}
+              />
+            ) : null}
             {prepareTogether && !isRunningView ? (
               <span className="zp-saved-hint">{t("dist.reviewReminder")}</span>
             ) : null}

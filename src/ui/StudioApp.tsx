@@ -1,3 +1,4 @@
+import { ruleKey } from "../core/auto-fill.ts";
 import type { Editor } from "@tiptap/react";
 import { LoroDoc } from "loro-crdt";
 import type { LoroDocType } from "loro-prosemirror";
@@ -597,28 +598,45 @@ export function StudioApp(): ReactNode {
     });
   }, [connectedAccounts]);
 
+  const revokeFill = useCallback(
+    (id: string) => {
+      if (!currentScope || typeof chrome === "undefined" || !chrome.storage?.local) return;
+      const key = ruleKey(currentScope);
+      void chrome.storage.local
+        .get(key)
+        .then((data) => {
+          if (data[key]?.target?.id === id) return chrome.storage.local.remove(key);
+        })
+        .catch(() => {});
+    },
+    [currentScope],
+  );
+
   const handleUpdateConnectedAccount = useCallback(
     (
       accountId: string,
       patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
     ): void => {
+      if ("handle" in patch || "defaultChannel" in patch || "subtarget" in patch || "kind" in patch)
+        revokeFill(accountId);
       setAllConnectedAccounts((prev) => {
         const next = updateConnectedAccount(prev, accountId, patch);
         saveConnectedAccounts(next);
         return next;
       });
     },
-    [],
+    [revokeFill],
   );
 
   const handleRemoveConnectedAccount = useCallback((accountId: string): void => {
+    revokeFill(accountId);
     setAllConnectedAccounts((prev) => {
       const next = removeConnectedAccount(prev, accountId);
       saveConnectedAccounts(next);
       return next;
     });
     setSelectedAccountIds((prev) => prev.filter((id) => id !== accountId));
-  }, []);
+  }, [revokeFill]);
 
   const handleToggleAccountSelection = useCallback(
     (accountId: string): void => {
@@ -1436,7 +1454,12 @@ export function StudioApp(): ReactNode {
       if (targetAccounts.length === 0) return;
       const generation = draftGeneration.current;
       const channels = targetAccounts.map((acc) => acc.defaultChannel);
-      if (activeSource && (activeSource.scope !== currentScope || activeDraftEntityId !== activeEntityId)) {
+      if (
+        activeSource &&
+        (activeSource.scope !== currentScope ||
+          activeDraftEntityId !== activeEntityId ||
+          (activeSource.lang && !cityDrafts.some((draft) => canReopenCityEdit(activeSource, draft, citySession))))
+      ) {
         showToast(t("studio.sourceChanged"));
         return;
       }
@@ -1499,6 +1522,7 @@ export function StudioApp(): ReactNode {
     },
     [
       activeCityDraftId,
+      cityDrafts,
       activeSource,
       activeEntity,
       activeDraftEntityId,
@@ -1850,6 +1874,12 @@ export function StudioApp(): ReactNode {
       ) : screen === "distribute" ? (
         <DistributeStudio
           locale={locale}
+          fillScope={currentScope}
+          sourceDraft={
+            activeEntityId === "me:" + citySession.viewerDid
+              ? cityDrafts.find((draft) => canReopenCityEdit(activeSource, draft, citySession))
+              : undefined
+          }
           draftTitle={title}
           draftLead={lead}
           draftHtml={previewBodyHtml(bodyHtml, attachedMedia)}

@@ -376,10 +376,10 @@ export function SidePanelApp(): ReactNode {
                   </div>
                 ) : null}
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <button type="button" className="zp-link-btn accent" onClick={() => retry(false)}>
+                  {!run.job.automatic && <button type="button" className="zp-link-btn accent" onClick={() => retry(false)}>
                     {t("sp.retry")}
-                  </button>
-                  {isMismatch ? (
+                  </button>}
+                  {isMismatch && !run.job.automatic ? (
                     <>
                       <button type="button" className="zp-link-btn" onClick={() => retry(true)}>
                         {t("sp.useCurrentAccount")}
