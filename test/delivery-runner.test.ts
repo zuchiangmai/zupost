@@ -3,7 +3,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 import type { DeliveryTarget, PublishJob } from "../src/contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
-import { runForDraft } from "../src/core/delivery-run.ts";
+import { enqueueJob, nextFillable, runForDraft } from "../src/core/delivery-run.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 import { evaluateInPage, mountPage, type Session } from "./x-page-fixture.ts";
 
@@ -11,20 +11,26 @@ interface Browser {
   readonly session: Session;
   readonly tabs: Map<number, Window>;
   readonly opened: number[];
+  readonly loading: Set<number>;
+  readonly listeners: Set<(id: number, info: chrome.tabs.TabChangeInfo) => void>;
+  readonly activated: number[];
 }
 
 function text(win: Window | undefined): string {
   return win?.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "";
 }
 
-function installBrowser(active: string): Browser {
+function installBrowser(active: string, beforeScript?: (tabId: number) => Promise<void>): Browser {
   const session: Session = { active, confirmed: 0, cancelled: 0 };
   const tabs = new Map<number, Window>();
   const opened: number[] = [];
+  const activated: number[] = [];
+  const loading = new Set<number>();
+  const listeners = new Set<(id: number, info: chrome.tabs.TabChangeInfo) => void>();
   const view = (id: number) => {
     const win = tabs.get(id);
     if (!win) throw new Error("No such tab.");
-    return { id, windowId: 1, status: "complete", url: win.location.href };
+    return { id, windowId: 1, status: loading.has(id) ? "loading" : "complete", url: win.location.href };
   };
   Object.defineProperty(globalThis, "chrome", {
     configurable: true,
@@ -35,6 +41,7 @@ function installBrowser(active: string): Browser {
           readonly func: () => unknown;
           readonly args?: readonly unknown[];
         }) => {
+          await beforeScript?.(input.target.tabId);
           const win = tabs.get(input.target.tabId);
           if (!win) throw new Error("No such tab.");
           return [{ result: await evaluateInPage(win, input.func.toString(), input.args ?? []) }];
@@ -50,8 +57,9 @@ function installBrowser(active: string): Browser {
           return view(id);
         },
         get: async (id: number) => view(id),
-        update: async (id: number, props: { readonly url?: string }) => {
+        update: async (id: number, props: { readonly url?: string; readonly active?: boolean }) => {
           const win = tabs.get(id);
+          if (props.active) activated.push(id);
           if (win && props.url) mountPage(win, session, props.url);
           return view(id);
         },
@@ -59,12 +67,15 @@ function installBrowser(active: string): Browser {
           tabs.delete(id);
         },
         group: async () => 1,
-        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onUpdated: {
+          addListener: listeners.add.bind(listeners),
+          removeListener: listeners.delete.bind(listeners),
+        },
       },
       tabGroups: { update: async () => undefined },
     },
   });
-  return { session, tabs, opened };
+  return { session, tabs, opened, loading, listeners, activated };
 }
 
 function makeRunner(): SequentialRunner {
@@ -214,3 +225,193 @@ test("ending a delivery closes its tabs and clears it", async () => {
   assert.deepEqual(await runner.getRuns(), []);
   assert.equal(browser.tabs.size, 0);
 });
+
+test("resetting a target before resending clears stale text and link relay while preserving the published receipt", () => {
+  const original = job("story", [xAccount("alice"), xAccount("bob")]);
+  const previous: ActiveDeliveryRun = {
+    job: {
+      ...original,
+      overrides: { x: { mode: "customized", segments: [{ text: "old", media: [] }] } },
+      canonicalSourceChannel: "substack",
+    },
+    startedAt: 1,
+    states: {
+      "acc-alice": { state: "published", publishedUrl: "https://x.com/alice/status/1" },
+      "acc-bob": { state: "draft-ready", draftUrl: "https://x.com/compose/post", tabId: 100 },
+    },
+    receiptCount: 1,
+  };
+  const { runs, staleTabIds } = enqueueJob([previous], original, 2);
+  assert.equal(runs[0]?.job.overrides?.x, undefined);
+  assert.equal(runs[0]?.job.canonicalSourceChannel, undefined);
+  assert.equal(runs[0]?.states["acc-alice"]?.state, "published");
+  assert.deepEqual(staleTabIds, [100]);
+});
+
+test("per-account overrides only queue the X account waiting for a Substack link", () => {
+  const source: DeliveryTarget = { id: "post", channel: "substack" };
+  const original = job("story", [xAccount("alice"), xAccount("bob"), source]);
+  const { runs } = enqueueJob([], {
+    ...original,
+    canonicalSourceChannel: "substack",
+    overrides: { "acc-alice": { mode: "synced", appendCanonicalFrom: "substack" } },
+  }, 1);
+  assert.equal(nextFillable(runs)?.targetId, "acc-bob");
+});
+
+async function waitForLoadListener(browser: Browser): Promise<void> {
+  for (let attempt = 0; attempt < 100 && !browser.listeners.size; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(browser.listeners.size, 1);
+}
+
+test("pause during a load retains the first prepared tab and blocks the rest until a new start", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  browser.loading.add(101);
+  await runner.start(job("story", [xAccount("alice"), xAccount("cityhall"), xAccount("bob")]));
+  await waitForLoadListener(browser);
+  try {
+    await runner.pauseRun("job-story");
+    assert.equal(browser.listeners.size, 0);
+    await runner.settled();
+    const paused = await runner.getRuns();
+    assert.equal(paused[0]?.paused, true);
+    assert.equal(nextFillable(paused), undefined);
+    assert.equal(paused[0]?.states["acc-alice"]?.state, "draft-ready");
+    assert.deepEqual([...browser.tabs.keys()], [100]);
+    assert.match(text(browser.tabs.get(100)), /^alice: filled/);
+    assert.equal(browser.session.active, "alice");
+    await runner.start(job("story", [xAccount("cityhall")], "resume"));
+    await runner.settled();
+    assert.deepEqual(statesOf(await runner.getRuns(), "story"), { "acc-cityhall": "draft-ready" });
+    assert.deepEqual([...browser.tabs.keys()], [102]);
+    assert.match(text(browser.tabs.get(102)), /^cityhall: filled/);
+  } finally {
+    for (const notify of browser.listeners) notify(101, { status: "complete" });
+  }
+});
+
+for (const command of ["end", "skip", "close"] as const) {
+  test(`${command} during a load releases the pending tab before another draft starts`, async () => {
+    const browser = installBrowser("alice");
+    const runner = makeRunner();
+    browser.loading.add(100);
+    await runner.start(job("story", [xAccount("bob")]));
+    await waitForLoadListener(browser);
+    try {
+      if (command === "end") await runner.endRun("job-story");
+      if (command === "skip") await runner.skipTarget({ runId: "job-story", targetId: "acc-bob" });
+      if (command === "close") {
+        browser.tabs.delete(100);
+        await runner.handleTabRemoved(100);
+      }
+      assert.equal(browser.listeners.size, 0);
+      await runner.start(job("new-story", [xAccount("alice")]));
+      await runner.settled();
+      assert.equal(browser.session.active, "alice");
+      assert.deepEqual([...browser.tabs.keys()], [101]);
+      assert.match(text(browser.tabs.get(101)), /^alice: filled/);
+    } finally {
+      for (const notify of browser.listeners) notify(100, { status: "complete" });
+    }
+  });
+}
+
+test("X restores the account after a manual switch even when its cached handle matches the requested account", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  await runner.start(job("story", [xAccount("alice")]));
+  await runner.settled();
+  const first = browser.tabs.get(100);
+  assert.ok(first);
+  browser.session.active = "bob";
+  mountPage(first, browser.session, "https://x.com/compose/post");
+  await runner.handleTabActivated(100);
+  await runner.settled();
+  assert.equal(browser.session.active, "alice");
+  assert.match(text(first), /^alice: filled/);
+  assert.equal((await runner.getRuns())[0]?.states["acc-alice"]?.state, "draft-ready");
+});
+
+test("two rapid X tab focuses finish on the last requested account and never replace its draft with the first", async () => {
+  const browser = installBrowser("alice");
+  const runner = makeRunner();
+  await runner.start(job("story", [xAccount("alice"), xAccount("cityhall")]));
+  await runner.settled();
+  await Promise.all([
+    runner.focusTargetTab({ runId: "job-story", targetId: "acc-cityhall" }),
+    runner.focusTargetTab({ runId: "job-story", targetId: "acc-alice" }),
+  ]);
+  await runner.settled();
+  assert.equal(browser.session.active, "alice");
+  assert.equal(browser.activated.at(-1), 100);
+  assert.match(text(browser.tabs.get(100)), /^alice: filled/);
+  assert.match(text(browser.tabs.get(101)), /^cityhall: filled/);
+});
+
+test("ending an in-flight X probe never blocks a different draft or lets a late callback activate an old account", async () => {
+  let onStart = (): void => {};
+  let release = (): void => {};
+  const started = new Promise<void>((resolve) => { onStart = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const browser = installBrowser("alice", async (tabId) => {
+    if (tabId !== 100) return;
+    onStart();
+    await held;
+  });
+  const runner = makeRunner();
+  await runner.start(job("stale", [xAccount("cityhall")]));
+  await started;
+  await runner.endRun("job-stale");
+  browser.loading.add(101);
+  try {
+    await runner.start(job("next", [xAccount("alice")]));
+    await waitForLoadListener(browser);
+  } finally {
+    release();
+    for (const notify of browser.listeners) notify(101, { status: "complete" });
+  }
+  await runner.settled();
+  assert.deepEqual([...browser.tabs.keys()], [101]);
+  assert.equal(browser.session.active, "alice");
+  assert.match(text(browser.tabs.get(101)), /^alice: filled/);
+});
+
+for (const scenario of ["empty", "redirected", "other account", "loaded"] as const) {
+  test(`X restores a saved article only with its own URL, editor and account (${scenario})`, async () => {
+    const draftUrl = "https://x.com/compose/articles/edit/1234";
+    const browser = installBrowser("alice", async (tabId) => {
+      const page = browser.tabs.get(tabId);
+      if (!page || page.location.href !== draftUrl || scenario === "empty") return;
+      if (scenario === "redirected") page.happyDOM.setURL(draftUrl + "5");
+      if (scenario === "other account") {
+        browser.session.active = "bob";
+        mountPage(page, browser.session, draftUrl);
+      }
+      page.document.body.insertAdjacentHTML("beforeend",
+        '<div data-lexical-editor="true" contenteditable="true">Saved body</div>',
+      );
+    });
+    await chrome.tabs.create({ url: draftUrl });
+    const target: DeliveryTarget = { ...xAccount("cityhall"), channel: "x-article" };
+    const saved: ActiveDeliveryRun = {
+      job: job("article", [target]),
+      startedAt: 1,
+      states: { [target.id]: { state: "draft-ready", draftUrl, tabId: 100, activeHandle: "cityhall" } },
+      receiptCount: 0,
+    };
+    const runner = new SequentialRunner({
+      onReceipt: async () => ({ noteKey: "note", receiptCount: 1 }),
+      loadRuns: async () => [saved],
+    });
+    const runs = await runner.focusTargetTab({ runId: saved.job.jobId, targetId: target.id });
+    const state = runs[0]?.states[target.id];
+    assert.equal(browser.session.active, scenario === "other account" ? "bob" : "cityhall");
+    assert.equal(state?.state, scenario === "loaded" ? "draft-ready" : "stopped");
+    if (state?.state === "stopped") {
+      assert.equal(state.code, scenario === "other account" ? "account-mismatch" : "dom-changed");
+    }
+  });
+}

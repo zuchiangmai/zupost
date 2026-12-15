@@ -80,7 +80,8 @@ function canonicalWait(run: ActiveDeliveryRun, target: DeliveryTarget): Delivery
   const { job } = run;
   const sourceId = canonicalTargetId(job);
   if (!sourceId || !job.canonicalSourceChannel || target.id === sourceId) return undefined;
-  if (job.overrides?.[target.channel]?.appendCanonicalFrom !== job.canonicalSourceChannel) return undefined;
+  const override = job.overrides?.[target.id] ?? job.overrides?.[target.channel];
+  if (override?.appendCanonicalFrom !== job.canonicalSourceChannel) return undefined;
   if (isTargetDone(run.states[sourceId])) return undefined;
   return { reason: "link", channel: job.canonicalSourceChannel };
 }
@@ -111,6 +112,7 @@ export function targetWait(
 
 export function nextFillable(runs: readonly ActiveDeliveryRun[]): DeliveryTargetRef | undefined {
   for (const run of runs) {
+    if (run.paused) continue;
     const target = run.job.targets.find(
       (item) => run.states[item.id]?.state === "queued" && !targetWait(runs, run, item),
     );
@@ -147,6 +149,19 @@ export function patchTarget(
   return patchRun(runs, ref.runId, (run) => ({ ...run, states: { ...run.states, [ref.targetId]: state } }));
 }
 
+export function pauseDelivery(
+  runs: readonly ActiveDeliveryRun[],
+  runId: string,
+): readonly ActiveDeliveryRun[] {
+  return withWaitReasons(patchRun(runs, runId, (run) => {
+    const states = { ...run.states };
+    for (const [id, state] of Object.entries(states)) {
+      if (state.state === "running") states[id] = { state: "queued" };
+    }
+    return { ...run, paused: true, states };
+  }));
+}
+
 export function enqueueJob(
   runs: readonly ActiveDeliveryRun[],
   job: PublishJob,
@@ -155,13 +170,16 @@ export function enqueueJob(
   const finished = runs.filter(isRunFinished);
   const expired = new Set(finished.slice(0, Math.max(0, finished.length - FINISHED_RUNS_KEPT)));
   const kept = runs.filter((run) => !expired.has(run));
-  const previous = runForDraft(kept, job.draftId);
+  const previous = kept.findLast(({ job: other }) =>
+    other.draftId === job.draftId && other.authorDid === job.authorDid && other.entityId === job.entityId &&
+    other.cityHost === job.cityHost && other.cityDid === job.cityDid,
+  );
   const resend = job.targets.filter((target) => {
     const state = previous?.states[target.id]?.state;
     return state !== "published" && state !== "running";
   });
 
-  if (!previous || isRunFinished(previous) || resend.length === 0) {
+  if (!previous || isRunFinished(previous)) {
     const states: Record<string, ChannelRunState> = {};
     for (const target of job.targets) states[target.id] = { state: "queued" };
     const run: ActiveDeliveryRun = {
@@ -173,6 +191,8 @@ export function enqueueJob(
     };
     return { runs: withWaitReasons([...kept, run]), staleTabIds: [] };
   }
+
+  if (resend.length === 0) return { runs: kept, staleTabIds: [] };
 
   const resendIds = new Set(resend.map((target) => target.id));
   const keptTargets = previous.job.targets.filter((target) => {
@@ -188,14 +208,17 @@ export function enqueueJob(
     else if (tabId !== undefined) staleTabIds.push(tabId);
   }
   for (const target of resend) states[target.id] = { state: "queued" };
-  const canonicalSourceChannel = job.canonicalSourceChannel ?? previous.job.canonicalSourceChannel;
+  const { canonicalUrl, ...retained } = previous;
+  const canonicalId = canonicalTargetId(previous.job);
+  const keepCanonical = canonicalId && keptIds.has(canonicalId) &&
+    previous.job.canonicalSourceChannel === job.canonicalSourceChannel;
   const merged: ActiveDeliveryRun = {
-    ...previous,
+    ...retained,
+    paused: false,
+    ...(keepCanonical && canonicalUrl ? { canonicalUrl } : {}),
     job: {
       ...job,
       jobId: previous.job.jobId,
-      overrides: { ...previous.job.overrides, ...job.overrides },
-      ...(canonicalSourceChannel ? { canonicalSourceChannel } : {}),
       targets: [...keptTargets, ...resend],
     },
     states,

@@ -21,13 +21,15 @@ export function isPageAccessError(err: unknown): boolean {
   );
 }
 
-export function waitForTabComplete(tabId: number, timeoutMs = 12000): Promise<void> {
+export function waitForTabComplete(tabId: number, timeoutMs = 12000, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
     const finish = (): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
       chrome.tabs.onUpdated.removeListener(onUpdate);
       resolve();
     };
@@ -35,13 +37,14 @@ export function waitForTabComplete(tabId: number, timeoutMs = 12000): Promise<vo
     function onUpdate(updatedId: number, info: chrome.tabs.TabChangeInfo): void {
       if (updatedId === tabId && info.status === "complete") finish();
     }
+    signal?.addEventListener("abort", finish, { once: true });
     chrome.tabs.onUpdated.addListener(onUpdate);
     chrome.tabs
       .get(tabId)
       .then((tab) => {
         if (tab.status === "complete") finish();
       })
-      .catch(() => {});
+      .catch(finish);
   });
 }
 
@@ -49,13 +52,16 @@ export async function navigateTabAndWait(
   tabId: number,
   url: string,
   timeoutMs = 15000,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   let targetPath = url;
   try {
     const parsed = new URL(url);
     targetPath = `${parsed.origin}${parsed.pathname}`;
   } catch {}
   const initialUrl = (await chrome.tabs.get(tabId).catch(() => undefined))?.url;
+  if (signal?.aborted) return;
   const matchesTarget = (tabUrl: string | undefined): boolean =>
     Boolean(tabUrl && (tabUrl === url || tabUrl.startsWith(targetPath)));
   const isStaleOrigin = (tabUrl: string | undefined): boolean =>
@@ -75,6 +81,7 @@ export async function navigateTabAndWait(
       clearTimeout(timer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       clearInterval(poll);
+      signal?.removeEventListener("abort", finish);
       chrome.tabs.onUpdated.removeListener(onUpdate);
       resolve();
     };
@@ -106,6 +113,7 @@ export async function navigateTabAndWait(
       }
     };
     const timer = setTimeout(finish, timeoutMs);
+    signal?.addEventListener("abort", finish, { once: true });
     chrome.tabs.onUpdated.addListener(onUpdate);
     const poll = setInterval(() => {
       void chrome.tabs

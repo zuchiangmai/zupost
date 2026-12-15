@@ -34,11 +34,12 @@ import {
   openTabId,
   patchRun,
   patchTarget,
+  pauseDelivery,
   withWaitReasons,
   workTitle,
 } from "./delivery-run.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
-import { navigateTabAndWait, waitForTabComplete } from "./scripting-deadline.ts";
+import { navigateTabAndWait, waitForTabComplete, withDeadline } from "./scripting-deadline.ts";
 
 const CHANNEL_TAB_PATTERNS: Readonly<Record<string, readonly string[]>> = {
   x: ["https://x.com/*", "https://twitter.com/*"],
@@ -59,8 +60,34 @@ const SWITCHABLE_HANDLE_WAIT_MS = 2500;
 const READ_ONLY_HANDLE_WAIT_MS = 3000;
 const TAB_GROUP_TITLE_CHARS = 24;
 
+async function checkXArticleEditor(tabId: number, url: string): Promise<void> {
+  const frames = await withDeadline(
+    chrome.scripting.executeScript({
+      target: { tabId },
+      args: [new URL(url).pathname],
+      func: async (path: string): Promise<boolean> => {
+        const deadline = Date.now() + 6000;
+        do {
+          if (location.pathname !== path || !/^https:\/\/(x|twitter)\.com$/.test(location.origin)) return false;
+          const body = document.querySelector(
+            '.x-article-editor[contenteditable="true"], [data-lexical-editor="true"][contenteditable="true"], ' +
+            '[data-article-part="body"][contenteditable="true"], .DraftEditor-editorContainer [contenteditable="true"], ' +
+            '.public-DraftEditor-content[contenteditable="true"], [data-testid="articleBodyEditor"] [contenteditable="true"]',
+          );
+          if (body && (body.textContent?.trim() || body.querySelector("img"))) return true;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } while (Date.now() < deadline);
+        return false;
+      },
+    }),
+    8000,
+    new Error("The X article editor timed out."),
+  );
+  if (!frames[0]?.result) throw new AdapterStopError("The saved X article did not open. Check the draft in X.", "dom-changed");
+}
+
 function resolveTargetOverride(job: PublishJob, target: DeliveryTarget): ChannelOverride | undefined {
-  const base = job.overrides?.[target.channel];
+  const base = job.overrides?.[target.id] ?? job.overrides?.[target.channel];
   const { destinationSubtarget } = target;
   if (!base && !destinationSubtarget) return undefined;
   return { mode: "synced", ...base, ...(destinationSubtarget ? { destinationSubtarget } : {}) };
@@ -165,7 +192,8 @@ export interface RunnerBridgeCallbacks {
 export class SequentialRunner {
   private runs: readonly ActiveDeliveryRun[] = [];
   private pumping: Promise<void> | null = null;
-  private restoringTask: Promise<void> | null = null;
+  private activeTask: { ref: DeliveryTargetRef; controller: AbortController } | undefined;
+  private pendingFocus: { ref: DeliveryTargetRef; tabId: number } | undefined;
   private readonly ready: Promise<void>;
   private readonly saveRuns: ((runs: readonly ActiveDeliveryRun[]) => Promise<void>) | undefined;
   private readonly handleCache = new Map<string, { readonly cookieFp: string; readonly handle: string }>();
@@ -183,6 +211,11 @@ export class SequentialRunner {
   async getRuns(): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
     return this.runs;
+  }
+
+  invalidateXSession(): void {
+    this.browserAccount.delete("x");
+    for (const channel of ["x", "x-long", "x-article"]) this.handleCache.delete(channel);
   }
 
   rememberDetectedHandle(channel: ChannelId, handle: string | undefined): void {
@@ -417,6 +450,11 @@ export class SequentialRunner {
   async start(job: PublishJob): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
     const queued = enqueueJob(this.runs, job, Date.now());
+    if (this.activeTask) {
+      const { ref } = this.activeTask;
+      const tabId = openTabId(this.locate(ref)?.state);
+      if (tabId !== undefined && queued.staleTabIds.includes(tabId)) this.interrupt(ref.runId, ref.targetId);
+    }
     this.commit(queued.runs);
     for (const tabId of queued.staleTabIds) await this.closeTab(tabId);
     this.pump();
@@ -429,7 +467,8 @@ export class SequentialRunner {
   ): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
     const found = this.locate(ref);
-    if (!found || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
+    if (!found || found.run.paused || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
+    this.interrupt(ref.runId, ref.targetId);
     if (options?.ignoreExpectedHandle || options?.nextChannel) {
       this.commit(
         patchRun(this.runs, ref.runId, (run) => ({
@@ -459,8 +498,29 @@ export class SequentialRunner {
     await this.ready;
     const found = this.locate(ref);
     if (!found || isTargetDone(found.state)) return this.runs;
+    this.interrupt(ref.runId, ref.targetId);
     this.commit(patchTarget(this.runs, ref, { state: "skipped" }));
     await this.closeTab(openTabId(found.state));
+    this.pump();
+    return this.runs;
+  }
+
+  private interrupt(runId: string, targetId?: string): void {
+    const matches = (ref: DeliveryTargetRef): boolean =>
+      ref.runId === runId && (targetId === undefined || ref.targetId === targetId);
+    if (this.pendingFocus && matches(this.pendingFocus.ref)) this.pendingFocus = undefined;
+    if (this.activeTask && matches(this.activeTask.ref)) this.activeTask.controller.abort();
+  }
+
+  async pauseRun(runId: string): Promise<readonly ActiveDeliveryRun[]> {
+    await this.ready;
+    const run = this.runs.find((item) => item.job.jobId === runId);
+    if (!run || run.paused) return this.runs;
+    this.interrupt(runId);
+    this.commit(pauseDelivery(this.runs, runId));
+    for (const state of Object.values(run.states)) {
+      if (state.state === "running") await this.closeTab(state.tabId);
+    }
     this.pump();
     return this.runs;
   }
@@ -469,79 +529,93 @@ export class SequentialRunner {
     await this.ready;
     const run = this.runs.find((item) => item.job.jobId === runId);
     if (!run) return this.runs;
+    this.interrupt(runId);
     this.commit(this.runs.filter((item) => item !== run));
     for (const state of Object.values(run.states)) await this.closeTab(openTabId(state));
     this.pump();
     return this.runs;
   }
 
-  private async runRestore(ref: DeliveryTargetRef): Promise<void> {
+  private async focusAndRestore(ref: DeliveryTargetRef, signal: AbortSignal): Promise<void> {
     const found = this.locate(ref);
-    if (!found || found.state?.state !== "draft-ready") return;
+    if (!found || found.run.paused || found.state?.state !== "draft-ready") return;
     const { target, state } = found;
-    const adapter = getComposerAdapter(target.channel);
-    if (!adapter?.switchAccount || !needsOwnBrowserAccount(target.channel)) return;
-    const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
-    if (!expected) return;
-    const family = familyOfChannel(target.channel);
-    const current = this.browserAccount.get(family);
-    if (current && current.toLowerCase() === expected.toLowerCase()) return;
-
     const { tabId, draftUrl } = state;
-    const switchUrl = FAMILY_SWITCH_URLS[family] ?? "https://x.com/home";
-    await navigateTabAndWait(tabId, switchUrl, 20000);
-    if (!(await adapter.switchAccount(tabId, expected))) {
-      this.commit(
-        patchTarget(this.runs, ref, {
-          state: "stopped",
-          code: "account-mismatch",
-          detail: `Couldn’t switch back to @${expected}. Switch in X, then retry.`,
-          tabId,
-        }),
-      );
-      return;
-    }
-    this.browserAccount.set(family, expected);
-    if (target.channel === "x-article" && /\/compose\/articles\/edit\//.test(draftUrl)) {
-      await navigateTabAndWait(tabId, draftUrl, 20000);
-      return;
-    }
-    await this.fillTarget(ref, tabId);
-  }
-
-  private async restoreAccount(ref: DeliveryTargetRef): Promise<void> {
-    if (this.restoringTask) return this.restoringTask;
-    const task = this.runRestore(ref).finally(() => {
-      if (this.restoringTask === task) this.restoringTask = null;
-    });
-    this.restoringTask = task;
-    return task;
-  }
-
-  private async focusAndRestore(ref: DeliveryTargetRef): Promise<void> {
-    const tabId = openTabId(this.locate(ref)?.state);
-    if (tabId !== undefined) {
-      const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+    const adapter = getComposerAdapter(target.channel);
+    const expected = normalizeChannelHandle(target.channel, target.expectedHandle ?? state.activeHandle);
+    try {
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (signal.aborted) return;
       if (tab?.windowId !== undefined) {
         await chrome.windows?.update(tab.windowId, { focused: true }).catch(() => {});
       }
+      if (signal.aborted || !adapter?.switchAccount || !expected) return;
+      const family = familyOfChannel(target.channel);
+      const live = await waitForActiveHandle(tabId, () => true, 0, signal);
+      if (signal.aborted || this.locate(ref)?.state !== state) return;
+      const matches = (handle: string | undefined): boolean =>
+        normalizeChannelHandle(target.channel, handle)?.toLowerCase() === expected.toLowerCase();
+      const savedArticle = target.channel === "x-article" &&
+        /^https:\/\/(?:x|twitter)\.com\/compose\/articles\/edit\/\d+\/?(?:[?#].*)?$/.test(draftUrl);
+      if (matches(live) && matches(this.browserAccount.get(family))) {
+        if (savedArticle) await checkXArticleEditor(tabId, draftUrl);
+        return;
+      }
+
+      this.commit(patchTarget(this.runs, ref, { state: "running", uploaded: 0, total: 1, tabId }));
+      await navigateTabAndWait(tabId, FAMILY_SWITCH_URLS[family] ?? "https://x.com/home", 20000, signal);
+      if (signal.aborted) return;
+      if (!(await adapter.switchAccount(tabId, expected, signal))) {
+        throw new Error(`Couldn’t switch back to @${expected}. Switch in X, then retry.`);
+      }
+      if (signal.aborted) return;
+      this.browserAccount.set(family, expected);
+      if (savedArticle) {
+        await navigateTabAndWait(tabId, draftUrl, 20000, signal);
+        if (signal.aborted) return;
+        await checkXArticleEditor(tabId, draftUrl);
+        if (signal.aborted) return;
+        const active = await waitForActiveHandle(tabId, () => true, 0, signal);
+        if (signal.aborted) return;
+        if (active && !matches(active)) {
+          throw new Error(`Couldn’t restore the X article for @${expected}. Switch in X, then retry.`);
+        }
+        this.commit(patchTarget(this.runs, ref, state));
+      } else {
+        await this.fillTarget(ref, signal, tabId);
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const open = await this.liveTabId(tabId);
+      if (signal.aborted || this.locate(ref)?.state?.state === "published") return;
+      this.commit(patchTarget(this.runs, ref, {
+        state: "stopped",
+        code: open === undefined ? "tab-closed" : error instanceof AdapterStopError ? error.code : "account-mismatch",
+        detail: error instanceof Error ? error.message : "Check the active account and retry.",
+        ...(open === undefined ? {} : { tabId: open }),
+      }));
     }
-    await this.restoreAccount(ref);
   }
 
   async focusTargetTab(ref: DeliveryTargetRef): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
-    await this.settled();
-    await this.focusAndRestore(ref);
+    const state = this.locate(ref)?.state;
+    if (state?.state === "draft-ready") {
+      this.pendingFocus = { ref, tabId: state.tabId };
+      this.pump();
+      await this.settled();
+    }
     return this.runs;
   }
 
   async handleTabActivated(tabId: number): Promise<void> {
     await this.ready;
-    if (this.pumping || this.restoringTask) return;
     const ref = findTargetByTab(this.runs, tabId);
     if (!ref || this.locate(ref)?.state?.state !== "draft-ready") return;
-    await this.restoreAccount(ref);
+    if (this.activeTask?.ref.runId === ref.runId && this.activeTask.ref.targetId === ref.targetId) return;
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (!tab || tab.active === false || openTabId(this.locate(ref)?.state) !== tabId) return;
+    await this.focusTargetTab(ref);
   }
 
   private async probeTabPublishedPermalink(
@@ -593,7 +667,7 @@ export class SequentialRunner {
         found.state.activeHandle,
       );
     }
-    if (publishedUrl) {
+    if (publishedUrl && this.locate(ref)?.state === found.state) {
       await this.recordPublished(ref, publishedUrl);
     }
     return this.runs;
@@ -601,7 +675,6 @@ export class SequentialRunner {
 
   async handleTabUpdated(tabId: number, url: string | undefined): Promise<void> {
     await this.ready;
-    if (this.restoringTask) return;
     const ref = url ? findTargetByTab(this.runs, tabId) : undefined;
     const found = ref ? this.locate(ref) : undefined;
     if (!url || !ref || !found || found.state?.state !== "draft-ready") return;
@@ -623,14 +696,15 @@ export class SequentialRunner {
         found.state.activeHandle,
       );
     }
-    if (matched) await this.recordPublished(ref, matched);
+    if (matched && this.locate(ref)?.state === found.state) await this.recordPublished(ref, matched);
   }
 
   async handleTabRemoved(tabId: number): Promise<void> {
     await this.ready;
     const ref = findTargetByTab(this.runs, tabId);
     const state = ref ? this.locate(ref)?.state : undefined;
-    if (!ref || !state || state.state === "running") return;
+    if (!ref || !state) return;
+    this.interrupt(ref.runId, ref.targetId);
     this.commit(
       patchTarget(this.runs, ref, {
         state: "stopped",
@@ -693,29 +767,49 @@ export class SequentialRunner {
   private pump(): void {
     this.pumping ??= this.drain().finally(() => {
       this.pumping = null;
-      if (nextFillable(this.runs)) this.pump();
+      if (nextFillable(this.runs) || this.pendingFocus) this.pump();
     });
   }
 
   async settled(): Promise<void> {
-    while (this.pumping || this.restoringTask) {
-      if (this.pumping) await this.pumping;
-      if (this.restoringTask) await this.restoringTask;
+    while (this.pumping) await this.pumping;
+  }
+
+  private async perform(ref: DeliveryTargetRef, focusing: boolean): Promise<void> {
+    const controller = new AbortController();
+    this.activeTask = { ref, controller };
+    const { signal } = controller;
+    const interrupted = new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    try {
+      const work = focusing ? this.focusAndRestore(ref, signal) : this.fillTarget(ref, signal);
+      await Promise.race([work, interrupted]);
+    } finally {
+      this.activeTask = undefined;
     }
   }
 
   private async drain(): Promise<void> {
     let first: DeliveryTargetRef | undefined;
+    let last: DeliveryTargetRef | undefined;
     for (let ref = nextFillable(this.runs); ref; ref = nextFillable(this.runs)) {
-      await this.fillTarget(ref);
+      last = ref;
+      await this.perform(ref, false);
       if (!first && this.locate(ref)?.state?.state === "draft-ready") first = ref;
     }
-    if (first) await this.focusAndRestore(first);
+    const requested = this.pendingFocus;
+    this.pendingFocus = undefined;
+    if (requested && openTabId(this.locate(requested.ref)?.state) === requested.tabId) {
+      await this.perform(requested.ref, true);
+    } else if (first && first !== last) {
+      await this.perform(first, true);
+    }
   }
 
   private async recordPublished(ref: DeliveryTargetRef, publishedUrl: string): Promise<void> {
     const found = this.locate(ref);
-    if (!found || found.state?.state === "published") return;
+    if (!found || found.state?.state !== "draft-ready") return;
     const { run, target, state } = found;
     const { job } = run;
     const activeHandle =
@@ -771,20 +865,25 @@ export class SequentialRunner {
     this.pump();
   }
 
-  private async openTargetTab(ref: DeliveryTargetRef, url: string): Promise<number> {
+  private async openTargetTab(ref: DeliveryTargetRef, url: string, signal: AbortSignal): Promise<number> {
     const tab = await chrome.tabs.create({ url, active: false });
     if (tab.id === undefined) throw new Error("Couldn’t open target tab.");
+    if (signal.aborted) {
+      await this.closeTab(tab.id);
+      signal.throwIfAborted();
+    }
+    this.commit(patchTarget(this.runs, ref, { state: "running", uploaded: 0, total: 1, tabId: tab.id }));
     const tabIds: [number] = [tab.id];
     const run = this.locate(ref)?.run;
     const joined =
       run?.tabGroupId === undefined
         ? undefined
         : await chrome.tabs.group({ groupId: run.tabGroupId, tabIds }).catch(() => undefined);
-    if (joined === undefined) {
+    if (!signal.aborted && joined === undefined) {
       const tabGroupId = await chrome.tabs.group({ tabIds });
       const title = run ? workTitle(run.job.work).slice(0, TAB_GROUP_TITLE_CHARS) : "";
       await chrome.tabGroups.update(tabGroupId, { title: title || "ZuPost", color: "blue" });
-      this.commit(patchRun(this.runs, ref.runId, (item) => ({ ...item, tabGroupId })));
+      if (!signal.aborted) this.commit(patchRun(this.runs, ref.runId, (item) => ({ ...item, tabGroupId })));
     }
     return tab.id;
   }
@@ -794,6 +893,7 @@ export class SequentialRunner {
     target: DeliveryTarget,
     tabId: number,
     composeUrl: string,
+    signal: AbortSignal,
   ): Promise<void> {
     const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
     if (!expected || !needsOwnBrowserAccount(target.channel)) return;
@@ -802,16 +902,19 @@ export class SequentialRunner {
       tabId,
       () => true,
       adapter.switchAccount ? SWITCHABLE_HANDLE_WAIT_MS : READ_ONLY_HANDLE_WAIT_MS,
+      signal,
     );
+    signal.throwIfAborted();
     const active = normalizeChannelHandle(target.channel, seen);
     if (active && active.toLowerCase() === expected.toLowerCase()) {
       this.browserAccount.set(family, expected);
       return;
     }
     if (!active && !adapter.switchAccount) return;
-    if (await adapter.switchAccount?.(tabId, expected)) {
+    if (await adapter.switchAccount?.(tabId, expected, signal)) {
+      signal.throwIfAborted();
       this.browserAccount.set(family, expected);
-      await navigateTabAndWait(tabId, composeUrl, 20000);
+      await navigateTabAndWait(tabId, composeUrl, 20000, signal);
       return;
     }
     const mismatchLabel = active ? `@${active}` : "another account";
@@ -822,7 +925,7 @@ export class SequentialRunner {
     );
   }
 
-  private async fillTarget(ref: DeliveryTargetRef, reuseTabId?: number): Promise<void> {
+  private async fillTarget(ref: DeliveryTargetRef, signal: AbortSignal, reuseTabId?: number): Promise<void> {
     const found = this.locate(ref);
     if (!found) return;
     const { target } = found;
@@ -833,12 +936,14 @@ export class SequentialRunner {
       stop({ code: "dom-changed", detail: `No adapter registered for ${target.channel}.` });
       return;
     }
-    if (!(await hasChannelHostPermissions([target.channel]))) {
+    if (reuseTabId === undefined) this.commit(patchTarget(this.runs, ref, { state: "running", uploaded: 0, total: 1 }));
+    const granted = await hasChannelHostPermissions([target.channel]);
+    if (signal.aborted) return;
+    if (!granted) {
       stop({ code: "not-signed-in", detail: `Allow site access for ${adapter.label} and retry.` });
       return;
     }
 
-    this.commit(patchTarget(this.runs, ref, { state: "running", uploaded: 0, total: 1 }));
     let tabId: number | undefined;
     try {
       const { job } = this.locate(ref)?.run ?? found.run;
@@ -846,24 +951,28 @@ export class SequentialRunner {
       const composeUrl = buildComposeUrl(adapter, job, override);
       if (reuseTabId !== undefined) {
         tabId = reuseTabId;
-        await navigateTabAndWait(tabId, composeUrl, 20000);
+        await navigateTabAndWait(tabId, composeUrl, 20000, signal);
       } else {
-        tabId = await this.openTargetTab(ref, composeUrl);
+        tabId = await this.openTargetTab(ref, composeUrl, signal);
       }
+      if (signal.aborted) return;
       const filling = tabId;
       if (this.locate(ref)?.state?.state !== "running") {
         await this.closeTab(filling);
         return;
       }
       const report = (uploaded: number, total: number): void => {
-        if (this.locate(ref)?.state?.state !== "running") return;
+        if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
         this.commit(patchTarget(this.runs, ref, { state: "running", uploaded, total, tabId: filling }));
       };
       report(0, 1);
 
-      await waitForTabComplete(filling, 20000);
+      await waitForTabComplete(filling, 20000, signal);
+      if (signal.aborted) return;
       await chrome.tabs.update(filling, { active: true }).catch(() => {});
-      await this.useExpectedAccount(adapter, target, filling, composeUrl);
+      if (signal.aborted) return;
+      await this.useExpectedAccount(adapter, target, filling, composeUrl, signal);
+      if (signal.aborted) return;
 
       const canonicalUrl = this.locate(ref)?.run.canonicalUrl;
       const res = await adapter.fillDraft({
@@ -881,10 +990,15 @@ export class SequentialRunner {
         reportProgress: report,
       });
 
+      if (signal.aborted) return;
+      const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
+      const actual = normalizeChannelHandle(target.channel, res.activeHandle);
+      if (adapter.switchAccount && expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
+        throw new AdapterStopError(`Expected @${expected}, but X is using @${actual}.`, "account-mismatch", actual);
+      }
       if (res.activeHandle) {
         this.rememberDetectedHandle(target.channel, res.activeHandle);
-        const normalized = normalizeChannelHandle(target.channel, res.activeHandle);
-        if (normalized) this.browserAccount.set(familyOfChannel(target.channel), normalized);
+        if (actual) this.browserAccount.set(familyOfChannel(target.channel), actual);
       }
       if (this.locate(ref)?.state?.state !== "running") return;
       this.commit(
@@ -896,11 +1010,12 @@ export class SequentialRunner {
         }),
       );
     } catch (err) {
+      if (signal.aborted) return;
       const stopped = err instanceof AdapterStopError ? err : undefined;
       if (stopped?.activeHandle) this.rememberDetectedHandle(target.channel, stopped.activeHandle);
-      if (stopped?.code === "account-mismatch") await this.closeTab(tabId);
-      const openTab = await this.liveTabId(tabId);
-      if (this.locate(ref)?.state?.state !== "running") return;
+      const mismatch = stopped?.code === "account-mismatch";
+      const openTab = mismatch ? undefined : await this.liveTabId(tabId);
+      if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
       const closedByPerson = tabId !== undefined && openTab === undefined && stopped?.code !== "account-mismatch";
       stop({
         code: closedByPerson ? "tab-closed" : stopped?.code ?? "dom-changed",
@@ -908,6 +1023,7 @@ export class SequentialRunner {
         ...(openTab !== undefined ? { tabId: openTab } : {}),
         ...(stopped?.activeHandle ? { activeHandle: stopped.activeHandle } : {}),
       });
+      if (mismatch) await this.closeTab(tabId);
     }
   }
 }

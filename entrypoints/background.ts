@@ -565,6 +565,7 @@ export default defineBackground(() => {
   let cookieDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   chrome.cookies?.onChanged?.addListener((changeInfo) => {
     if (!WATCHED_AUTH_COOKIES.has(changeInfo.cookie.name)) return;
+    if (changeInfo.cookie.name === "twid" || changeInfo.cookie.name === "auth_token") runner.invalidateXSession();
     if (cookieDebounceTimer) clearTimeout(cookieDebounceTimer);
     cookieDebounceTimer = setTimeout(() => {
       cookieDebounceTimer = null;
@@ -579,6 +580,7 @@ export default defineBackground(() => {
       req.type === "CONFIRM_TARGET_PUBLISHED" ||
       req.type === "SKIP_TARGET" ||
       req.type === "FOCUS_TARGET_TAB" ||
+      req.type === "PAUSE_DELIVERY" ||
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
     ) {
@@ -589,7 +591,7 @@ export default defineBackground(() => {
         const all = await runner.getRuns();
         return { ok: true, runs: all.filter((item) => canAccessDelivery(item.job, session ?? undefined)) };
       }
-      const runId = req.type === "START_DELIVERY" ? undefined : req.type === "END_DELIVERY" ? req.runId : req.ref.runId;
+      const runId = req.type === "START_DELIVERY" ? undefined : "runId" in req ? req.runId : req.ref.runId;
       const targetJob =
         req.type === "START_DELIVERY"
           ? req.job
@@ -641,6 +643,8 @@ export default defineBackground(() => {
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
       case "CONFIRM_TARGET_PUBLISHED":
         return { ok: true, runs: await runner.confirmTargetPublished(req.ref, req.publishedUrl) };
+      case "PAUSE_DELIVERY":
+        return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":
         return { ok: true, runs: await runner.endRun(req.runId) };
       case "OPEN_CHANNEL_URL": {
