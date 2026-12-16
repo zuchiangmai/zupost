@@ -362,3 +362,64 @@ test("a paused interrupted article holds other X switches in the same session", 
   assert.equal(state?.state, "queued");
   assert.equal(state.waitingOn?.reason, "save-pending");
 });
+
+for (const check of ["canRun", "stillCurrent"] as const) {
+  test("a stalled " + check + " cannot hold other X accounts or authorize a delayed automatic write", { timeout: 8000 }, async (t) => {
+    const browser = articleBrowser(t);
+    const writes: string[] = [];
+    browser.fill(async (ctx) => {
+      writes.push(ctx.target.id);
+      return { draftUrl: url + ctx.tabId, activeHandle: ctx.target.id };
+    });
+    const automatic: PublishJob = { ...job, targets: job.targets.slice(0, 1), automatic: { tab: 99, rule: "bound" } };
+    const manual: PublishJob = { ...job, jobId: "manual", draftId: "manual", targets: job.targets.slice(2) };
+    let blocked = () => {};
+    let grant = () => {};
+    const checking = new Promise<void>((resolve) => { blocked = resolve; });
+    const late = new Promise<boolean>((resolve) => { grant = () => resolve(true); });
+    const authorize = async (task: PublishJob): Promise<boolean> => {
+      if (!task.automatic) return true;
+      blocked();
+      return late;
+    };
+    const runner = new SequentialRunner({ onReceipt, canRun: async () => true, stillCurrent: async () => true, [check]: authorize });
+    t.after(() => { grant(); });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await runner.start(automatic);
+    await checking;
+    await runner.start(manual);
+    t.mock.timers.tick(600000);
+    t.mock.timers.reset();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeLateReply = await runner.getRuns();
+    grant();
+    await runner.settled();
+    const [first, second] = await runner.getRuns();
+    assert.equal(beforeLateReply[1]?.states.bob?.state, "running");
+    assert.deepEqual(writes, ["bob"]);
+    assert.equal(browser.switches.mock.callCount(), 1);
+    if (check === "canRun") assert.equal(first?.paused, true);
+    else assert.equal(first?.states.alice?.state, "stopped");
+    assert.equal(second?.states.bob?.state, "draft-ready");
+  });
+}
+
+test("a slow valid session check and a long X article upload can both finish", async (t) => {
+  const browser = articleBrowser(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const runner = new SequentialRunner({
+    onReceipt,
+    canRun: () => new Promise((resolve) => setTimeout(() => resolve(true), 20000)),
+  });
+  browser.fill(async (ctx) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 120000));
+    ctx.signal?.throwIfAborted();
+    return { draftUrl: url, activeHandle: "alice" };
+  });
+  await runner.start({ ...job, targets: job.targets.slice(0, 1) });
+  for (let elapsed = 0; elapsed < 150000; elapsed += 1000) {
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal((await runner.getRuns())[0]?.states.alice?.state, "draft-ready");
+});

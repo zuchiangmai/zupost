@@ -67,7 +67,16 @@ const READ_ONLY_HANDLE_WAIT_MS = 3000;
 const TAB_GROUP_TITLE_CHARS = 24;
 const X_HOME = "https://x.com/home";
 const MEDIA_READ_MS = 30000;
+const AUTHORIZATION_WAIT_MS = 45000;
 const KEEP_ALIVE_MS = 20000;
+
+async function checkAuthorization(
+  job: PublishJob,
+  check: (job: PublishJob) => Promise<boolean>,
+): Promise<boolean> {
+  return withDeadline(check(job), AUTHORIZATION_WAIT_MS,
+    new AdapterStopError("ZuPost couldn’t verify your current account and draft. Check the connection to Post."));
+}
 
 async function preferredXTab(tabs: readonly chrome.tabs.Tab[]): Promise<chrome.tabs.Tab | undefined> {
   if (tabs.length < 2) return tabs[0];
@@ -874,7 +883,7 @@ export class SequentialRunner {
       const found = this.locate(ref);
       if (!found || found.run.paused) return;
       if (focusing && articleSaveWait(this.runs, found.run, found.target)) return;
-      if (this.canRun && !await this.canRun(found.run.job).catch(() => false)) {
+      if (this.canRun && !await checkAuthorization(found.run.job, this.canRun).catch(() => false)) {
         if (!signal.aborted) await this.pauseRun(ref.runId);
         return;
       }
@@ -916,7 +925,7 @@ export class SequentialRunner {
     if (found.run.job.automatic && !inferHandleFromPublishedUrl(found.target.channel, publishedUrl)) return;
     const { run, target, state } = found;
     const { job } = run;
-    if (this.canRun && !await this.canRun(job)) return;
+    if (this.canRun && !await checkAuthorization(job, this.canRun).catch(() => false)) return;
     if (this.locate(ref)?.state !== state || this.locate(ref)?.run.paused) return;
     const activeHandle =
       (state && "activeHandle" in state ? state.activeHandle : undefined) ??
@@ -1170,7 +1179,7 @@ export class SequentialRunner {
             handle,
           );
         }
-        if (!(await this.stillCurrent?.(job)) || this.locate(ref)?.state?.state !== "running") {
+        if (!this.stillCurrent || !await checkAuthorization(job, this.stillCurrent) || this.locate(ref)?.state?.state !== "running") {
           throw new AdapterStopError(
             "The draft or its settings changed. Check the current version in Post.",
             "dom-changed",
