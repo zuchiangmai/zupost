@@ -444,22 +444,25 @@ export type ChannelStopCode =
   | "not-signed-in"
   | "account-mismatch"
   | "rate-limited"
+  | "save-pending"
   | "dom-changed"
   | "tab-closed";
 
 export interface DeliveryWait {
-  readonly reason: "link" | "account";
+  readonly reason: "link" | "account" | "other-draft" | "save-pending";
+  readonly uploaded?: number;
+  readonly total?: number;
   readonly channel: ChannelId;
   readonly handle?: string;
 }
 
 export type ChannelRunState =
-  | { readonly state: "queued"; readonly waitingOn?: DeliveryWait }
-  | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number }
+  | { readonly state: "queued"; readonly waitingOn?: DeliveryWait; readonly draftUrl?: string; readonly tabId?: number }
+  | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number; readonly draftUrl?: string }
   | {
       readonly state: "draft-ready";
       readonly draftUrl: string;
-      readonly tabId: number;
+      readonly tabId?: number;
       readonly activeHandle?: string;
       readonly composerDigest?: string;
     }
@@ -468,6 +471,7 @@ export type ChannelRunState =
   | {
       readonly state: "stopped";
       readonly code: ChannelStopCode;
+      readonly draftUrl?: string;
       readonly detail: string;
       readonly tabId?: number;
       readonly activeHandle?: string;
@@ -509,6 +513,9 @@ export interface PolDataIdentityBridge {
 }
 
 export interface ComposerContext {
+  readonly signal?: AbortSignal;
+  readonly resumeArticleUrl?: string;
+  readonly onArticleOpened?: (url: string) => void;
   readonly tabId: number;
   readonly job: PublishJob;
   readonly target: DeliveryTarget;

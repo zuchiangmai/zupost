@@ -7,6 +7,7 @@ import type {
   PublishWork,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef } from "../contracts/messages.ts";
+import { X_HANDLE } from "./channel-settings.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 
 const FAMILIES_SHARING_ONE_LOGIN: ReadonlySet<string> = new Set(["substack", "linkedin"]);
@@ -38,20 +39,36 @@ export function isRunFinished(run: ActiveDeliveryRun): boolean {
 }
 
 export function openTabId(state: ChannelRunState | undefined): number | undefined {
-  if (state?.state === "running" || state?.state === "draft-ready" || state?.state === "stopped") return state.tabId;
-  return undefined;
+  return state && "tabId" in state ? state.tabId : undefined;
 }
 
-function holdsBrowserAccount(state: ChannelRunState | undefined): boolean {
-  return state?.state === "running";
+export function xArticleUrl(url: string | undefined): string | undefined {
+  return /^https:\/\/(?:x|twitter)\.com\/compose\/articles\/edit\/\d+\/?(?:[?#].*)?$/.test(url ?? "")
+    ? url?.split(/[?#]/)[0]?.replace(/\/$/, "") : undefined;
+}
+
+export function targetArticleUrl(target: DeliveryTarget, state: ChannelRunState | undefined): string | undefined {
+  if (target.channel !== "x-article" || !X_HANDLE.test(target.expectedHandle?.trim() ?? "") || !state || !("draftUrl" in state)) return;
+  if (state.state === "draft-ready" &&
+    cleanHandle(state.activeHandle).toLowerCase() !== cleanHandle(target.expectedHandle).toLowerCase()) return;
+  return xArticleUrl(state.draftUrl);
+}
+
+export function pendingArticle(run: ActiveDeliveryRun): DeliveryTarget | undefined {
+  return run.job.targets.find((target) => {
+    const state = run.states[target.id];
+    return target.channel === "x-article" && state?.state === "stopped" && state.code === "save-pending";
+  });
 }
 
 export function currentTarget(run: ActiveDeliveryRun, picked?: DeliveryTargetRef): DeliveryTarget | undefined {
+  const active = run.job.targets.find((target) => run.states[target.id]?.state === "running") ?? pendingArticle(run);
+  if (active) return active;
   if (picked?.runId === run.job.jobId) {
     const selected = run.job.targets.find((target) => target.id === picked.targetId);
     if (selected && !isTargetDone(run.states[selected.id])) return selected;
   }
-  for (const wanted of ["draft-ready", "running", "stopped", "queued"] as const) {
+  for (const wanted of ["draft-ready", "stopped", "queued"] as const) {
     const hit = run.job.targets.find((target) => run.states[target.id]?.state === wanted);
     if (hit) return hit;
   }
@@ -90,17 +107,27 @@ function canonicalWait(run: ActiveDeliveryRun, target: DeliveryTarget): Delivery
   return { reason: "link", channel: job.canonicalSourceChannel };
 }
 
-function accountWait(runs: readonly ActiveDeliveryRun[], target: DeliveryTarget): DeliveryWait | undefined {
-  if (!needsOwnBrowserAccount(target.channel)) return undefined;
-  const family = familyOfChannel(target.channel);
-  const handle = cleanHandle(target.expectedHandle).toLowerCase();
+function queueWait(
+  runs: readonly ActiveDeliveryRun[],
+  current: ActiveDeliveryRun,
+  target: DeliveryTarget,
+): DeliveryWait | undefined {
   for (const run of runs) {
+    if (run.paused) continue;
     for (const other of run.job.targets) {
-      if (!holdsBrowserAccount(run.states[other.id])) continue;
-      if (familyOfChannel(other.channel) !== family) continue;
-      const otherHandle = cleanHandle(other.expectedHandle);
-      if (otherHandle.toLowerCase() === handle) continue;
-      return { reason: "account", channel: other.channel, ...(otherHandle ? { handle: otherHandle } : {}) };
+      const state = run.states[other.id];
+      const blocked = state?.state === "stopped" && state.code === "save-pending" &&
+        other.channel === "x-article" && familyOfChannel(target.channel) === "x";
+      if (state?.state !== "running" && !blocked) continue;
+      const sameViewer = current.job.authorDid === run.job.authorDid && current.job.cityDid === run.job.cityDid &&
+        current.job.cityHost === run.job.cityHost;
+      const handle = sameViewer && cleanHandle(other.expectedHandle);
+      return {
+        reason: blocked ? "save-pending" : current === run ? "account" : "other-draft",
+        channel: other.channel,
+        ...(handle ? { handle } : {}),
+        ...(state.state === "running" ? { uploaded: state.uploaded, total: state.total } : {}),
+      };
     }
   }
   return undefined;
@@ -111,27 +138,33 @@ export function targetWait(
   run: ActiveDeliveryRun,
   target: DeliveryTarget,
 ): DeliveryWait | undefined {
-  return canonicalWait(run, target) ?? accountWait(runs, target);
+  return canonicalWait(run, target) ?? queueWait(runs, run, target);
 }
 
 export function nextFillable(runs: readonly ActiveDeliveryRun[]): DeliveryTargetRef | undefined {
+  let next: DeliveryTargetRef | undefined;
   for (const run of runs) {
     if (run.paused) continue;
-    const target = run.job.targets.find(
-      (item) => run.states[item.id]?.state === "queued" && !targetWait(runs, run, item),
-    );
-    if (target) return { runId: run.job.jobId, targetId: target.id };
+    for (const target of run.job.targets) {
+      const state = run.states[target.id];
+      if (state?.state !== "queued" || targetWait(runs, run, target)) continue;
+      const ref = { runId: run.job.jobId, targetId: target.id };
+      if (targetArticleUrl(target, state)) return ref;
+      next ??= ref;
+    }
   }
-  return undefined;
+  return next;
 }
 
 export function withWaitReasons(runs: readonly ActiveDeliveryRun[]): readonly ActiveDeliveryRun[] {
   return runs.map((run) => {
     const states: Record<string, ChannelRunState> = { ...run.states };
     for (const target of run.job.targets) {
-      if (states[target.id]?.state !== "queued") continue;
-      const waitingOn = targetWait(runs, run, target);
-      states[target.id] = { state: "queued", ...(waitingOn ? { waitingOn } : {}) };
+      const state = states[target.id];
+      if (state?.state !== "queued") continue;
+      const { waitingOn, ...queued } = state;
+      const wait = targetWait(runs, run, target);
+      states[target.id] = wait ? { ...queued, waitingOn: wait } : queued;
     }
     return { ...run, states };
   });
@@ -160,10 +193,33 @@ export function pauseDelivery(
   return withWaitReasons(patchRun(runs, runId, (run) => {
     const states = { ...run.states };
     for (const [id, state] of Object.entries(states)) {
-      if (state.state === "running") states[id] = { state: "queued" };
+      if (state.state !== "running") continue;
+      states[id] = state.draftUrl
+        ? { state: "stopped", draftUrl: state.draftUrl, code: "save-pending", detail: "Check this article before switching accounts.",
+            ...(state.tabId !== undefined ? { tabId: state.tabId } : {}) }
+        : { state: "queued" };
     }
     return { ...run, paused: true, states };
   }));
+}
+
+export function retryState(target: DeliveryTarget, state: ChannelRunState | undefined): ChannelRunState {
+  const draftUrl = targetArticleUrl(target, state);
+  if (!draftUrl) return { state: "queued" };
+  if (state?.state === "draft-ready") return state;
+  const tabId = openTabId(state);
+  return { state: "queued", draftUrl, ...(tabId !== undefined ? { tabId } : {}) };
+}
+
+function sameArticle(previous: PublishJob, job: PublishJob, target: DeliveryTarget): boolean {
+  const prior = previous.targets.find((item) => item.id === target.id);
+  if (target.channel !== "x-article" || prior?.channel !== target.channel ||
+    cleanHandle(prior.expectedHandle).toLowerCase() !== cleanHandle(target.expectedHandle).toLowerCase() ||
+    prior.destinationSubtarget !== target.destinationSubtarget || previous.owner !== job.owner ||
+    previous.automatic?.rule !== job.automatic?.rule || previous.canonicalSourceChannel !== job.canonicalSourceChannel) return false;
+  const override = (item: PublishJob) => item.overrides?.[target.id] ?? item.overrides?.[target.channel];
+  return JSON.stringify(previous.work) === JSON.stringify(job.work) &&
+    JSON.stringify(override(previous)) === JSON.stringify(override(job));
 }
 
 export function enqueueJob(
@@ -174,9 +230,17 @@ export function enqueueJob(
   const finished = runs.filter(isRunFinished);
   const expired = new Set(finished.slice(0, Math.max(0, finished.length - FINISHED_RUNS_KEPT)));
   const kept = runs.filter((run) => !expired.has(run));
-  const previous = kept.findLast(({ job: other }) =>
+  const previous = kept.findLast(({ job: other, states }) =>
     other.draftId === job.draftId && other.authorDid === job.authorDid && other.entityId === job.entityId &&
-    other.cityHost === job.cityHost && other.cityDid === job.cityDid && other.sourceRevision === job.sourceRevision,
+    other.cityHost === job.cityHost && other.cityDid === job.cityDid && other.sourceRevision === job.sourceRevision &&
+    Boolean(other.automatic) === Boolean(job.automatic) &&
+    !other.targets.some((target) => {
+      const state = states[target.id];
+      if (target.channel !== "x-article" || !(state?.state === "running" ||
+        (state?.state === "stopped" && state.code === "save-pending"))) return false;
+      const requested = job.targets.find((item) => item.id === target.id);
+      return !requested || !sameArticle(other, job, requested);
+    }),
   );
   const resend = job.targets.filter((target) => {
     const state = previous?.states[target.id]?.state;
@@ -206,12 +270,16 @@ export function enqueueJob(
   const keptIds = new Set(keptTargets.map((target) => target.id));
   const states: Record<string, ChannelRunState> = {};
   const staleTabIds: number[] = [];
+  for (const target of resend) {
+    states[target.id] = sameArticle(previous.job, job, target)
+      ? retryState(target, previous.states[target.id]) : { state: "queued" };
+  }
   for (const [targetId, state] of Object.entries(previous.states)) {
     const tabId = openTabId(state);
     if (keptIds.has(targetId)) states[targetId] = state;
-    else if (tabId !== undefined) staleTabIds.push(tabId);
+    else if (tabId !== undefined && tabId !== openTabId(states[targetId]) &&
+      !("draftUrl" in state && xArticleUrl(state.draftUrl))) staleTabIds.push(tabId);
   }
-  for (const target of resend) states[target.id] = { state: "queued" };
   const { canonicalUrl, ...retained } = previous;
   const canonicalId = canonicalTargetId(previous.job);
   const keepCanonical = canonicalId && keptIds.has(canonicalId) &&
