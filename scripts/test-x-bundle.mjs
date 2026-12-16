@@ -6,6 +6,7 @@ import { runInThisContext } from "node:vm";
 import { setTimeout as wait } from "node:timers/promises";
 import { Window } from "happy-dom";
 import { evaluateInPage, mountPage } from "../test/x-page-fixture.ts";
+import { createArticleFixture } from "./x-article-bundle.mjs";
 const bundle = path.resolve(".output/chrome-mv3");
 const js = fs.readFileSync(path.join(bundle, "background.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(bundle, "manifest.json")));
@@ -39,8 +40,10 @@ const pictures = new Map(["alice", "bob", "cityhall"].map((handle, index) => {
   return [handle, { cid: "logo-" + handle, name: handle + ".png", mime: "image/png", size: bytes.length,
     source: { kind: "inline", bytes: new Uint8Array(bytes) } }];
 }));
+const articles = createArticleFixture(session);
 const mountComposer = (win, url) => {
   mountPage(win, session, url);
+  if (articles.mount(win, url)) return;
   const editor = win.document.querySelector('[data-testid="tweetTextarea_0"]');
   if (!editor) return;
   const dialog = win.document.createElement("div");
@@ -131,6 +134,7 @@ globalThis.chrome = {
       created.push(id);
       return view(id);
     },
+    reload: async (id) => chrome.tabs.update(id, { url: loadTab(id).location.href }),
     update: async (id, props) => {
       const win = loadTab(id);
       if (props.url) {
@@ -204,7 +208,7 @@ const assess = async (handle) => {
   console.log("verified active", handle, "and all three texts and PNG files");
 };
 const focus = async (h) => send({ type: "FOCUS_TARGET_TAB", ref: { runId: "queue", targetId: "acc-" + h } });
-try {
+async function verifyPosts() {
   await send({ type: "START_DELIVERY", job });
   await waitFor(async () => {
     const [r] = await runs();
@@ -241,6 +245,12 @@ try {
   await waitFor(async () => (await runs())[0].states["acc-alice"].state === "draft-ready", 4000);
   console.log("restart succeeded");
   await send({ type: "END_DELIVERY", runId: "queue" });
+  assert.equal(tabs.size, 0);
+  assert.deepEqual(await runs(), []);
+}
+try {
+  if (!process.argv.includes("--articles-only")) await verifyPosts();
+  await articles.verify({ send, runs, waitFor, job, pictures, loadTab });
   assert.equal(tabs.size, 0);
   assert.deepEqual(await runs(), []);
   assert.equal(attemptedFetch, 0);
