@@ -107,27 +107,22 @@ function canonicalWait(run: ActiveDeliveryRun, target: DeliveryTarget): Delivery
   return { reason: "link", channel: job.canonicalSourceChannel };
 }
 
-function queueWait(
+function sameViewer(a: ActiveDeliveryRun, b: ActiveDeliveryRun): boolean {
+  return a.job.authorDid === b.job.authorDid && a.job.cityDid === b.job.cityDid && a.job.cityHost === b.job.cityHost;
+}
+
+export function articleSaveWait(
   runs: readonly ActiveDeliveryRun[],
   current: ActiveDeliveryRun,
   target: DeliveryTarget,
 ): DeliveryWait | undefined {
+  if (familyOfChannel(target.channel) !== "x") return undefined;
   for (const run of runs) {
-    if (run.paused) continue;
-    for (const other of run.job.targets) {
-      const state = run.states[other.id];
-      const blocked = state?.state === "stopped" && state.code === "save-pending" &&
-        other.channel === "x-article" && familyOfChannel(target.channel) === "x";
-      if (state?.state !== "running" && !blocked) continue;
-      const sameViewer = current.job.authorDid === run.job.authorDid && current.job.cityDid === run.job.cityDid &&
-        current.job.cityHost === run.job.cityHost;
-      const handle = sameViewer && cleanHandle(other.expectedHandle);
-      return {
-        reason: blocked ? "save-pending" : current === run ? "account" : "other-draft",
-        channel: other.channel,
-        ...(handle ? { handle } : {}),
-        ...(state.state === "running" ? { uploaded: state.uploaded, total: state.total } : {}),
-      };
+    if (!sameViewer(current, run)) continue;
+    const other = pendingArticle(run);
+    if (other) {
+      const handle = cleanHandle(other.expectedHandle);
+      return { reason: "save-pending", channel: other.channel, ...(handle ? { handle } : {}) };
     }
   }
   return undefined;
@@ -135,10 +130,27 @@ function queueWait(
 
 export function targetWait(
   runs: readonly ActiveDeliveryRun[],
-  run: ActiveDeliveryRun,
+  current: ActiveDeliveryRun,
   target: DeliveryTarget,
 ): DeliveryWait | undefined {
-  return canonicalWait(run, target) ?? queueWait(runs, run, target);
+  const required = articleSaveWait(runs, current, target) ?? canonicalWait(current, target);
+  if (required) return required;
+  for (const run of runs) {
+    if (run.paused) continue;
+    for (const other of run.job.targets) {
+      const state = run.states[other.id];
+      if (state?.state !== "running") continue;
+      const visible = sameViewer(current, run);
+      const handle = visible && cleanHandle(other.expectedHandle);
+      return {
+        reason: current === run ? "account" : "other-draft",
+        channel: other.channel,
+        ...(handle ? { handle } : {}),
+        ...(visible ? { uploaded: state.uploaded, total: state.total } : {}),
+      };
+    }
+  }
+  return undefined;
 }
 
 export function nextFillable(runs: readonly ActiveDeliveryRun[]): DeliveryTargetRef | undefined {

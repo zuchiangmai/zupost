@@ -379,10 +379,10 @@ test("ending an in-flight X probe never blocks a different draft or lets a late 
   assert.match(text(browser.tabs.get(101)), /^alice: filled/);
 });
 
-for (const scenario of ["empty", "redirected", "other account", "loaded"] as const) {
+for (const scenario of ["empty", "redirected", "other account", "loaded", "closed", "edited"] as const) {
   test(`X restores a saved article only with its own URL, editor and account (${scenario})`, async () => {
     const draftUrl = "https://x.com/compose/articles/edit/1234";
-    const browser = installBrowser("alice", async (tabId) => {
+    const browser = installBrowser(scenario === "edited" ? "cityhall" : "alice", async (tabId) => {
       const page = browser.tabs.get(tabId);
       if (!page || page.location.href !== draftUrl || scenario === "empty") return;
       if (scenario === "redirected") page.happyDOM.setURL(draftUrl + "5");
@@ -390,14 +390,23 @@ for (const scenario of ["empty", "redirected", "other account", "loaded"] as con
         browser.session.active = "bob";
         mountPage(page, browser.session, draftUrl);
       }
+      if (page.document.querySelector('[data-article-part="body"]')) return;
       page.document.body.insertAdjacentHTML("beforeend",
-        '<div data-lexical-editor="true" contenteditable="true">Saved body</div>',
+        '<div data-article-part="header-start"><span>Saved</span></div>' +
+        '<textarea data-article-part="title" placeholder="Add a title">Exact title</textarea>' +
+        '<div data-article-part="body" data-lexical-editor="true" contenteditable="true"><p>Exact body</p></div>',
       );
+      const body = page.document.querySelector('[data-article-part="body"]');
+      if (body && scenario === "edited") body.textContent = "Extra paragraph by the writer";
     });
     await chrome.tabs.create({ url: draftUrl });
+    if (scenario === "closed") await chrome.tabs.remove(100);
     const target: DeliveryTarget = { ...xAccount("cityhall"), channel: "x-article" };
     const saved: ActiveDeliveryRun = {
-      job: job("article", [target]),
+      job: {
+        ...job("article", [target]),
+        work: { kind: "article", title: "Exact title", plainText: "Exact body", cleanHtml: "<p>Exact body</p>", links: [], figures: [] },
+      },
       startedAt: 1,
       states: { [target.id]: { state: "draft-ready", draftUrl, tabId: 100, activeHandle: "cityhall" } },
       receiptCount: 0,
@@ -409,9 +418,18 @@ for (const scenario of ["empty", "redirected", "other account", "loaded"] as con
     const runs = await runner.focusTargetTab({ runId: saved.job.jobId, targetId: target.id });
     const state = runs[0]?.states[target.id];
     assert.equal(browser.session.active, scenario === "other account" ? "bob" : "cityhall");
-    assert.equal(state?.state, scenario === "loaded" ? "draft-ready" : "stopped");
+    assert.equal(state?.state, scenario === "loaded" || scenario === "closed" ? "draft-ready" : "stopped");
     if (state?.state === "stopped") {
-      assert.equal(state.code, scenario === "other account" ? "account-mismatch" : "dom-changed");
+      assert.equal(state.code, scenario === "other account" ? "account-mismatch" : scenario === "edited" ? "save-pending" : "dom-changed");
+      assert.equal(state.draftUrl, draftUrl);
+    }
+    if (scenario === "closed") {
+      assert.equal(state?.state === "draft-ready" && state.tabId, 101);
+      assert.equal(browser.tabs.get(101)?.location.href, draftUrl);
+    }
+    if (scenario === "edited") {
+      assert.deepEqual(browser.opened, [100]);
+      assert.match(browser.tabs.get(100)?.document.body.textContent ?? "", /Extra paragraph by the writer/);
     }
   });
 }
@@ -549,6 +567,7 @@ test("three X accounts keep their exact individual drafts across repeated switch
     for (const [index, [handle, message]] of messages.entries()) {
       const state = runs[0]?.states[xAccount(handle).id];
       assert.equal(state?.state, "draft-ready");
+      assert.ok(state.tabId !== undefined);
       assert.equal(state.tabId, 100 + index);
       assert.equal(text(browser.tabs.get(state.tabId)), `${handle}: filled ${message}`);
     }

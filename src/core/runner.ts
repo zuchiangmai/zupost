@@ -25,6 +25,7 @@ import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
 import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS, normalizeChannelHandle, X_HANDLE } from "./channel-settings.ts";
 import {
+  articleSaveWait,
   canonicalTargetId,
   enqueueJob,
   familyOfChannel,
@@ -36,7 +37,6 @@ import {
   patchRun,
   patchTarget,
   pauseDelivery,
-  pendingArticle,
   retryState,
   targetArticleUrl,
   xArticleUrl,
@@ -260,7 +260,7 @@ export class SequentialRunner {
   private pumping: Promise<void> | null = null;
   private activeTask: { ref: DeliveryTargetRef; controller: AbortController } | undefined;
   private pendingFocus: { ref: DeliveryTargetRef; tabId: number | undefined } | undefined;
-  private saving = Promise.resolve();
+  private saving = Promise.resolve(true);
   private readonly ready: Promise<void>;
   private readonly canRun: RunnerBridgeCallbacks["canRun"];
   private readonly saveRuns: ((runs: readonly ActiveDeliveryRun[]) => Promise<void>) | undefined;
@@ -600,7 +600,11 @@ export class SequentialRunner {
     if (!run) return this.runs;
     this.interrupt(runId);
     this.commit(this.runs.filter((item) => item !== run));
-    for (const state of Object.values(run.states)) await this.closeTab(openTabId(state));
+    for (const state of Object.values(run.states)) {
+      if ((state.state === "stopped" && state.code === "save-pending") ||
+        (state.state === "running" && state.draftUrl)) continue;
+      await this.closeTab(openTabId(state));
+    }
     this.pump();
     return this.runs;
   }
@@ -820,7 +824,9 @@ export class SequentialRunner {
   private commit(runs: readonly ActiveDeliveryRun[]): void {
     const snapshot = withWaitReasons(runs);
     this.runs = snapshot;
-    if (this.saveRuns) this.saving = this.saving.then(() => this.saveRuns?.(snapshot)).catch(() => {});
+    if (this.saveRuns) {
+      this.saving = this.saving.then(() => this.saveRuns?.(snapshot)).then(() => true, () => false);
+    }
   }
 
   private locate(ref: DeliveryTargetRef):
@@ -847,10 +853,14 @@ export class SequentialRunner {
     });
   }
 
+  private async savedSnapshot(): Promise<boolean> {
+    return withDeadline(this.saving, 5000, new Error("Saving the delivery timed out.")).catch(() => false);
+  }
+
   async settled(): Promise<void> {
     await this.ready;
     while (this.pumping) await this.pumping;
-    await this.saving;
+    await this.savedSnapshot();
   }
 
   private async perform(ref: DeliveryTargetRef, focusing: boolean): Promise<void> {
@@ -863,8 +873,7 @@ export class SequentialRunner {
     const execute = async (): Promise<void> => {
       const found = this.locate(ref);
       if (!found || found.run.paused) return;
-      if (focusing && familyOfChannel(found.target.channel) === "x" &&
-        this.runs.some((item) => !item.paused && pendingArticle(item))) return;
+      if (focusing && articleSaveWait(this.runs, found.run, found.target)) return;
       if (this.canRun && !await this.canRun(found.run.job).catch(() => false)) {
         if (!signal.aborted) await this.pauseRun(ref.runId);
         return;
@@ -1095,6 +1104,19 @@ export class SequentialRunner {
       const reuseArticle = manualArticle && previousTab !== undefined && xArticleUrl(existing?.url) === resumeArticleUrl;
       if (reuseArticle) {
         tabId = previousTab;
+        const home = await chrome.tabs.create({ url: X_HOME, active: false });
+        if (home.id === undefined) throw new AdapterStopError("Check your signed-in account in X.", "save-pending");
+        try {
+          await waitForTabComplete(home.id, 20000, signal);
+          await requireArticleAccount(home.id, target, signal);
+        } catch (error) {
+          if (error instanceof AdapterStopError) {
+            throw new AdapterStopError("The signed-in X account changed. Return to this article’s account before retrying.", "save-pending");
+          }
+          throw error;
+        } finally {
+          await this.closeTab(home.id);
+        }
       } else if (reuseTabId !== undefined) {
         tabId = reuseTabId;
         await navigateTabAndWait(tabId, composeUrl, 20000, signal);
@@ -1167,6 +1189,11 @@ export class SequentialRunner {
         if (!opened || (articleUrl && articleUrl !== opened)) {
           throw new AdapterStopError("The X article changed. Check the original draft.", "save-pending");
         }
+        if (this.runs.some((run) => run.job.targets.some((other) =>
+          (run.job.jobId !== ref.runId || other.id !== ref.targetId) && targetArticleUrl(other, run.states[other.id]) === opened))) {
+          throw new AdapterStopError("This X article is already assigned to another draft. Check the account.", "save-pending");
+        }
+        if (state.draftUrl === opened) return;
         articleUrl = opened;
         this.commit(patchTarget(this.runs, ref, { ...state, draftUrl: articleUrl }));
       };
@@ -1197,13 +1224,18 @@ export class SequentialRunner {
       if (signal.aborted) return;
       const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
       const actual = normalizeChannelHandle(target.channel, res.activeHandle);
-      if (article) {
-        onArticleOpened(res.draftUrl);
-        await requireArticleAccount(filling, target, signal);
-        if (!actual) throw new AdapterStopError("X didn’t confirm this article’s account.", "account-mismatch");
-      }
-      if (adapter.switchAccount && expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
+      if ((article || adapter.switchAccount) && expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
         throw new AdapterStopError(`Expected @${expected}, but X is using @${actual}.`, "account-mismatch", actual);
+      }
+      if (article) {
+        if (!actual) throw new AdapterStopError("X didn’t confirm this article’s account.", "account-mismatch");
+        await requireArticleAccount(filling, target, signal);
+        onArticleOpened(res.draftUrl);
+        const retained = await this.savedSnapshot();
+        if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
+        if (!retained) {
+          throw new AdapterStopError("ZuPost couldn’t keep this draft address. Leave the article open and retry.", "save-pending");
+        }
       }
       if (res.activeHandle) {
         this.rememberDetectedHandle(target.channel, res.activeHandle);
