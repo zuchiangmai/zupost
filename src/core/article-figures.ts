@@ -1,7 +1,7 @@
 import type { ArticleFigure, AssetRef } from "../contracts/composer.ts";
 
 export const TOP_BLOCK_REGEX =
-  /<hr\b[^>]*>|<(figure|h1|h2|h3|h4|blockquote|ul|ol|pre|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
+  /<hr\b[^>]*>|<(figure|h[1-6]|blockquote|ul|ol|pre|table|dl|p)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*\/?>/gi;
 
 const IMG_TAG_REGEX = /<img\b[^>]*\/?>/gi;
 const FIGCAPTION_REGEX = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i;
@@ -35,6 +35,24 @@ function stripTagsToText(html: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function articleBlocks(html: string): string[] {
+  const source = html.replace(/<!--[\s\S]*?-->|<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  const blocks: string[] = [];
+  const appendProse = (fragment: string): void => {
+    for (const part of fragment.split(/<\/?(?:div|section|article|header|footer|main|aside|address)\b[^>]*>/i)) {
+      if (stripTagsToText(part)) blocks.push("<p>" + part.trim() + "</p>");
+    }
+  };
+  let end = 0;
+  for (const match of source.matchAll(TOP_BLOCK_REGEX)) {
+    if (match.index > end) appendProse(source.slice(end, match.index));
+    blocks.push(match[0]);
+    end = match.index + match[0].length;
+  }
+  if (end < source.length) appendProse(source.slice(end));
+  return blocks;
 }
 
 function hashExternalUrl(value: string): string {
@@ -117,6 +135,7 @@ export function buildAnchoredArticleHtml(
   cleanHtml: string,
   figures: readonly ArticleFigure[],
   excludedCids?: readonly string[],
+  reservedText = "",
 ): {
   readonly anchoredHtml: string;
   readonly placements: readonly AnchoredFigurePlacement[];
@@ -144,8 +163,13 @@ export function buildAnchoredArticleHtml(
     return { anchoredHtml: cleanHtml, placements: [] };
   }
 
-  const rawBlocks = cleanHtml.match(TOP_BLOCK_REGEX)?.filter((b) => !/^<(?:figure|img)\b/i.test(b)) ?? [];
-  const blocks = rawBlocks.length > 0 ? rawBlocks : cleanHtml.trim() ? [`<p>${stripTagsToText(cleanHtml)}</p>`] : [];
+  const blocks = articleBlocks(cleanHtml).filter((block) => !/^<(?:figure|img)\b/i.test(block));
+  const bodyText = cleanHtml.replace(/<[^>]+>/g, "").replace(/&#(x[\da-f]+|\d+);/gi, (entity, code: string) => {
+    const value = /^x/i.test(code) ? parseInt(code.slice(1), 16) : Number(code);
+    return value <= 0x10ffff ? String.fromCodePoint(value) : entity;
+  });
+  const reserved = [bodyText, reservedText, ...expanded.map((item) => item.caption)].join("\n").replace(/[\s\u200b\ufeff]/g, "");
+  let nextToken = 0;
 
   const beforeFirst: Array<{ readonly asset: AssetRef; readonly caption?: string; readonly blockIndex: number }> = [];
   const afterByBlock = new Map<number, Array<{ readonly asset: AssetRef; readonly caption?: string; readonly blockIndex: number }>>();
@@ -166,7 +190,8 @@ export function buildAnchoredArticleHtml(
   const placements: AnchoredFigurePlacement[] = [];
 
   const pushFigureAnchor = (item: { readonly blockIndex: number; readonly asset: AssetRef; readonly caption?: string }): void => {
-    const anchorToken = makeFigureAnchorToken(placements.length);
+    let anchorToken = makeFigureAnchorToken(nextToken++);
+    while (reserved.includes(anchorToken)) anchorToken = makeFigureAnchorToken(nextToken++);
     placements.push({
       anchorToken,
       blockIndex: item.blockIndex,
@@ -238,8 +263,8 @@ export function extractInlineFiguresFromHtml(
   }> = [];
   const inlineUsedCids = new Set<string>();
 
-  const matches = sourceHtml.match(TOP_BLOCK_REGEX);
-  if (matches && matches.length > 0) {
+  const matches = articleBlocks(sourceHtml);
+  if (matches.length > 0) {
     for (const blockHtml of matches) {
       const captionMatch = FIGCAPTION_REGEX.exec(blockHtml);
       const figCaptionText = captionMatch?.[1] ? stripTagsToText(captionMatch[1]) : "";
@@ -277,11 +302,8 @@ export function extractInlineFiguresFromHtml(
   }
 
   if (cleanBlocks.length === 0 && input.fallbackHtml.trim()) {
-    const fallbackMatches = stripExtensionLocalImagesFromHtml(input.fallbackHtml).match(TOP_BLOCK_REGEX);
-    if (fallbackMatches) {
-      for (const b of fallbackMatches) {
-        if (stripTagsToText(b).length > 0) cleanBlocks.push(b);
-      }
+    for (const block of articleBlocks(stripExtensionLocalImagesFromHtml(input.fallbackHtml))) {
+      if (stripTagsToText(block)) cleanBlocks.push(block);
     }
   }
 

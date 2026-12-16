@@ -19,7 +19,7 @@ interface Injection {
   readonly args?: readonly unknown[];
 }
 
-function installTab(t: TestContext, win: Window, executeScript: (request: Injection) => Promise<unknown>): void {
+function installTab(t: TestContext, win: Window, executeScript: (request: Injection) => Promise<unknown>, reload?: () => void): void {
   const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
   t.after(() => {
     if (original) Object.defineProperty(globalThis, "chrome", original);
@@ -32,6 +32,7 @@ function installTab(t: TestContext, win: Window, executeScript: (request: Inject
       scripting: { executeScript },
       tabs: {
         get: async () => view(),
+        ...(reload ? { reload: async () => reload() } : {}),
         update: async (_id: number, props: { readonly url?: string }) => {
           if (props.url) win.happyDOM.setURL(props.url);
           return view();
@@ -190,4 +191,35 @@ test("a stalled X identity injection obeys the read deadline and cancellation", 
   const fallback = sleep(500).then(() => "stalled");
   await assert.rejects(Promise.race([pending, fallback]), { name: "AbortError" });
   assert.equal(await Promise.race([waitForActiveHandle(7, () => true, 30), fallback]), "");
+});
+
+test("a collapsed legacy login can be reached on a fresh home page without reloading an editor", async (t) => {
+  const win = page(t);
+  let reloads = 0;
+  const render = () => {
+    win.document.body.innerHTML = '<button data-testid="SideNav_AccountSwitcher_Button">@alice</button><div id="layers"></div>';
+    const layers = win.document.getElementById("layers");
+    assert.ok(layers);
+    win.document.querySelector("button")?.addEventListener("click", () => {
+      if (layers.innerHTML) {
+        layers.innerHTML = "";
+        return;
+      }
+      layers.innerHTML = '<div data-testid="HoverCard"><li data-testid="UserCell">@alice</li>' +
+        (reloads ? '<button data-testid="UserCell" aria-label="切换到 @bob">@bob</button><div role="progressbar"></div>' :
+          '<button data-testid="UserCell" aria-label="代表">@cityhall</button><div>个人账号</div>') +
+        '<a data-testid="AccountSwitcher_Logout_Button">登出 @alice</a></div>';
+      layers.querySelector('[aria-label="切换到 @bob"]')?.addEventListener("click", () => {
+        win.document.body.innerHTML = '<button data-testid="SideNav_AccountSwitcher_Button">@bob</button>';
+      });
+    });
+  };
+  render();
+  installTab(t, win, async ({ func, args }) => [{ result: await evaluateInPage(win, func.toString(), args ?? []) }], () => {
+    assert.equal(win.location.pathname, "/home");
+    reloads++;
+    render();
+  });
+  assert.equal(await switchXAccount(7, "@bob"), true);
+  assert.equal(reloads, 1);
 });

@@ -106,3 +106,32 @@ test("the X switcher waits for a delegated row that arrives after the owner with
   assert.equal(clicks, 1);
   await win.happyDOM.close();
 });
+
+test("a personal login can be selected before X replaces it with a collapsed delegated list", async (t) => {
+  const win = new Window({ url: "https://x.com/home" });
+  t.after(() => win.happyDOM.close());
+  const doc = win.document;
+  doc.body.innerHTML = '<button data-testid="SideNav_AccountSwitcher_Button">@alice</button><div id="layers"></div>';
+  const layers = doc.getElementById("layers");
+  assert.ok(layers);
+  let clicked = "";
+  doc.querySelector("button")?.addEventListener("click", () => {
+    if (layers.innerHTML) {
+      layers.innerHTML = "";
+      return;
+    }
+    layers.innerHTML = '<div data-testid="HoverCard"><div><li data-testid="UserCell">@alice</li>' +
+      '<button data-testid="UserCell" aria-label="切换到 @bob">@bob</button><div role="progressbar"></div>' +
+      '<a data-testid="AccountSwitcher_Logout_Button">登出 @alice</a></div></div>';
+    layers.querySelector("button")?.addEventListener("click", () => { clicked = "bob"; });
+    win.setTimeout(() => {
+      if (clicked) return;
+      layers.innerHTML = '<div data-testid="HoverCard"><li data-testid="UserCell">@alice</li>' +
+        '<button data-testid="UserCell" aria-label="代表">@cityhall</button><div>个人账号</div>' +
+        '<a data-testid="AccountSwitcher_Logout_Button">登出 @alice</a></div>';
+    }, 40);
+  });
+  const result = await runMenu(win, { switchTo: "bob", earlyLogin: true });
+  assert.equal(result.switching, true);
+  assert.equal(clicked, "bob");
+});

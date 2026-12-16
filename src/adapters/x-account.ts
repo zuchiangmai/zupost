@@ -5,20 +5,20 @@ import type { XAccountMenuResult } from "./inject-types.ts";
 import { runXAccountMenuMainWorld } from "./x-mainworld.ts";
 
 const MENU_TIMEOUT_MS = 28000;
-const RELOAD_TIMEOUT_MS = 15000;
+const RELOAD_TIMEOUT_MS = 24000;
 
 function sameHandle(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-async function runMenu(tabId: number, switchTo: string, signal?: AbortSignal): Promise<XAccountMenuResult | undefined> {
+async function runMenu(tabId: number, switchTo: string, signal?: AbortSignal, earlyLogin = false): Promise<XAccountMenuResult | undefined> {
   signal?.throwIfAborted();
   return firstScriptResult(
     chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
       func: runXAccountMenuMainWorld,
-      args: [{ switchTo }],
+      args: [{ switchTo, earlyLogin }],
     }),
     MENU_TIMEOUT_MS,
     signal,
@@ -49,9 +49,12 @@ async function selectAccount(tabId: number, target: string, restore: boolean, si
   let origin = "";
   let triedHome = false;
   let retriedOwner = false;
+  const refreshed = new Set<string>();
+  let freshMenu = false;
 
   for (;;) {
-    let menu = await runMenu(tabId, target, signal);
+    let menu = await runMenu(tabId, target, signal, freshMenu);
+    freshMenu = false;
     if (!menu) {
       await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS, signal);
       const active = await waitForActiveHandle(tabId, () => true, 3000, signal, true);
@@ -88,7 +91,18 @@ async function selectAccount(tabId: number, target: string, restore: boolean, si
     const owner = menu.accounts.find(
       (account) => account.kind !== "delegated" && !visited.has(account.handle.toLowerCase()),
     );
-    if (!owner) break;
+    if (!owner) {
+      const key = active.toLowerCase();
+      if (!active || refreshed.has(key) || !menu.accounts.some((account) => account.kind === "delegated")) break;
+      const page = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!page?.url || !/^https:\/\/x\.com\/(?:home|compose\/articles)\/?(?:[?#].*)?$/.test(page.url)) break;
+      refreshed.add(key);
+      signal?.throwIfAborted();
+      await chrome.tabs.reload(tabId);
+      freshMenu = true;
+      await waitForTabComplete(tabId, RELOAD_TIMEOUT_MS, signal);
+      continue;
+    }
     visited.add(owner.handle.toLowerCase());
     const next = await runMenu(tabId, owner.handle, signal);
     if (next && !next.switching) break;

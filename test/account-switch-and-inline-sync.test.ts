@@ -121,11 +121,16 @@ test("SequentialRunner prepares both X accounts up front via /home fallback and 
   let active = "alice";
   const tabs = new Map<number, Window>();
   let nextId = 200;
+  let articleTitle = "";
+  let articleBody = "";
+  const savedUrl = "https://x.com/compose/articles/edit/7234";
 
   const mountX = (win: Window, url: string): void => {
     win.happyDOM.setURL(url);
     if (url.includes("/compose/articles")) {
       win.document.body.innerHTML = [
+        '<button type="button" data-testid="SideNav_AccountSwitcher_Button">',
+        `<div data-testid="UserAvatar-Container-${active}"></div></button>`,
         '<textarea placeholder="Add a title"></textarea>',
         '<div class="DraftEditor-root"><div class="DraftEditor-editorContainer">',
         '<div class="public-DraftEditor-content" contenteditable="true" role="textbox">',
@@ -134,9 +139,20 @@ test("SequentialRunner prepares both X accounts up front via /home fallback and 
         '<div role="status">Saved</div>',
       ].join("");
       const body = win.document.querySelector(".public-DraftEditor-content");
-      body?.addEventListener("paste", (ev) => {
+      const title = win.document.querySelector("textarea");
+      assert.ok(body && title);
+      if (url === savedUrl) {
+        assert.equal(active, "cityhall");
+        title.value = articleTitle;
+        body.innerHTML = articleBody;
+      }
+      body.addEventListener("paste", (ev) => {
         ev.preventDefault();
-        if (body) body.textContent = `${active}: article body`;
+        assert.ok(ev instanceof win.ClipboardEvent);
+        articleTitle = title.value;
+        articleBody = ev.clipboardData?.getData("text/html") ?? "";
+        body.innerHTML = articleBody;
+        win.happyDOM.setURL(savedUrl);
       });
       return;
     }
@@ -308,6 +324,25 @@ test("X Articles Draft.js with internal selection state, prepended lead, multi-i
   const contents = doc.querySelector("[data-contents='true']");
   assert.ok(editor instanceof win.HTMLElement && contents instanceof win.HTMLElement);
 
+  const markLoaded = (img: { readonly tagName: string }): void => {
+    Object.defineProperties(img, {
+      naturalWidth: { value: 320 },
+      naturalHeight: { value: 180 },
+      complete: { value: true },
+    });
+  };
+  const coverInput = doc.querySelector('input[data-testid="fileInput"]');
+  assert.ok(coverInput instanceof win.HTMLInputElement);
+  coverInput.addEventListener("change", () => {
+    const cover = doc.createElement("figure");
+    cover.setAttribute("data-article-part", "cover");
+    const image = doc.createElement("img");
+    image.src = "https://pbs.twimg.com/media/" + coverInput.files[0]?.name;
+    markLoaded(image);
+    cover.appendChild(image);
+    coverInput.before(cover);
+  });
+
   let internalSelectedBlock = contents.firstElementChild;
   let blockSeq = 1;
 
@@ -401,6 +436,8 @@ test("X Articles Draft.js with internal selection state, prepended lead, multi-i
         fig.setAttribute("data-block", "true");
         const img = doc.createElement("img");
         img.alt = uploaded.name;
+        img.src = "https://pbs.twimg.com/media/" + uploaded.name;
+        markLoaded(img);
         fig.appendChild(img);
         const target = internalSelectedBlock ?? contents.firstElementChild;
         if (target && target.parentNode === contents) {
@@ -435,14 +472,32 @@ test("X Articles Draft.js with internal selection state, prepended lead, multi-i
     coverAsset: makeAsset("fig-cover"),
   });
 
+  let readback: Window | undefined;
   const originalChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
   Object.defineProperty(globalThis, "chrome", {
     configurable: true,
     value: {
-      tabs: { update: async () => undefined },
+      tabs: {
+        update: async () => undefined,
+        create: async ({ url, active }: { url: string; active: boolean }) => {
+          assert.equal(active, false);
+          assert.equal(url, win.location.href);
+          const other = new Window({ url });
+          other.document.body.innerHTML = doc.body.innerHTML;
+          const title = other.document.querySelector("textarea");
+          assert.ok(title);
+          title.value = doc.querySelector("textarea")?.value ?? "";
+          other.document.querySelectorAll("img").forEach(markLoaded);
+          readback = other;
+          return { id: 2 };
+        },
+        get: async () => ({ status: "complete", url: win.location.href }),
+        remove: async () => readback?.happyDOM.close(),
+        onUpdated: { addListener() {}, removeListener() {} },
+      },
       scripting: {
-        executeScript: async ({ func, args }: { func: () => unknown; args?: readonly unknown[] }) => [
-          { result: await evaluateInPage(win, func.toString(), args ?? []) },
+        executeScript: async ({ target, func, args }: { target: { tabId: number }; func: () => unknown; args?: readonly unknown[] }) => [
+          { result: await evaluateInPage(target.tabId === 2 && readback ? readback : win, func.toString(), args ?? []) },
         ],
       },
     },
@@ -499,6 +554,7 @@ test("X Articles Draft.js with internal selection state, prepended lead, multi-i
       "Chapter One",
       "First observation paragraph.",
       "IMG:fig-chart.png",
+      "Glucose curve",
       "Fiber first",
       "Protein second",
       "Starch last",

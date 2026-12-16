@@ -98,9 +98,15 @@ export function createArticleFixture(session) {
       cover.innerHTML = article.saved.cover;
       body.innerHTML = article.saved.html;
       main.querySelectorAll("img").forEach(markLoaded);
-      main.addEventListener("paste", () => violations.push("Rewrote a saved article"));
-      main.addEventListener("input", () => violations.push("Edited a saved article"));
-      return;
+      if (scenario !== "recovery" || article.reopens > 1) {
+        main.addEventListener("paste", () => violations.push("Rewrote a saved article"));
+        main.addEventListener("input", () => violations.push("Edited a saved article"));
+        return;
+      }
+      main.addEventListener("paste", (event) => {
+        if (!event.clipboardData.files[0]) violations.push("Replaced the existing text");
+      });
+      title.addEventListener("input", () => violations.push("Replaced the existing title"));
     }
 
     function change() {
@@ -180,6 +186,13 @@ export function createArticleFixture(session) {
       assert.ok(article, "Unexpected draft " + url);
       editor(win, article, true);
     } else {
+      if (scenario === "recovery") {
+        const [article] = articles.values();
+        const link = doc.createElement("a");
+        link.href = article.url;
+        link.textContent = article.saved.title;
+        doc.querySelector("main").append(link);
+      }
       doc.querySelector("main button").addEventListener("click", () => {
         const article = { owner: session.active, url: editBase + ++nextId, reopens: 0, uploads: [] };
         articles.set(article.url, article);
@@ -191,6 +204,40 @@ export function createArticleFixture(session) {
   }
 
   async function verify({ send, runs, waitFor, job, pictures, loadTab }) {
+    scenario = "recovery";
+    const existing = makeJob(job, pictures, "complete");
+    const recovery = { ...existing, jobId: "recovery", draftId: "recovery", targets: [existing.targets[0]] };
+    const url = editBase + ++nextId;
+    const assets = existing.work.figures.map((figure) => figure.asset);
+    const cover = '<img alt="Cover" src="' + remote + existing.work.cover.name + '">';
+    const saved = {
+      title: titleFor("alice"), cover,
+      html: "<p>" + leadFor("alice") + "</p><h2>" + heading + "</h2>" +
+        paragraphs.map((text, i) => "<p>" + text + "</p>" + (i < 5
+          ? '<div data-lexical-decorator="true"><figure><img src="' + remote + assets[i].name +
+            '"><textarea>Figure ' + (i + 1) + '</textarea></figure></div>'
+          : i === 5 ? "<p><br></p>" : "<p>ZUPOSTIMG00" + i + "</p>")).join("") + "<p>" + ending + "</p>",
+    };
+    const partial = { owner: "alice", url, saved, reopens: 0, uploads: [] };
+    articles.set(url, partial);
+    await send({ type: "START_DELIVERY", job: recovery });
+    await waitFor(async () => {
+      const [{ states }] = await runs();
+      assert.deepEqual(violations, []);
+      assert.equal(articles.size, 1);
+      const state = states["article-alice"];
+      assert.notEqual(state.state, "stopped", JSON.stringify(state));
+      return state.state === "draft-ready";
+    }, 75000);
+    assert.equal((await runs())[0].states["article-alice"].draftUrl, url);
+    assert.ok(partial.reopens >= 2);
+    assert.deepEqual(partial.uploads.map((file) => file.name), assets.slice(5).map((file) => file.name));
+    assert.equal(partial.saved.cover, cover);
+    assert.doesNotMatch(partial.saved.html, /ZUPOSTIMG/);
+    assert.equal((partial.saved.html.match(/<figure>/g) ?? []).length, 9);
+    await send({ type: "END_DELIVERY", runId: recovery.jobId });
+    assert.equal((await chrome.tabs.query({})).length, 0);
+    console.log("recovered the original draft with a missing marker, exactly four uploads and no duplicate");
     for (scenario of ["truncated", "failed", "complete"]) {
       articles.clear();
       const delivery = makeJob(job, pictures, scenario);
@@ -207,7 +254,7 @@ export function createArticleFixture(session) {
           assert.equal(id, "article-" + article.owner);
         }
         return session.active === "alice" && Object.values(states).every((s) => s.state === "draft-ready");
-      }, 120000);
+      }, 210000);
       const [{ states }] = await runs();
       assert.equal(articles.size, delivery.targets.length, "Each target needs one unique article");
       if (scenario !== "complete") {
