@@ -33,7 +33,7 @@ import {
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { DraftRule } from "./DraftRule.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import { preflightText, targetName, waitText } from "./delivery-text.ts";
+import { preflightText, progressText, targetName, waitText } from "./delivery-text.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
@@ -252,6 +252,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const expected = account.handle;
 
     const runState = activeRun?.states[account.id];
+    const target = activeRun?.job.targets.find((item) => item.id === account.id);
     const isDone = runState?.state === "published";
     const isSkipped = runState?.state === "skipped";
     const isCurrent = isRunningView && runTarget?.id === account.id;
@@ -301,10 +302,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         subText = t("dist.statusSkippedRun");
         statusCls = "off";
       } else if (runState?.state === "draft-ready") {
-        subText = t("dist.statusReady");
+        subText = t(target?.channel === "x-article" ? "dist.savedArticle" : "dist.statusReady");
         statusCls = "";
       } else if (runState?.state === "running") {
-        subText = t("dist.statusRunning", { done: runState.uploaded, total: runState.total });
+        if (target) subText = progressText(target, runState, t);
         statusCls = "";
       } else if (runState?.state === "queued") {
         subText = waitText(runState.waitingOn, t);
@@ -456,7 +457,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       const curState = activeRun.states[current.id];
       const curName = targetName(current);
       const curFamily = familyOfChannel(current.channel);
-      const waitsForAccount = curState?.state === "queued" && curState.waitingOn?.reason !== "link";
+      const waitsForLink = curState?.state === "queued" && curState.waitingOn?.reason === "link";
+      const articles = activeRun.job.targets.filter((item) => item.channel === "x-article");
+      const savedCount = articles.filter((item) => {
+        const state = activeRun.states[item.id]?.state;
+        return state === "draft-ready" || state === "published";
+      }).length;
+      const isArticle = current.channel === "x-article";
 
       return (
         <div className="zp-dist-stage">
@@ -466,9 +473,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </div>
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 24, fontWeight: 700, margin: "0 0 8px" }}>
               {curState?.state === "draft-ready"
-                ? t("dist.runReadyTitle", { name: curName })
+                ? t(isArticle ? "dist.savedArticleTitle" : "dist.runReadyTitle", { name: curName })
                 : curState?.state === "queued"
-                  ? waitsForAccount
+                  ? !waitsForLink
                     ? t("dist.runQueuedTitle", { name: curName })
                     : t("dist.runWaitTitle", {
                         source:
@@ -484,14 +491,14 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   ? t("dist.tabClosed")
                   : curState.detail
                 : curState?.state === "running"
-                  ? t("dist.runFillingDesc", { name: curName })
-                  : waitsForAccount
-                    ? t("dist.runQueuedDesc")
-                    : curState?.state === "queued"
-                      ? waitText(curState.waitingOn, t)
+                  ? progressText(current, curState, t)
+                  : curState?.state === "queued"
+                    ? waitText(curState.waitingOn, t)
+                    : isArticle
+                      ? t("dist.savedArticleCount", { count: savedCount, total: articles.length })
                       : t("dist.runReadyDesc", { name: curName })}
             </p>
-            {curState?.state === "running" || curState?.state === "stopped" ? (
+            {curState?.state === "stopped" && curState.code !== "save-pending" ? (
               <p style={{ fontSize: 13, color: "var(--zp-ink-3)", margin: "0 0 20px" }}>{t("dist.pasteHint")}</p>
             ) : (
               <div style={{ height: 12 }} />
@@ -518,13 +525,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   {!activeRun.job.automatic && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {curState.code === "account-mismatch" ? (
                       <>
-                        <button
+                        {!isArticle && <button
                           type="button"
                           className="zp-ghost"
                           onClick={() => onRetryTarget(curRef, current.channel, { ignoreExpectedHandle: true })}
                         >
                           {t("dist.useCurrentAccount")}
-                        </button>
+                        </button>}
                         <button
                           type="button"
                           className="zp-ghost on"

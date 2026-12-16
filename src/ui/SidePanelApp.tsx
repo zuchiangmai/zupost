@@ -5,10 +5,12 @@ import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import { FAMILY_SWITCH_URLS } from "../core/channel-settings.ts";
 import {
+  articleSaveWait,
   currentTarget,
   familyOfChannel,
   isRunFinished,
   isTargetDone,
+  pendingArticle,
   workTitle,
 } from "../core/delivery-run.ts";
 import {
@@ -25,7 +27,7 @@ import {
 import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import { targetName, waitText } from "./delivery-text.ts";
+import { progressText, targetName, waitText } from "./delivery-text.ts";
 import { useLocale } from "./i18n.ts";
 
 export function SidePanelApp(): ReactNode {
@@ -127,7 +129,10 @@ export function SidePanelApp(): ReactNode {
 
   const openRuns = runs.filter((item) => !isRunFinished(item));
   const visibleRuns = openRuns.length > 0 ? openRuns : runs.slice(-1);
-  const run = visibleRuns.find((item) => item.job.jobId === pickedRunId) ?? visibleRuns.at(-1);
+  const run = visibleRuns.find((item) => item.job.jobId === pickedRunId)
+    ?? visibleRuns.find((item) => pendingArticle(item))
+    ?? visibleRuns.find((item) => item.job.targets.some((target) => item.states[target.id]?.state === "running"))
+    ?? visibleRuns.at(-1);
   const targets = run?.job.targets ?? [];
   const refOf = (targetId: string): DeliveryTargetRef => ({ runId: run?.job.jobId ?? "", targetId });
   const publishedTargets = targets.filter((target) => run?.states[target.id]?.state === "published");
@@ -136,6 +141,8 @@ export function SidePanelApp(): ReactNode {
   const current = run ? currentTarget(run, pickedTarget) : undefined;
   const next = current && run?.states[current.id]?.state !== "stopped" ? current : undefined;
   const nextState = next ? run?.states[next.id] : undefined;
+  const saveWait = run && next && nextState?.state === "draft-ready" ? articleSaveWait(runs, run, next) : undefined;
+  const interrupted = run?.paused ? pendingArticle(run) : undefined;
   const waitingTargets = targets.filter(
     (target) =>
       target.id !== next?.id && !isTargetDone(run?.states[target.id]) && run?.states[target.id]?.state !== "stopped",
@@ -212,7 +219,8 @@ export function SidePanelApp(): ReactNode {
         <div>
           {visibleRuns.map((item) => {
             const picked = item === run;
-            const done = item.job.targets.filter((target) => isTargetDone(item.states[target.id])).length;
+            const done = item.job.targets.filter((target) => isTargetDone(item.states[target.id]) ||
+              (target.channel === "x-article" && item.states[target.id]?.state === "draft-ready")).length;
             return (
               <button
                 key={item.job.jobId}
@@ -252,7 +260,21 @@ export function SidePanelApp(): ReactNode {
           })}
 
           {run.paused ? (
-            <div className="zp-sp-focus-card">{t("dist.paused")}</div>
+            <div className="zp-sp-focus-card">
+              {t("dist.paused")}
+              {interrupted && (
+                <div>
+                  <p>{t("dist.saveInterrupted", { name: targetName(interrupted) })}</p>
+                  <button
+                    type="button"
+                    className="zp-link-btn"
+                    onClick={() => void update({ type: "SKIP_TARGET", ref: refOf(interrupted.id) })}
+                  >
+                    {t("sp.skipChannel")}
+                  </button>
+                </div>
+              )}
+            </div>
           ) : allDone ? (
             <div className="zp-sp-focus-card">
               <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ok)", marginBottom: 6 }}>
@@ -273,22 +295,22 @@ export function SidePanelApp(): ReactNode {
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                 <ChannelBrandIcon familyOrChannel={next.channel} size="sm" />
                 <span style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)" }}>
-                  {t("sp.nextLabel", { cur: finishedCount + 1, total: targets.length })}
+                  {t("sp.nextLabel", { cur: targets.indexOf(next) + 1, total: targets.length })}
                 </span>
               </div>
               <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 6 }}>
                 {nextState?.state === "draft-ready"
-                  ? t("sp.nextTitle", { name: targetName(next) })
+                  ? t(next.channel === "x-article" ? "dist.savedArticleTitle" : "sp.nextTitle", { name: targetName(next) })
                   : nextState?.state === "running"
                     ? t("dist.runFillingTitle", { name: targetName(next) })
                     : t("dist.runQueuedTitle", { name: targetName(next) })}
               </div>
               <div style={{ fontSize: 13.5, color: "var(--zp-ink-2)", marginBottom: 16 }}>
                 {nextState?.state === "draft-ready"
-                  ? t("sp.nextDesc")
+                  ? saveWait ? waitText(saveWait, t) : t("sp.nextDesc")
                   : nextState?.state === "queued"
                     ? waitText(nextState.waitingOn, t)
-                    : t("dist.pasteHint")}
+                    : nextState?.state === "running" ? progressText(next, nextState, t) : null}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {nextState?.state === "draft-ready" ? (
@@ -297,6 +319,7 @@ export function SidePanelApp(): ReactNode {
                       type="button"
                       className="zp-cta"
                       style={{ width: "100%" }}
+                      disabled={Boolean(saveWait)}
                       onClick={() => void update({ type: "FOCUS_TARGET_TAB", ref: refOf(next.id) })}
                     >
                       {t("sp.openTab", { name: targetName(next) })}
@@ -343,6 +366,7 @@ export function SidePanelApp(): ReactNode {
                   <button
                     type="button"
                     className="zp-link-btn accent"
+                    disabled={Boolean(articleSaveWait(runs, run, target))}
                     aria-label={t("sp.openTab", { name: targetName(target) })}
                     onClick={() => {
                       const ref = refOf(target.id);
@@ -350,12 +374,12 @@ export function SidePanelApp(): ReactNode {
                       void update({ type: "FOCUS_TARGET_TAB", ref });
                     }}
                   >
-                    {t("dist.statusReady")} ↗
+                    {t(target.channel === "x-article" ? "dist.savedArticle" : "dist.statusReady")} ↗
                   </button>
                 ) : (
                   <span>
                     {st?.state === "queued" ? waitText(st.waitingOn, t)
-                      : st?.state === "running" ? t("dist.statusRunning", { done: st.uploaded, total: st.total }) : ""}
+                      : st?.state === "running" ? progressText(target, st, t) : ""}
                   </span>
                 )}
               </div>
@@ -396,9 +420,9 @@ export function SidePanelApp(): ReactNode {
                   </button>}
                   {isMismatch && !run.job.automatic ? (
                     <>
-                      <button type="button" className="zp-link-btn" onClick={() => retry(true)}>
+                      {target.channel !== "x-article" && <button type="button" className="zp-link-btn" onClick={() => retry(true)}>
                         {t("sp.useCurrentAccount")}
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         className="zp-link-btn"

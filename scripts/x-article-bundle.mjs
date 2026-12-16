@@ -266,5 +266,5 @@ export function createArticleFixture(session) {
       await send({ type: "END_DELIVERY", runId: delivery.jobId });
     }
   }
-  return { mount, verify };
+  return { mount, verify, violations };
 }

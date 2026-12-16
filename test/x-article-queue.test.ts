@@ -5,6 +5,8 @@ import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
 import { AdapterStopError, getComposerAdapter } from "../src/adapters/registry.ts";
 import { currentTarget, enqueueJob, nextFillable, pauseDelivery, withWaitReasons } from "../src/core/delivery-run.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
+import { progressText, waitText } from "../src/ui/delivery-text.ts";
+import { formatMessage } from "../src/ui/i18n.ts";
 
 const url = "https://x.com/compose/articles/edit/1234";
 const ready = { state: "draft-ready", draftUrl: url, activeHandle: "alice", tabId: 1 } as const;
@@ -106,8 +108,14 @@ test("a prior article shows its actual progress to every waiting account, includ
     assert.equal(state.waitingOn?.handle, "cityhall");
     assert.equal(state.waitingOn?.uploaded, 3);
     assert.equal(state.waitingOn?.total, 10);
+    assert.match(waitText(state.waitingOn, formatMessage.bind(null, "zh-Hans")), /@cityhall.*3\/10/);
   }
   assert.equal(nextFillable(runs), undefined);
+  const target = job.targets[1];
+  assert.ok(target);
+  const t = formatMessage.bind(null, "en");
+  assert.equal(waitText(undefined, t), t("dist.statusQueued"));
+  assert.equal(progressText(target, { state: "running", total: 10, uploaded: 9 }, t), t("dist.checkingSave"));
 });
 
 test("restarting an identical article preserves saved URLs, but changed content, accounts and scopes cannot reuse them", () => {

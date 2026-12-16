@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { createElement } from "react";
 import ts from "typescript";
+import { createArticleFixture } from "../scripts/x-article-bundle.mjs";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
@@ -53,35 +54,21 @@ async function waitUntil<T>(
   throw new Error("Timed out waiting for UI condition.");
 }
 
-function mountSimulatedXPage(win: Window, state: { active: string }, url: string): void {
+function mountSimulatedXPage(
+  win: Window,
+  state: { active: string },
+  url: string,
+  articles: ReturnType<typeof createArticleFixture>,
+): void {
   win.happyDOM.setURL(url);
-  const onArticles = url.includes("/compose/articles");
   const onPost = url.includes("/compose/post");
-
-  const navHtml = onArticles
-    ? `<a data-testid="AppTabBar_Profile_Link" href="/profile"></a>`
-    : [
-        `<a data-testid="AppTabBar_Profile_Link" href="/${state.active}"></a>`,
-        '<button type="button" data-testid="SideNav_AccountSwitcher_Button">',
-        `<div data-testid="UserAvatar-Container-${state.active}"></div></button>`,
-      ].join("");
-
-  const bodyEditorHtml = onArticles
-    ? [
-        '<textarea placeholder="Add a title" name="Article Title"></textarea>',
-        '<div class="DraftEditor-root"><div class="DraftEditor-editorContainer">',
-        '<div class="public-DraftEditor-content" contenteditable="true" role="textbox">',
-        '<div data-contents="true"><div data-block="true" data-key="b0"><span data-offset-key="b0-0-0"><span data-text="true"></span></span></div></div>',
-        "</div></div></div>",
-        '<button type="button" id="toolbar-insert" aria-label="Insert">Insert</button>',
-        '<input data-testid="fileInput" type="file" accept="image/png,image/jpeg" />',
-        '<div role="status">Saved</div>',
-      ].join("")
-    : onPost
-      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div><input data-testid="fileInput" type="file" accept="image/*" multiple>'
-      : "";
-
-  win.document.body.innerHTML = `${navHtml}${bodyEditorHtml}<div id="layers"></div>`;
+  win.document.body.innerHTML = [
+    '<a data-testid="AppTabBar_Profile_Link" href="/' + state.active + '"></a>',
+    '<button type="button" data-testid="SideNav_AccountSwitcher_Button">',
+    '<div data-testid="UserAvatar-Container-' + state.active + '"></div></button>',
+    onPost ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div><input data-testid="fileInput" type="file" accept="image/*" multiple>' : "",
+    '<div id="layers"></div>',
+  ].join("");
 
   if (onPost) {
     const input = win.document.querySelector("input");
@@ -97,100 +84,6 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
       event.preventDefault();
       tweetBox.textContent = `${state.active}: ${txt}`;
     });
-  }
-
-  if (onArticles) {
-    const editor = win.document.querySelector(".public-DraftEditor-content");
-    const contents = win.document.querySelector("[data-contents='true']");
-    if (editor instanceof win.HTMLElement && contents instanceof win.HTMLElement) {
-      let internalSelectedBlock = contents.firstElementChild;
-      let seq = 1;
-      const makeBlock = (tag: string, textContent: string) => {
-        const key = `b${seq++}`;
-        const wrapper = win.document.createElement("div");
-        wrapper.setAttribute("data-block", "true");
-        wrapper.setAttribute("data-tag", tag);
-        const span = win.document.createElement("span");
-        span.setAttribute("data-offset-key", `${key}-0-0`);
-        const leaf = win.document.createElement("span");
-        leaf.setAttribute("data-text", "true");
-        leaf.textContent = textContent;
-        span.appendChild(leaf);
-        wrapper.appendChild(span);
-        return wrapper;
-      };
-      const syncSel = (): void => {
-        if (win.document.activeElement !== editor) return;
-        const sel = win.getSelection();
-        if (!sel || sel.rangeCount === 0) return;
-        const anchor = sel.anchorNode;
-        if (!anchor || anchor.nodeType !== win.Node.TEXT_NODE) return;
-        const blk = anchor.parentElement?.closest('[data-block="true"]');
-        if (blk && contents.contains(blk)) internalSelectedBlock = blk;
-      };
-      editor.addEventListener("mouseup", syncSel);
-      editor.addEventListener("keyup", syncSel);
-      Object.defineProperty(win.document, "execCommand", {
-        configurable: true,
-        value: (cmd: string) => {
-          syncSel();
-          const sel = win.getSelection();
-          if (!sel || sel.rangeCount === 0) return false;
-          if (cmd === "delete") {
-            sel.getRangeAt(0).deleteContents();
-            return true;
-          }
-          return false;
-        },
-      });
-      editor.addEventListener("paste", (event) => {
-        if (!(event instanceof win.ClipboardEvent) || !event.clipboardData) return;
-        if (event.clipboardData.files.length > 0) {
-          event.preventDefault();
-          return;
-        }
-        const html = event.clipboardData.getData("text/html");
-        if (!html) return;
-        event.preventDefault();
-        contents.innerHTML = "";
-        const tmp = win.document.createElement("div");
-        tmp.innerHTML = html;
-        for (const el of Array.from(tmp.children)) {
-          contents.appendChild(makeBlock(el.tagName.toLowerCase(), (el.textContent ?? "").trim()));
-        }
-        internalSelectedBlock = contents.firstElementChild;
-      });
-      const insertBtn = win.document.getElementById("toolbar-insert");
-      insertBtn?.addEventListener("click", () => {
-        if (insertBtn instanceof win.HTMLElement) insertBtn.focus();
-        const layers = win.document.getElementById("layers");
-        if (!layers) return;
-        layers.innerHTML =
-          '<div role="menu"><div role="menuitem">Media<input id="inline-upload" type="file" accept="image/*" /></div></div>';
-        const inlineInput = win.document.getElementById("inline-upload");
-        if (inlineInput instanceof win.HTMLInputElement) {
-          inlineInput.addEventListener("change", () => {
-            const uploaded = inlineInput.files?.[0];
-            if (!uploaded) return;
-            const fig = win.document.createElement("figure");
-            fig.setAttribute("data-block", "true");
-            const img = win.document.createElement("img");
-            img.alt = uploaded.name;
-            fig.appendChild(img);
-            const target = internalSelectedBlock ?? contents.firstElementChild;
-            if (target && target.parentNode === contents) {
-              if ((target.textContent ?? "").trim() === "") {
-                contents.replaceChild(fig, target);
-              } else {
-                contents.insertBefore(fig, target.nextSibling);
-              }
-              internalSelectedBlock = fig;
-            }
-            layers.innerHTML = "";
-          });
-        }
-      });
-    }
   }
 
   const layers = win.document.getElementById("layers");
@@ -216,15 +109,16 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
           ].join("");
           win.document.querySelector('[data-testid="confirmationSheetConfirm"]')?.addEventListener("click", () => {
             state.active = "cityhall";
-            mountSimulatedXPage(win, state, "https://x.com/home");
+            mountSimulatedXPage(win, state, "https://x.com/home", articles);
           });
         } else if (handle) {
           state.active = handle;
-          mountSimulatedXPage(win, state, "https://x.com/home");
+          mountSimulatedXPage(win, state, "https://x.com/home", articles);
         }
       });
     }
   });
+  articles.mount(win, url);
 }
 
 function mountSimulatedSubstackPage(win: Window, url: string): void {
@@ -312,6 +206,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
 
   const xState: { active: string } = { active: "alice" };
   const currentX = (): string => xState.active;
+  const articles = createArticleFixture(xState);
+  const readbacks: string[] = [];
   const tabs = new Map<number, Window>();
   let nextTabId = 500;
 
@@ -513,13 +409,14 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         },
       },
       tabs: {
-        create: async (props: { readonly url: string }) => {
+        create: async (props: { readonly url: string; readonly active?: boolean }) => {
+          if (props.active === false && props.url.includes("/compose/articles/edit/")) readbacks.push(props.url);
           const id = nextTabId++;
           const tabWin = new Window({ url: props.url });
           if (props.url.includes("substack.com")) {
             mountSimulatedSubstackPage(tabWin, props.url);
           } else {
-            mountSimulatedXPage(tabWin, xState, props.url);
+            mountSimulatedXPage(tabWin, xState, props.url, articles);
           }
           tabs.set(id, tabWin);
           return { id, windowId: 1, status: "complete", url: tabWin.location.href };
@@ -537,7 +434,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
             if (props.url.includes("substack.com")) {
               mountSimulatedSubstackPage(tabWin, props.url);
             } else {
-              mountSimulatedXPage(tabWin, xState, props.url);
+              mountSimulatedXPage(tabWin, xState, props.url, articles);
             }
           }
           return { id, windowId: 1, status: "complete", url: tabWin.location.href };
@@ -724,15 +621,29 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
 
     const xArticleTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/articles"));
     assert.ok(xArticleTab, "X Article tab opened and filled under @cityhall");
+    assert.deepEqual(articles.violations, []);
+    assert.ok(readbacks.includes(xArticleTab.location.href), "X article was checked in a fresh tab before the switch");
+    const xTitle = xArticleTab.document.querySelector('[data-article-part="title"]');
+    assert.ok(xTitle instanceof xArticleTab.HTMLTextAreaElement);
+    assert.equal(xTitle.value, seededDrafts.find((draft) => draft.id === "event-story")?.title);
+    assert.ok(xArticleTab.document.querySelector('[data-article-part="cover"] img'));
     const xDraftBlocks = Array.from(
-      xArticleTab.document.querySelector("[data-contents='true']")?.children ?? [],
-    ).map((el) => (el.tagName.toLowerCase() === "figure" ? "figure" : "text"));
-    assert.equal(
-      xDraftBlocks[0],
-      "text",
-      "X Articles Draft.js keeps opening prose above inline figures rather than stacking figures at index 0",
-    );
+      xArticleTab.document.querySelector('[data-article-part="body"]')?.children ?? [],
+    ).map((el) => el.querySelector("img") ? "figure" : "text");
+    assert.equal(xDraftBlocks[0], "text", "X keeps opening prose above inline figures");
     assert.equal(xDraftBlocks.filter((k) => k === "figure").length, 2);
+    const run = (await runner.getRuns()).at(-1);
+    const articleTarget = run?.job.targets.find((target) => target.channel === "x-article");
+    assert.ok(run && articleTarget);
+    const savedArticle = run.states[articleTarget.id];
+    assert.equal(savedArticle?.state, "draft-ready");
+    assert.equal(savedArticle.activeHandle, "cityhall");
+    assert.equal(savedArticle.draftUrl, xArticleTab.location.href);
+    assert.deepEqual(
+      Array.from(xArticleTab.document.querySelectorAll('[data-article-part="body"] textarea'),
+        (caption) => caption instanceof xArticleTab.HTMLTextAreaElement ? caption.value : ""),
+      ["开场演示", "七组参与者"],
+    );
 
     const xPostTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/post"));
     assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post up front without waiting for publish");
@@ -797,6 +708,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.equal(resumed?.paused, false);
     assert.equal(resumed?.job.targets.filter((target) => target.expectedHandle === "alice").length, 1);
     assert.ok(Object.values(resumed.states).some((state) => state.state === "published"));
+    assert.deepEqual(articles.violations, []);
   } finally {
     await runner.settled().catch(() => {});
     studioRoot.unmount();
