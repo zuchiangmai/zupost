@@ -6,6 +6,7 @@ export interface CityDraftSource {
   readonly draftId: string;
   readonly scope: string;
   readonly revision: number;
+  readonly entityId?: string;
   readonly owner?: "me" | "city" | "delegated";
   readonly edition?: "manuscript" | "story";
   readonly lang?: string;
@@ -19,6 +20,7 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     draftId: draft.id,
     scope,
     revision: draft.updatedAt,
+    ...(draft.entityId ? { entityId: draft.entityId } : {}),
     ...(draft.owner ? { owner: draft.owner } : {}),
     ...(draft.edition ? { edition: draft.edition } : {}),
     ...(draft.lang ? { lang: draft.lang } : {}),
@@ -32,6 +34,7 @@ export function canReopenCityEdit(
   session: CityScope,
 ): boolean {
   return Boolean(source && source.scope === cityScopeKey(session) && source.draftId === draft.id &&
+    source.owner === draft.owner && source.entityId === draft.entityId &&
     source.edition === draft.edition && source.lang === draft.lang && source.revision === draft.updatedAt);
 }
 
@@ -66,6 +69,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
   const available = new Map((draft.assets ?? []).map((a) => [a.cid, a]));
   const html: string[] = [];
   let cover: AssetRef | undefined;
+  let missingMedia = false;
   for (const block of draft.articleBlocks ?? []) {
     const text = escaped(block.text ?? "").replaceAll("\n", "<br>");
     const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
@@ -87,7 +91,11 @@ export function cityArticleContent(draft: CityDraftSummary) {
       case "image":
         for (const cid of block.assetCids ?? []) {
           const asset = available.get(cid);
-          if (!asset || !asset.mime.toLowerCase().startsWith("image/")) continue;
+          if (!asset) {
+            missingMedia = true;
+            continue;
+          }
+          if (!asset.mime.toLowerCase().startsWith("image/")) continue;
           media.set(cid, asset);
           if (asset.fromRef) sources.add(asset.fromRef);
           if (block.cover && !cover) {
@@ -111,6 +119,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
   }
   return {
     bodyHtml: html.join(""),
+    missingMedia,
     assets: [...media.values()],
     sourceRefs: [...sources],
     ...(cover ? { cover } : {}),

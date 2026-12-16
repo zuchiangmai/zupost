@@ -113,11 +113,17 @@ test("manual Medium fill tolerates an unavailable menu but rejects a verified di
     for (const menu of ["", mediumMenu.replace("alice", "bob")]) {
       win.document.body.innerHTML = menu + '<div contenteditable="true"></div>';
       let writes = 0;
-      win.document.querySelector('[contenteditable]')?.addEventListener("paste", () => writes++);
+      const editor = win.document.querySelector('[contenteditable]');
+      assert.ok(editor);
+      editor.addEventListener("paste", (event) => {
+        writes++;
+        if (event instanceof win.ClipboardEvent) editor.textContent = event.clipboardData?.getData("text/plain") ?? "";
+      });
       const result = await evaluateInPage(win, injectMediumArticleMainWorld.toString(), [
         { ...article, automatic: false },
       ]);
       assert.equal(writes, menu ? 0 : 1);
+      assert.equal(editor.textContent, menu ? "" : article.plainText);
       assert.ok(result && typeof result === "object" && "ok" in result);
       assert.equal(result.ok, !menu);
       assert.equal("activeHandle" in result, false);

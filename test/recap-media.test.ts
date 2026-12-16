@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { AssetRef, PublishJob } from "../src/contracts/composer.ts";
+import { resolveDeliveryForChannel } from "../src/core/format-engine.ts";
 import { prepareSlideImages } from "../src/core/recap-media.ts";
 import { resolveSlideVisualUrl } from "../src/core/deck-article.ts";
 import { localMediaCacheUrl, resolveMaterialPreviewUrl } from "../src/core/pol-bridge.ts";
@@ -22,6 +23,7 @@ const job: PublishJob = {
   work: {
     kind: "article", title: "Story", cleanHtml: "<p>Hello</p>", plainText: "Hello", links: [],
     cover: slide,
+    deckSections: [{ slide: 1, timeMs: 0, text: "Hello", imageCid: slide.cid, imageMime: slide.mime }],
     figures: [{ asset: photo, blockIndex: 0, gallery: [slide], caption: "Talk" }],
     shortSegments: [{ text: "Hello", media: [slide] }],
   },
@@ -44,6 +46,12 @@ test("one SVG becomes one local PNG across every placement and override while re
   assert.equal(prepared.work.shortSegments?.[0]?.media[0]?.cid, "png-1");
   assert.equal(prepared.overrides?.x?.extraAssets?.[0]?.cid, "png-1");
   assert.deepEqual(prepared.overrides?.x?.excludedCids, ["png-1"]);
+  assert.equal(prepared.work.deckSections?.[0]?.imageCid, "png-1");
+  assert.equal(prepared.work.deckSections?.[0]?.imageMime, "image/png");
+  assert.ok(prepared.overrides?.x);
+  const delivery = resolveDeliveryForChannel("x", prepared.work, { override: prepared.overrides.x });
+  assert.equal(delivery.kind, "thread");
+  assert.deepEqual(delivery.segments.flatMap((segment) => segment.media.map((asset) => asset.cid)), [photo.cid]);
   assert.equal(slide.mime, "image/svg+xml");
 });
 

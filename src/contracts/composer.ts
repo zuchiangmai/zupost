@@ -76,6 +76,13 @@ export interface CityArticleBlock {
   readonly assetCids?: readonly string[];
 }
 
+export interface CityDraftTarget {
+  readonly platform: string;
+  readonly owner: "me" | "city" | "delegated";
+  readonly holder?: string;
+  readonly account: string;
+}
+
 export interface CityDraftSummary {
   readonly autoFill?: {
     readonly bot: string;
@@ -83,6 +90,8 @@ export interface CityDraftSummary {
     readonly revision: string;
     readonly received: number;
   };
+  readonly segments?: readonly { readonly text: string; readonly assetCids: readonly string[] }[];
+  readonly targets?: readonly CityDraftTarget[];
   readonly id: string;
   readonly format: "article" | "short";
   readonly title: string;
@@ -387,6 +396,7 @@ export interface DeliveryTarget {
 
 export interface PublishJob {
   readonly automatic?: { readonly rule: string; readonly tab: number };
+  readonly sourceRevision?: number;
   readonly jobId: string;
   readonly origin: JobOrigin;
   readonly surface?: ExtensionSurface;
@@ -413,6 +423,8 @@ export interface PreflightIssue {
   readonly code:
     | "account-mismatch"
     | "not-signed-in"
+    | "missing-account"
+    | "media-limit"
     | "missing-subtarget"
     | "missing-visual"
     | "length-limit"
@@ -444,7 +456,13 @@ export interface DeliveryWait {
 export type ChannelRunState =
   | { readonly state: "queued"; readonly waitingOn?: DeliveryWait }
   | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number }
-  | { readonly state: "draft-ready"; readonly draftUrl: string; readonly tabId: number; readonly activeHandle?: string }
+  | {
+      readonly state: "draft-ready";
+      readonly draftUrl: string;
+      readonly tabId: number;
+      readonly activeHandle?: string;
+      readonly composerDigest?: string;
+    }
   | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string; readonly activeHandle?: string }
   | { readonly state: "skipped" }
   | {
@@ -514,7 +532,7 @@ export interface ComposerAdapter {
   readonly maxMediaPerSegment?: number;
   readonly preferredAspect?: AspectSlot;
   fillDraft(ctx: ComposerContext): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }>;
-  switchAccount?(tabId: number, handle: string): Promise<boolean>;
+  switchAccount?(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean>;
   matchPublishedUrl?(url: string): string | undefined;
 }
 

@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { CityIdentitySession } from "../contracts/composer.ts";
+import type { CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
@@ -22,7 +22,7 @@ import {
   subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
 } from "../core/pol-bridge.ts";
-import { buildRichClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
+import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { targetName, waitText } from "./delivery-text.ts";
@@ -32,6 +32,7 @@ export function SidePanelApp(): ReactNode {
   const { toggleLocale, t } = useLocale();
 
   const [runs, setRuns] = useState<readonly ActiveDeliveryRun[]>([]);
+  const [pickedTarget, setPickedTarget] = useState<DeliveryTargetRef>();
   const [pickedRunId, setPickedRunId] = useState<string>("");
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
   const [materialCount, setMaterialCount] = useState<number>(0);
@@ -90,9 +91,9 @@ export function SidePanelApp(): ReactNode {
     setTimeout(() => setCopiedId(""), 1800);
   };
 
-  const copyDraft = async (key: string): Promise<void> => {
+  const copyDraft = async (key: string, target: DeliveryTarget): Promise<void> => {
     if (!run) return;
-    const parts = buildRichClipboardParts(run.job.work);
+    const parts = buildTargetClipboardParts(run, target);
     const wrote = await writeRichClipboard(parts.html, parts.plain);
     if (!wrote) {
       setSyncNotice(t("dist.copyFailed"));
@@ -132,7 +133,7 @@ export function SidePanelApp(): ReactNode {
   const publishedTargets = targets.filter((target) => run?.states[target.id]?.state === "published");
   const finishedCount = targets.filter((target) => isTargetDone(run?.states[target.id])).length;
   const stoppedTargets = targets.filter((target) => run?.states[target.id]?.state === "stopped");
-  const current = run ? currentTarget(run) : undefined;
+  const current = run ? currentTarget(run, pickedTarget) : undefined;
   const next = current && run?.states[current.id]?.state !== "stopped" ? current : undefined;
   const nextState = next ? run?.states[next.id] : undefined;
   const waitingTargets = targets.filter(
@@ -250,7 +251,9 @@ export function SidePanelApp(): ReactNode {
             );
           })}
 
-          {allDone ? (
+          {run.paused ? (
+            <div className="zp-sp-focus-card">{t("dist.paused")}</div>
+          ) : allDone ? (
             <div className="zp-sp-focus-card">
               <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ok)", marginBottom: 6 }}>
                 {t("dist.doneKicker")}
@@ -312,7 +315,7 @@ export function SidePanelApp(): ReactNode {
                   type="button"
                   className="zp-link-btn"
                   style={{ width: "100%" }}
-                  onClick={() => void copyDraft(`draft-${next.id}`)}
+                  onClick={() => void copyDraft(`draft-${next.id}`, next)}
                 >
                   {copiedId === `draft-${next.id}` ? t("sp.copied") : t("dist.copyFallback")}
                 </button>
@@ -328,7 +331,7 @@ export function SidePanelApp(): ReactNode {
             </div>
           ) : null}
 
-          {waitingTargets.map((target) => {
+          {!run.paused && waitingTargets.map((target) => {
             const st = run.states[target.id];
             return (
               <div key={target.id} className="zp-sp-muted-row">
@@ -336,18 +339,30 @@ export function SidePanelApp(): ReactNode {
                   <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
                   <span>{targetName(target)}</span>
                 </span>
-                <span>
-                  {st?.state === "queued"
-                    ? waitText(st.waitingOn, t)
-                    : st?.state === "running"
-                      ? t("dist.statusRunning", { done: st.uploaded, total: st.total })
-                      : t("dist.statusReady")}
-                </span>
+                {st?.state === "draft-ready" ? (
+                  <button
+                    type="button"
+                    className="zp-link-btn accent"
+                    aria-label={t("sp.openTab", { name: targetName(target) })}
+                    onClick={() => {
+                      const ref = refOf(target.id);
+                      setPickedTarget(ref);
+                      void update({ type: "FOCUS_TARGET_TAB", ref });
+                    }}
+                  >
+                    {t("dist.statusReady")} ↗
+                  </button>
+                ) : (
+                  <span>
+                    {st?.state === "queued" ? waitText(st.waitingOn, t)
+                      : st?.state === "running" ? t("dist.statusRunning", { done: st.uploaded, total: st.total }) : ""}
+                  </span>
+                )}
               </div>
             );
           })}
 
-          {stoppedTargets.map((target) => {
+          {!run.paused && stoppedTargets.map((target) => {
             const st = run.states[target.id];
             const isMismatch = st?.state === "stopped" && st.code === "account-mismatch";
             const retry = (ignoreExpectedHandle: boolean): void => {
@@ -407,7 +422,7 @@ export function SidePanelApp(): ReactNode {
                   <button
                     type="button"
                     className="zp-link-btn"
-                    onClick={() => void copyDraft(`stopped-${target.id}`)}
+                    onClick={() => void copyDraft(`stopped-${target.id}`, target)}
                   >
                     {copiedId === `stopped-${target.id}` ? t("sp.copied") : t("dist.copyFallback")}
                   </button>

@@ -5,7 +5,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { createElement } from "react";
-import { createRoot } from "react-dom/client";
 import ts from "typescript";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
@@ -79,12 +78,17 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
         '<div role="status">Saved</div>',
       ].join("")
     : onPost
-      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div>'
+      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div><input data-testid="fileInput" type="file" accept="image/*" multiple>'
       : "";
 
   win.document.body.innerHTML = `${navHtml}${bodyEditorHtml}<div id="layers"></div>`;
 
   if (onPost) {
+    const input = win.document.querySelector("input");
+    input?.addEventListener("change", () => {
+      const images = Array.from(input.files ?? [], () => '<img src="slide.png">').join("");
+      input.insertAdjacentHTML("afterend", '<div data-testid="attachments">' + images + '</div>');
+    });
     const tweetBox = win.document.querySelector('[data-testid="tweetTextarea_0"]');
     tweetBox?.addEventListener("paste", (event) => {
       if (!(event instanceof win.ClipboardEvent) || !event.clipboardData) return;
@@ -228,6 +232,7 @@ function mountSimulatedSubstackPage(win: Window, url: string): void {
   win.document.body.innerHTML = [
     '<a href="/publish/home">Dashboard</a>',
     '<textarea placeholder="Title"></textarea>',
+    '<input type="file" id="cover-file" accept="image/*">',
     '<textarea placeholder="Add a subtitle"></textarea>',
     '<div class="ProseMirror" contenteditable="true" role="textbox"></div>',
   ].join("");
@@ -455,6 +460,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         return { ok: true, runs: await runner.retryTarget(req.ref) };
       case "FOCUS_TARGET_TAB":
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "PAUSE_DELIVERY":
+        return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":
         return { ok: true, runs: await runner.endRun(req.runId) };
       default:
@@ -555,6 +562,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     import("../src/ui/SidePanelApp.tsx"),
   ]);
 
+  const { createRoot } = await import("react-dom/client");
   const studioRoot = createRoot(studioHost);
   const sidePanelRoot = createRoot(sidePanelHost);
 
@@ -657,6 +665,40 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     if (shortFmtBtn instanceof HTMLElement) shortFmtBtn.click();
 
     await sleep(30);
+    const preview = studioHost.querySelector(".zp-pc-textarea");
+    assert.ok(preview instanceof HTMLTextAreaElement);
+    const original = preview.value;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    assert.ok(setter);
+    preview.focus();
+    setter.call(preview, "Only for Alice");
+    preview.dispatchEvent(new Event("input", { bubbles: true }));
+    preview.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitUntil(() => Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).some(b => b.textContent === "Reset") ? true : null);
+    const remove = studioHost.querySelector(".zp-attach-rm");
+    assert.ok(remove instanceof HTMLElement);
+    remove.click();
+    const cityRow = accountRows.find(r => r.textContent?.includes("X Article"));
+    assert.ok(cityRow instanceof HTMLElement);
+    cityRow.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    const thread = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "Thread");
+    assert.ok(thread instanceof HTMLElement);
+    thread.click();
+    const cityText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(cityText instanceof HTMLTextAreaElement);
+    assert.equal(cityText.value, original, "a second X account must never inherit Alice's copy");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 3);
+    const article = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "X Article");
+    assert.ok(article instanceof HTMLElement);
+    article.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    aliceRow.click();
+    const aliceText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(aliceText instanceof HTMLTextAreaElement);
+    assert.equal(aliceText.value, "Only for Alice");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 2);
+
     const prepareCta = studioHost.querySelector(".zp-dist-cta-box .zp-cta");
     assert.ok(prepareCta instanceof HTMLElement);
     prepareCta.click();
@@ -696,9 +738,12 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post up front without waiting for publish");
     assert.match(
       xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "",
-      /^alice:/,
+      /^alice:\s*Only for Alice/,
     );
 
+    const mediaInput = xPostTab.document.querySelector('[data-testid="fileInput"]');
+    assert.ok(mediaInput instanceof xPostTab.HTMLInputElement);
+    assert.equal(mediaInput.files?.length, 2);
     substackTab.happyDOM.setURL("https://zuchiangmai.substack.com/p/offline-mesh");
     xArticleTab.happyDOM.setURL("https://x.com/home");
     xArticleTab.document.body.innerHTML = [
@@ -735,7 +780,23 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.equal(currentX(), "alice", "Focusing @alice draft automatically switches X back from @cityhall to @alice");
 
     const tweetText = xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "";
-    assert.match(tweetText, /^alice:/);
+    assert.match(tweetText, /^alice:\s*Only for Alice/);
+    const pauseButton = await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    assert.ok(pauseButton instanceof HTMLElement);
+    pauseButton.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-cta"));
+    assert.equal((await runner.getRuns()).at(-1)?.paused, true);
+    await waitUntil(() => sidePanelHost.textContent?.includes("Paused.") ? true : null, 5000);
+    assert.equal(sidePanelHost.querySelector(".zp-sp-focus-card .zp-cta"), null);
+    const resume = studioHost.querySelector(".zp-dist-cta-box button.zp-cta");
+    assert.ok(resume instanceof HTMLElement);
+    resume.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    await runner.settled();
+    const resumed = (await runner.getRuns()).at(-1);
+    assert.equal(resumed?.paused, false);
+    assert.equal(resumed?.job.targets.filter((target) => target.expectedHandle === "alice").length, 1);
+    assert.ok(Object.values(resumed.states).some((state) => state.state === "published"));
   } finally {
     await runner.settled().catch(() => {});
     studioRoot.unmount();
@@ -790,6 +851,7 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
   const host = globalThis.document.createElement("div");
   globalThis.document.body.appendChild(host);
   const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+  const { createRoot } = await import("react-dom/client");
   const root = createRoot(host);
 
   try {

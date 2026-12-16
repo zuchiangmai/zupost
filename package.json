@@ -1,6 +1,6 @@
 {
   "name": "zupost",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "Independent multi-platform creator publishing browser extension (WXT MV3 + Tiptap + Loro) bridged with zuchiangmai.com identity and material libraries.",
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "check:gates": "node --experimental-strip-types scripts/check-gates.ts",
     "verify:static": "node --experimental-strip-types scripts/check-gates.ts && tsc --noEmit",
+    "test:bundle": "node --experimental-strip-types scripts/test-x-bundle.mjs",
     "test:click": "node --experimental-strip-types --test test/plugin-ui-clickthrough.test.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "verify": "npm run verify:static && npm test && npm run build"

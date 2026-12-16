@@ -33,6 +33,7 @@ export interface ChannelSessionInfo {
 }
 
 export interface ActiveDeliveryRun {
+  readonly paused?: boolean;
   readonly job: PublishJob;
   readonly startedAt: number;
   readonly tabGroupId?: number;
@@ -48,6 +49,7 @@ export interface DeliveryTargetRef {
 }
 
 export interface StudioHandoffState {
+  readonly scope?: string;
   readonly handoffId: string;
   readonly eventId?: string;
   readonly draftId?: string;
@@ -74,6 +76,7 @@ export type ExtensionRequest =
   | { readonly type: "SKIP_TARGET"; readonly ref: DeliveryTargetRef }
   | { readonly type: "FOCUS_TARGET_TAB"; readonly ref: DeliveryTargetRef }
   | { readonly type: "CONFIRM_TARGET_PUBLISHED"; readonly ref: DeliveryTargetRef; readonly publishedUrl?: string }
+  | { readonly type: "PAUSE_DELIVERY"; readonly runId: string }
   | { readonly type: "END_DELIVERY"; readonly runId: string }
   | { readonly type: "OPEN_CHANNEL_URL"; readonly url: string }
   | { readonly type: "GET_DELIVERIES" }

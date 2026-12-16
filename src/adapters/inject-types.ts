@@ -70,5 +70,6 @@ export interface XAccountMenuResult {
   readonly signedIn: boolean;
   readonly accounts: readonly BrowserDiscoveredAccount[];
   readonly switching: boolean;
+  readonly previousHandle?: string;
   readonly needsHome?: boolean;
 }

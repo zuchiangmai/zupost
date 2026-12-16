@@ -14,7 +14,7 @@ import type {
 } from "../contracts/composer.ts";
 import { fileToBase64, resolveAssetToFile } from "./asset-resolver.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
-import { normalizeHandle } from "./channel-settings.ts";
+import { normalizeHandle, X_HANDLE } from "./channel-settings.ts";
 import { resolveDeliveryForChannel } from "./format-engine.ts";
 
 export function channelToSchedulablePlatform(channel: ChannelId): CitySchedulablePlatform | undefined {
@@ -44,24 +44,16 @@ export function matchSchedulableTargets(
 
   for (const selected of selectedAccounts) {
     const platform = channelToSchedulablePlatform(selected.defaultChannel);
-    if (!platform) continue;
+    if (!platform || (platform === "x" && !X_HANDLE.test(selected.handle.trim()))) continue;
     const wantedHandle = normalizeHandle(selected.handle).toLowerCase();
-    const candidates = schedulableAccounts.filter((item) => item.platform === platform);
-    if (candidates.length === 0) continue;
-
-    const byEntityAndHandle = candidates.find(
-      (item) =>
-        item.entityIds.includes(activeEntityId) &&
-        (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
+    const candidates = schedulableAccounts.filter((item) =>
+      item.entityIds.includes(activeEntityId) && item.platform === platform &&
+      (!wantedHandle || normalizeHandle(item.handle).toLowerCase() === wantedHandle),
     );
-    const byHandle = wantedHandle
-      ? candidates.find((item) => normalizeHandle(item.handle).toLowerCase() === wantedHandle)
-      : undefined;
-    const byEntity = candidates.find((item) => item.entityIds.includes(activeEntityId));
-    const hit = byEntityAndHandle ?? byHandle ?? byEntity;
-    if (!hit) continue;
+    const hit = candidates[0];
+    if (selected.entityId !== activeEntityId || !hit || candidates.length !== 1) continue;
 
-    const dedupeKey = `${hit.platform}::${hit.owner}::${hit.id}`;
+    const dedupeKey = `${hit.platform}::${hit.owner}::${hit.id}::${hit.holder ?? ""}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
@@ -106,7 +98,7 @@ async function resolveScheduleMediaItem(asset: AssetRef): Promise<ServerSchedule
   };
 }
 
-export async function buildServerScheduleRequest(input: {
+interface ScheduleInput {
   readonly session: CityIdentitySession;
   readonly runAt: number;
   readonly title?: string;
@@ -115,7 +107,33 @@ export async function buildServerScheduleRequest(input: {
   readonly work: PublishWork;
   readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly matched: readonly MatchedSchedulableTarget[];
-}): Promise<ServerScheduleRequest> {
+}
+
+export async function buildServerScheduleRequests(input: ScheduleInput): Promise<readonly ServerScheduleRequest[]> {
+  const batches = new Map<string, {
+    matched: MatchedSchedulableTarget[];
+    overrides: ScheduleInput["overrides"];
+  }>();
+  for (const item of input.matched) {
+    const { id, defaultChannel, subtarget } = item.account;
+    const override = input.overrides[id] ?? input.overrides[defaultChannel];
+    const key = JSON.stringify([defaultChannel, subtarget, override ? id : null]);
+    const batch = batches.get(key);
+    if (batch) batch.matched.push(item);
+    else batches.set(key, {
+      matched: [item],
+      overrides: override ? { [defaultChannel]: override } : {},
+    });
+  }
+
+  const requests: ServerScheduleRequest[] = [];
+  for (const batch of batches.values()) {
+    requests.push(await buildServerScheduleRequest({ ...input, ...batch }));
+  }
+  return requests;
+}
+
+export async function buildServerScheduleRequest(input: ScheduleInput): Promise<ServerScheduleRequest> {
   const { session, runAt, title, eventId, sourceRefs, work, overrides, matched } = input;
   const primaryTarget = matched[0];
   const primaryChannel = primaryTarget?.account.defaultChannel ?? "x";

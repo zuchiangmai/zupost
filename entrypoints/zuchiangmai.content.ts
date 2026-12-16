@@ -128,8 +128,26 @@ export default defineContentScript({
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
-        if (parsed.bundle) current = parsed.bundle;
-        if ((parsed.draft?.edition || parsed.drafts?.some((draft) => draft.edition)) && !cityScopeKey(current?.session)) return;
+        if (parsed.bundle) {
+          const incoming = parsed.bundle;
+          if (current && sameCityScope(current.session, incoming.session)) {
+            const viewerName = incoming.session.viewerName || current.session.viewerName;
+            const hydrated = new Map(current.drafts.filter((draft) => draft.deckArticles).map((draft) => [draft.id, draft]));
+            current = {
+              ...incoming,
+              session: { ...incoming.session, ...(viewerName ? { viewerName } : {}) },
+              events: [...new Map([...current.events, ...incoming.events].map((event) => [event.id, event])).values()],
+              drafts: incoming.drafts.map((draft) => {
+                const previous = hydrated.get(draft.id);
+                return previous && previous.updatedAt === draft.updatedAt && !draft.deckArticles && draft.origin === "archive-deck"
+                  ? previous : draft;
+              }),
+            };
+          } else {
+            current = incoming;
+          }
+        }
+        if ((parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
         const approved = current?.drafts.find(item => item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));

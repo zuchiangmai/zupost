@@ -276,3 +276,9 @@ test("parseCityStatePayload and background bridge route server schedule and edit
     else Reflect.deleteProperty(globalThis, "chrome");
   }
 });
+
+test("a different X handle must never inherit the entity's scheduled account", () => {
+  const alice = SELECTED.find(item => item.familyId === "x");
+  assert.ok(alice);
+  assert.equal(matchSchedulableTargets([{ ...alice, handle: "alice" }], SCHEDULABLE, "entity:zcm").length, 0);
+});

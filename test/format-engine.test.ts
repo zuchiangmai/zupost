@@ -7,8 +7,11 @@ import {
   buildVideoPayload,
   computeReverseImageInsertions,
   deriveThreadFromArticle,
+  editThreadSegments,
+  injectCanonicalLinkIntoTail,
   resolveDeliveryForChannel,
   selectBestAspectSource,
+  THREAD_SEPARATOR,
   VIDEO_INLINE_LIMIT_BYTES,
 } from "../src/core/format-engine.ts";
 
@@ -171,4 +174,142 @@ test("short work converts cleanly when targeting x-article or linkedin-article",
     assert.equal(xArt.cover?.cid, "cid-s1");
     assert.equal(xArt.orderedFigures.length, 1);
   }
+});
+
+test("edited and unedited threads remove excluded media even from saved segments and place added media once", () => {
+  const keep = makeAsset("kept", "arc:kept");
+  const removed = makeAsset("removed", "arc:removed");
+  const extra = makeAsset("extra", "arc:extra");
+  const segments = [
+    { text: "First", media: [removed, keep], fromRefs: ["arc:removed", "arc:notes"] },
+    { text: "Second", media: [removed] },
+  ];
+  const short = { kind: "short" as const, segments, tags: [] };
+  const article = { ...SAMPLE_ARTICLE, shortSegments: segments };
+  for (const channel of ["x", "bsky", "threads", "farcaster"]) {
+    for (const work of [short, article]) {
+      for (const edit of [{}, { segments }]) {
+        const delivery = resolveDeliveryForChannel(channel, work, {
+          maxMediaPerSegment: 2,
+          override: {
+            mode: "customized",
+            excludedCids: ["removed"],
+            extraAssets: [extra, keep, removed],
+            ...edit,
+          },
+        });
+        assert.equal(delivery.kind, "thread");
+        assert.deepEqual(delivery.segments.flatMap((s) => s.media.map((m) => m.cid)), ["kept", "extra"]);
+        assert.equal(delivery.sourceRefs.includes("arc:removed"), false);
+        assert.ok(delivery.sourceRefs.includes("arc:notes"));
+        assert.ok(delivery.sourceRefs.includes("arc:extra"));
+      }
+    }
+  }
+  assert.equal(segments[0]?.media.length, 2);
+});
+
+test("edited threads split again after a long edit, preserving text, attachment position and the final link", () => {
+  const first = "A".repeat(263) + "🙂".repeat(16);
+  const last = "B".repeat(250);
+  const url = "https://example.org/p/demo";
+  const segments = [
+    { text: "1/2 " + first, media: [makeAsset("a", "arc:a")] },
+    { text: "2/2 " + last, media: [makeAsset("b", "arc:b")] },
+  ];
+  const short = { kind: "short" as const, segments, tags: [] };
+  for (const work of [short, SAMPLE_ARTICLE]) {
+    const delivery = resolveDeliveryForChannel("x", work, {
+      maxSegmentChars: 280,
+      override: { mode: "customized", segments, tags: ["Zuzalu"], appendCanonicalFrom: "substack" },
+      canonicalUrl: url,
+    });
+    assert.equal(delivery.kind, "thread");
+    assert.ok(delivery.segments.length >= 3);
+    for (const [i, segment] of delivery.segments.entries()) {
+      const suffix = i === delivery.segments.length - 1 ? " #Zuzalu" : "";
+      assert.ok(segment.text.length + suffix.length <= 280);
+      assert.doesNotMatch(segment.text, /[\uD800-\uDFFF]/u);
+    }
+    assert.ok(delivery.segments.at(-1)?.text.includes(url));
+    assert.equal(delivery.segments[0]?.media[0]?.cid, "a");
+    assert.ok(delivery.segments.some((seg) => seg.text.includes("BBB") && seg.media[0]?.cid === "b"));
+    assert.equal(delivery.segments.map((seg) => seg.text.replace(/^\d+\/\d+ /, "")).join("").startsWith(first + last), true);
+  }
+});
+
+test("removing an article image also removes gallery copies and raw HTML while retaining adjacent pictures", () => {
+  const removed = makeAsset("hidden-image", "arc:hidden");
+  const keep = makeAsset("kept", "arc:kept");
+  const extra = makeAsset("extra", "arc:extra");
+  const work = {
+    ...SAMPLE_ARTICLE, cover: removed,
+    figures: [
+      { asset: removed, blockIndex: 0, gallery: [keep], caption: "Hidden caption" },
+      { asset: extra, blockIndex: 1, gallery: [removed] },
+    ],
+  };
+  const override = {
+    mode: "customized" as const,
+    bodyHtml: '<p>Body<img data-cid="hidden-image" src="blob:hidden-image"></p>',
+    excludedCids: ["hidden-image"],
+    extraAssets: [extra, removed, makeAsset("new", "arc:new")],
+  };
+  const article = buildArticlePayload(work, override);
+  assert.equal(article.cover, undefined);
+  assert.doesNotMatch(JSON.stringify(article), /hidden-image|Hidden caption/);
+  assert.deepEqual(article.inlineFigures.map((f) => f.asset.cid), ["kept", "extra", "new"]);
+  assert.deepEqual(article.orderedFigures.map((f) => f.asset.cid), ["kept", "extra", "new"]);
+  assert.deepEqual(article.sourceRefs, ["arc:kept", "arc:extra", "arc:new"]);
+  const fromShort = buildArticlePayload({
+    kind: "short", segments: [{ text: "Body", media: [removed, keep] }], tags: [],
+  }, override);
+  assert.doesNotMatch(JSON.stringify(fromShort), /hidden-image/);
+  assert.equal(fromShort.cover?.cid, "kept");
+  assert.deepEqual(fromShort.inlineFigures.map((f) => f.asset.cid), ["extra", "new"]);
+});
+
+test("media exclusions happen before segment limits and X reserves room for trailing tags", () => {
+  const tags = ["Zuzalu", "ZuChiangMai"];
+  const media = ["a", "b", "c"].map((cid) => makeAsset(cid, "arc:" + cid));
+  const segments = [{ text: "a".repeat(271), media }];
+  const result = resolveDeliveryForChannel("x", { kind: "short", segments, tags }, {
+    maxSegmentChars: 280, maxMediaPerSegment: 2, override: { mode: "customized", excludedCids: ["a"] },
+  });
+  assert.equal(result.kind, "thread");
+  assert.deepEqual(result.segments.flatMap((s) => s.media.map((m) => m.cid)), ["b", "c"]);
+  const sent = result.segments.at(-1)?.text + " #Zuzalu #ZuChiangMai";
+  assert.ok(sent.length <= 280);
+});
+
+test("typing one character in a thread keeps every post and its own pictures", () => {
+  const segments = Array.from({ length: 13 }, (_, i) => ({
+    text: String(i + 1) + "/13 Section " + i,
+    media: [makeAsset("pic-" + i, "arc:" + i)],
+  }));
+  const text = segments.map((seg) => seg.text).join(THREAD_SEPARATOR) + "!";
+  const edit = editThreadSegments(text, segments);
+  assert.equal(edit.map((seg) => seg.text).join(THREAD_SEPARATOR), text);
+  const delivery = resolveDeliveryForChannel("x", { kind: "short", segments, tags: [] }, {
+    override: { mode: "customized", segments: edit },
+  });
+  assert.equal(delivery.kind, "thread");
+  assert.equal(delivery.segments.length, 13);
+  assert.deepEqual(delivery.segments.map((seg) => seg.media), segments.map((seg) => seg.media));
+  assert.equal(delivery.segments[12]?.text, "13/13 Section 12!");
+  assert.deepEqual(editThreadSegments("Merged", edit)[0]?.media, segments.flatMap((s) => s.media));
+});
+
+test("thread editing keeps dates, overflow pictures and a fitting canonical URL", () => {
+  const media = Array.from({ length: 5 }, (_, i) => makeAsset("photo-" + i, "arc:" + i));
+  const segments = [{ text: "12/31 Zuzalu gathering", media }];
+  const delivery = resolveDeliveryForChannel("x", { kind: "short", segments, tags: [] }, {
+    override: { mode: "customized", segments, extraAssets: [makeAsset("photo-5", "arc:5")] },
+  });
+  assert.equal(delivery.kind, "thread");
+  assert.equal(delivery.segments[0]?.text, "1/2 12/31 Zuzalu gathering");
+  assert.deepEqual(delivery.segments.map((s) => s.media.length), [4, 2]);
+  const url = "https://example.org/p/" + "a".repeat(240);
+  const tail = injectCanonicalLinkIntoTail(segments, url, 280).at(-1)?.text ?? "";
+  assert.ok(tail.length <= 280 && tail.includes(url));
 });

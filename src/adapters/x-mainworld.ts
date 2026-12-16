@@ -197,19 +197,15 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
     return label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? "multi" : "delegated";
   }
 
-  function confirmButton(): HTMLElement | null {
-    const explicit = document.querySelector('[data-testid="confirmationSheetConfirm"]');
-    if (explicit instanceof HTMLElement) return explicit;
-    const cancelRe = /^(?:cancel|close|取消|关闭|キャンセル|annuler|abbrechen|cancelar)$/i;
-    for (const button of document.querySelectorAll(
-      '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button',
-    )) {
-      if (!(button instanceof HTMLElement)) continue;
-      const tid = button.getAttribute("data-testid") ?? "";
-      if (tid === "app-bar-close" || tid === "confirmationSheetCancel") continue;
-      const text = `${button.getAttribute("aria-label") ?? ""} ${button.textContent ?? ""}`.replace(/\s+/g, " ").trim();
-      if (cancelRe.test(text)) continue;
-      if (!tid || /confirm/i.test(tid)) return button;
+  const confirmationButtons = '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button, [data-testid="confirmationSheetConfirm"]';
+
+  function confirmButton(existing: ReadonlySet<Element>): HTMLElement | null {
+    for (const button of document.querySelectorAll(confirmationButtons)) {
+      if (!(button instanceof HTMLElement) || existing.has(button) || button.matches(":disabled")) continue;
+      const label = (button.textContent || button.getAttribute("aria-label") || "").trim();
+      if (/^(?:switch accounts?|switch to @\w+|切换账号|切换帐号|切换账户|切換帳號|アカウントを切り替える|changer de compte)$/i.test(label)) {
+        return button;
+      }
     }
     return null;
   }
@@ -274,10 +270,21 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   if (list) {
-    for (const header of collapsedHeaders(list)) header.click();
-    await waitFor(() => (collapsedHeaders(list).length === 0 ? true : null), SECTION_EXPAND_MS);
+    const initial = list;
+    for (const header of collapsedHeaders(initial)) header.click();
+    await waitFor(() => (collapsedHeaders(menuList() ?? initial).length === 0 ? true : null), SECTION_EXPAND_MS);
   }
 
+  if (list && wanted && active.toLowerCase() !== wanted) {
+    const targetVisible = () => {
+      const current = settledList();
+      return current && Array.from(current.querySelectorAll(CELL)).some((cell) =>
+        handleOf(cell).toLowerCase() === wanted) ? current : null;
+    };
+    list = await waitFor(targetVisible, SECTION_EXPAND_MS) ?? settledList();
+  }
+  const checked = list?.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  active = (checked && handleOf(checked)) || activeHandle();
   const accounts: BrowserDiscoveredAccount[] = [];
   for (const cell of list?.querySelectorAll(CELL) ?? []) {
     const handle = handleOf(cell);
@@ -295,10 +302,11 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
         isRadio || cell.matches('button, [role="button"], a')
           ? cell
           : (cell.querySelector('button, [role="button"]') ?? cell);
+      const existing = new Set(document.querySelectorAll(confirmationButtons));
       if (clickTarget instanceof HTMLElement) clickTarget.click();
       if (kind === "delegated" && !isRadio) {
         const outcome = await waitFor(() => {
-          const btn = confirmButton();
+          const btn = confirmButton(existing);
           if (btn) return { kind: "confirm" as const, btn };
           if (activeHandle().toLowerCase() === wanted) return { kind: "landed" as const };
           return null;
@@ -307,7 +315,7 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
           outcome.btn.click();
         }
       }
-      return { signedIn: true, accounts, switching: true };
+      return { signedIn: true, accounts, switching: true, previousHandle: active };
     }
   }
 
@@ -323,21 +331,31 @@ export async function waitForXArticleDraftSavedMainWorld(): Promise<InjectResult
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  const deadline = Date.now() + 3500;
-  const savedRe = /saved|刚刚最后保存|已保存|last saved|draft|草稿/i;
-  const uploadingRe = /正在准备媒体|preparing media|uploading/i;
-  while (Date.now() < deadline) {
-    const busy = Boolean(document.querySelector('[role="progressbar"]'));
-    const bodyText = document.body?.innerText || document.body?.textContent || "";
-    const mediaUploading = uploadingRe.test(bodyText);
-    if (!busy && !mediaUploading && savedRe.test(bodyText.slice(0, 600))) {
+  const deadline = Date.now() + 10000;
+  const saved = /\bsaved\b|上次保存|最后保存|已保存|已儲存|最後儲存|保存済み|enregistré/i;
+  const failed = /\bnot saved\b|\bunsaved\b|(?:failed|unable) to save|could(?:n’t|n't| not) save|未保存|保存失败|儲存失敗/i;
+  const pending = /\bsaving\b|正在保存|上传中|正在上传|正在准备媒体|preparing media|uploading/i;
+  let stable = 0;
+  do {
+    const labels = Array.from(document.querySelectorAll(
+      '[role="status"], [role="alert"], [aria-live], header, [role="banner"], [data-testid*="save" i], span',
+    )).filter((el) => !el.closest('[contenteditable="true"], article, textarea') && (el.textContent?.length ?? 0) < 300)
+      .map((el) => el.textContent ?? "").join("\n");
+    if (failed.test(labels)) break;
+    const busy = Boolean(document.querySelector('[role="progressbar"]')) || pending.test(labels);
+    stable = !busy && saved.test(labels) ? stable + 1 : 0;
+    if (stable >= 2) {
       window.scrollTo?.({ top: 0, behavior: "instant" });
       return { ok: true, draftUrl: location.href };
     }
     await sleep(200);
-  }
-  window.scrollTo?.({ top: 0, behavior: "instant" });
-  return { ok: true, draftUrl: location.href };
+  } while (Date.now() < deadline);
+  return {
+    ok: false,
+    code: "dom-changed",
+    detail: "X has not confirmed that the article is saved. Check the editor and media before switching accounts.",
+    draftUrl: location.href,
+  };
 }
 
 export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Promise<InjectResult> {
@@ -670,17 +688,21 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     }
 
     verifyAccount();
-    const activeHandle = detectActiveXHandle();
-    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
-    if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+    let activeHandle = detectActiveXHandle();
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "") || activeHandle;
+    function accountError(): InjectResult | null {
+      activeHandle = detectActiveXHandle();
+      if (!expected || !activeHandle || activeHandle.toLowerCase() === expected.toLowerCase()) return null;
       return {
         ok: false,
         code: "account-mismatch",
         activeHandle,
         draftUrl: location.href,
-        detail: `Active X session is @${activeHandle}, expected @${expected}. Sign in or add @${expected} in X’s bottom-left account switcher and retry, or fill with @${activeHandle}.`,
+        detail: `Active X session is @${activeHandle}, expected @${expected}. Switch accounts and retry.`,
       };
     }
+    const initialError = accountError();
+    if (initialError) return initialError;
 
     let titleEl = findTitle();
     let bodyEl = findBody(titleEl);
@@ -729,6 +751,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
         for (let attemptIdx = 0; attemptIdx < 3; attemptIdx += 1) {
           const currentWrite = attemptIdx === 0 ? write : findWriteControl();
           verifyAccount();
+          const switchError = accountError();
+          if (switchError) return switchError;
           currentWrite?.click();
           const ready = await waitForSelector(bodyReadySelector, 2500);
           if (ready) break;
@@ -769,6 +793,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       };
     }
 
+    const titleError = accountError();
+    if (titleError) return titleError;
     const lead = (payload.lead ?? "").trim();
     const baseHtml = payload.anchoredHtml || payload.htmlContent;
     const html =
@@ -807,6 +833,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
       }
     }
 
+    const bodyError = accountError();
+    if (bodyError) return bodyError;
     const before = readText(bodyEl);
     if (!(snippet && before.includes(snippet.slice(0, Math.min(24, snippet.length))))) {
       const consumed = await dispatchRichPaste(bodyEl, html, payload.plainText);
@@ -839,6 +867,8 @@ export async function injectXArticleMainWorld(payload: ArticleInjectPayload): Pr
     }
 
     verifyAccount();
+    const finalError = accountError();
+    if (finalError) return finalError;
     return {
       ok: true,
       draftUrl: location.href,
@@ -1595,52 +1625,49 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
   }
 
   function listComposers(): readonly HTMLElement[] {
-    const dialog = document.querySelector('[role="dialog"]');
-    const roots: readonly ParentNode[] = dialog ? [dialog, document] : [document];
-    for (const root of roots) {
-      const exactDraft = Array.from(
-        root.querySelectorAll('[data-testid^="tweetTextarea_"][contenteditable="true"]'),
-      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-      if (exactDraft.length > 0) return exactDraft;
-      const textareas = Array.from(
-        root.querySelectorAll(root === document ? '[role="dialog"] textarea, main textarea' : "textarea"),
-      ).filter((el): el is HTMLTextAreaElement => el instanceof HTMLTextAreaElement);
-      if (textareas.length > 0) return textareas;
-      const draftFallback = Array.from(
-        root.querySelectorAll('.public-DraftEditor-content[contenteditable="true"]'),
-      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-      if (draftFallback.length > 0) return draftFallback;
-      const legacyBoxes = Array.from(root.querySelectorAll('[data-testid^="tweetTextarea_"]'))
-        .filter((el): el is HTMLElement => {
-          if (!(el instanceof HTMLElement)) return false;
-          const tid = el.getAttribute("data-testid") ?? "";
-          return !tid.endsWith("_label") && !tid.includes("RichTextInputContainer");
-        })
-        .map((el) => {
-          const inner = el.querySelector('[contenteditable="true"]');
-          return inner instanceof HTMLElement ? inner : el;
-        });
-      if (legacyBoxes.length > 0) return legacyBoxes;
-    }
-    return [];
-  }
-
-  function findComposer(index: number): HTMLElement | null {
-    const boxes = listComposers();
-    return boxes[index] ?? boxes[boxes.length - 1] ?? null;
+    const root = document.querySelector('[role="dialog"]') ?? document;
+    const exactDraft = Array.from(
+      root.querySelectorAll('[data-testid^="tweetTextarea_"][contenteditable="true"]'),
+    ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+    if (exactDraft.length > 0) return exactDraft;
+    const textareas = Array.from(
+      root.querySelectorAll(root === document ? '[role="dialog"] textarea, main textarea' : "textarea"),
+    ).filter((el): el is HTMLTextAreaElement =>
+      el instanceof HTMLTextAreaElement && !el.disabled && !el.readOnly && !el.closest('[hidden], [aria-hidden="true"]'),
+    );
+    if (textareas.length > 0) return textareas;
+    const draftFallback = Array.from(
+      root.querySelectorAll('.public-DraftEditor-content[contenteditable="true"]'),
+    ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+    if (draftFallback.length > 0) return draftFallback;
+    const legacyBoxes = Array.from(root.querySelectorAll('[data-testid^="tweetTextarea_"]'))
+      .filter((el): el is HTMLElement => {
+        if (!(el instanceof HTMLElement)) return false;
+        const tid = el.getAttribute("data-testid") ?? "";
+        return !tid.endsWith("_label") && !tid.includes("RichTextInputContainer");
+      })
+      .map((el) => {
+        const inner = el.querySelector('[contenteditable="true"]');
+        return inner instanceof HTMLElement ? inner : el;
+      });
+    return legacyBoxes;
   }
 
   function findAddThreadButton(): HTMLElement | null {
-    const legacy = document.querySelector('button[data-testid="addButton"]');
-    if (legacy instanceof HTMLElement) return legacy;
-    for (const btn of document.querySelectorAll('[role="dialog"] button, button')) {
-      if (!(btn instanceof HTMLElement)) continue;
-      const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`;
-      if (/(?:add another post|add post|添加另一个帖子|添加另一篇帖子|添加帖子)/i.test(label)) {
+    const root = document.querySelector('[role="dialog"]') ?? document;
+    for (const btn of root.querySelectorAll("button")) {
+      if (!(btn instanceof HTMLButtonElement) || btn.disabled || btn.getAttribute("aria-disabled") === "true") continue;
+      const label = (btn.getAttribute("aria-label") || btn.textContent || "").trim();
+      if (btn.dataset.testid === "addButton" || /^(?:add another post|add post|添加另一个帖子|添加另一篇帖子|添加帖子)$/i.test(label)) {
         return btn;
       }
     }
     return null;
+  }
+
+  function dialogHandle(): string {
+    const avatar = document.querySelector('[role="dialog"] img[alt^="@"]');
+    return /^@([A-Za-z0-9_]{1,30})$/.exec(avatar?.getAttribute("alt") ?? "")?.[1] ?? "";
   }
 
   function selectContents(target: HTMLElement): void {
@@ -1681,15 +1708,30 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
     }
     await sleep(200);
 
-    const activeHandle = detectActiveXHandle();
-    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "");
-    if (expected && activeHandle && activeHandle.toLowerCase() !== expected.toLowerCase()) {
+    const activeHandle = dialogHandle() || detectActiveXHandle();
+    const expected = (payload.expectedHandle ?? "").trim().replace(/^@+/, "") || activeHandle;
+    function accountError(): InjectResult | null {
+      if (!expected) return null;
+      const handles = [dialogHandle(), detectActiveXHandle()].filter(Boolean);
+      const other = handles.find((handle) => handle.toLowerCase() !== expected.toLowerCase());
+      if (handles.length > 0 && !other) return null;
       return {
         ok: false,
         code: "account-mismatch",
-        activeHandle,
+        ...(other ? { activeHandle: other } : {}),
         draftUrl: location.href,
-        detail: `Active X session is @${activeHandle}, expected @${expected}. Switch accounts in X’s bottom-left menu and retry.`,
+        detail: other
+          ? `Active X session is @${other}, expected @${expected}. Switch accounts and retry.`
+          : `Couldn’t verify @${expected} in the X composer. Check the account and retry.`,
+      };
+    }
+    function segmentError(index: number, detail: string): InjectResult {
+      return {
+        ok: false,
+        code: "dom-changed",
+        ...(activeHandle ? { activeHandle } : {}),
+        draftUrl: location.href,
+        detail: `X post ${index + 1} of ${payload.segments.length}: ${detail}`,
       };
     }
 
@@ -1697,64 +1739,86 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
       return { ok: false, draftUrl: location.href, detail: "This X post has no text to fill." };
     }
 
-    for (let idx = 0; idx < payload.segments.length; idx += 1) {
-      const seg = payload.segments[idx];
-      if (!seg) continue;
-      if (idx > 0) {
-        const addBtn = findAddThreadButton();
-        if (addBtn) {
-          const prevCount = listComposers().length;
-          addBtn.click();
-          const deadline = Date.now() + 4000;
-          while (listComposers().length <= prevCount && Date.now() < deadline) {
-            await sleep(80);
-          }
-          await sleep(120);
-        }
-      }
-
-      const editor = findComposer(idx);
-      if (!editor) {
-        return {
-          ok: false,
-          code: "dom-changed",
-          ...(activeHandle ? { activeHandle } : {}),
-          draftUrl: location.href,
-          detail: "Couldn’t find the X composer. Copy the post and paste it into the box.",
-        };
-      }
-
+    const texts = payload.segments.map((seg, idx) => {
       const tagSuffix =
         idx === payload.segments.length - 1 && payload.tags.length > 0
           ? ` ${payload.tags.map((tag) => `#${tag.replace(/^#/, "")}`).join(" ")}`
           : "";
-      const text = `${seg.text}${tagSuffix}`;
-      const snippet = normalize(text).slice(0, 48);
+      return seg.text + tagSuffix;
+    });
+    function verifyPosts(count: number): InjectResult | null {
+      const changed = accountError();
+      if (changed) return changed;
+      const editors = listComposers();
+      for (let index = 0; index < count; index += 1) {
+        const box = editors[index];
+        const wanted = normalize(texts[index] ?? "");
+        if (!box || (wanted && !readText(box).includes(wanted))) {
+          return segmentError(index, "X didn’t keep the complete post. Check the thread and retry.");
+        }
+      }
+      return null;
+    }
+    function previewCount(scope: ParentNode): number {
+      return Array.from(scope.querySelectorAll('[data-testid="attachments"]')).reduce((total, group) => {
+        const controls = group.querySelectorAll('[aria-label="Remove media" i], [aria-label="移除媒体"]').length;
+        const images = group.querySelectorAll('img[src]:not([src*="/emoji/"])').length;
+        return total + (controls || images);
+      }, 0);
+    }
+    function preparingMedia(scope: ParentNode): boolean {
+      if (scope.querySelector('[data-testid="attachments"] [role="progressbar"]')) return true;
+      return Array.from(scope.querySelectorAll('[aria-label], [role="status"]')).some((node) =>
+        /preparing (?:your )?media|uploading (?:media|image)|准备媒体|正在上传/i.test(node.getAttribute("aria-label") || node.textContent || ""),
+      );
+    }
+    let expectedImages = 0;
+    for (const [idx, seg] of payload.segments.entries()) {
+      const beforeAdd = verifyPosts(idx);
+      if (beforeAdd) return beforeAdd;
+      if (idx > 0 && !listComposers()[idx]) {
+        const addBtn = findAddThreadButton();
+        if (!addBtn) return segmentError(idx, "Couldn’t add another post. Check the thread and retry.");
+        addBtn.click();
+        const deadline = Date.now() + 6500;
+        while (!listComposers()[idx] && Date.now() < deadline) await sleep(80);
+        const afterAdd = verifyPosts(idx);
+        if (afterAdd) return afterAdd;
+      }
+
+      const editor = listComposers()[idx];
+      if (!editor) return segmentError(idx, "Couldn’t find the X composer. Paste this post manually.");
+      const scope = editor.closest('[role="dialog"]') ?? document;
+      if (previewCount(scope) !== expectedImages || preparingMedia(scope)) {
+        return segmentError(idx, "The media in this composer changed. Check the draft and retry.");
+      }
+      const text = texts[idx] ?? seg.text;
       const before = readText(editor);
+      if (before && before !== normalize(text)) {
+        return segmentError(idx, "This composer already contains text. Open an empty draft and retry.");
+      }
       editor.focus();
       const view = document.defaultView;
       const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
       const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
       const EventCtor = view?.Event ?? Event;
 
-      let consumed = false;
-      if (editor instanceof HTMLTextAreaElement || editor.tagName.toLowerCase() === "textarea") {
+      if (editor instanceof HTMLTextAreaElement) {
         const taProto = view?.HTMLTextAreaElement.prototype ?? HTMLTextAreaElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(taProto, "value")?.set;
         if (setter) {
           setter.call(editor, text);
-        } else if (editor instanceof HTMLTextAreaElement) {
+        } else {
           editor.value = text;
         }
         editor.dispatchEvent(new EventCtor("input", { bubbles: true }));
         editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
-        consumed = true;
         await sleep(120);
       } else {
         selectContents(editor);
         const transfer = new DataTransferCtor();
         transfer.setData("text/plain", text);
-        consumed = !editor.dispatchEvent(
+        editor.dispatchEvent(
           new ClipboardEventCtor("paste", {
             bubbles: true,
             cancelable: true,
@@ -1764,51 +1828,55 @@ export async function injectXThreadMainWorld(payload: ThreadInjectPayload): Prom
         await sleep(180);
       }
 
-      let after = readText(editor);
-      const landed = Boolean(snippet) && after.includes(snippet.slice(0, Math.min(24, snippet.length)));
-      if (!landed && !(consumed && after.length > before.length)) {
+      const afterInput = accountError();
+      if (afterInput) return afterInput;
+      if (text.trim() && !readText(editor) && !(editor instanceof HTMLTextAreaElement) &&
+          editor.isConnected && typeof document.execCommand === "function") {
         editor.focus();
-        if (!(editor instanceof HTMLTextAreaElement)) {
-          selectContents(editor);
-        }
-        if (typeof document.execCommand === "function") {
-          document.execCommand("insertText", false, text);
-          await sleep(100);
-        }
-        after = readText(editor);
+        selectContents(editor);
+        document.execCommand("insertText", false, text);
+        await sleep(100);
       }
-      const confirmed =
-        (Boolean(snippet) && after.includes(snippet.slice(0, Math.min(24, snippet.length)))) ||
-        (consumed && after.length > before.length);
-      if (!confirmed) {
-        return {
-          ok: false,
-          code: "dom-changed",
-          ...(activeHandle ? { activeHandle } : {}),
-          draftUrl: location.href,
-          detail: "X didn’t accept the post text. Copy it and paste it into the composer. ZuPost will not click Post.",
-        };
-      }
+      const rejected = verifyPosts(idx + 1);
+      if (rejected) return rejected;
 
       if (seg.files.length > 0) {
-        const scoped = editor.closest('[role="dialog"], article, [data-testid="toolBar"], form, div') ?? document.body;
-        const named =
-          scoped.querySelector('[data-testid="fileInput"]') ??
-          scoped.querySelector('input[type="file"]') ??
-          document.querySelector('[data-testid="fileInput"]');
-        const fallback = document.querySelectorAll('input[type="file"]');
-        const fileInput = named instanceof HTMLInputElement ? named : fallback[fallback.length - 1];
-        if (fileInput instanceof HTMLInputElement) {
-          const fileTransfer = new DataTransferCtor();
-          for (const entry of seg.files.slice(0, 4)) fileTransfer.items.add(decodeFile(entry));
-          fileInput.files = fileTransfer.files;
-          fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
-          fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
-          await sleep(200);
+        const inputs = scope.querySelectorAll('input[type="file"]');
+        const fileInput = inputs.length === 1 ? inputs[0] : inputs[idx];
+        if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled || seg.files.length > 4) {
+          return segmentError(idx, "Couldn’t attach all images. Check the draft and retry.");
+        }
+        const fileTransfer = new DataTransferCtor();
+        for (const entry of seg.files) fileTransfer.items.add(decodeFile(entry));
+        fileInput.files = fileTransfer.files;
+        fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+        fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        expectedImages += seg.files.length;
+        const deadline = Date.now() + 12000;
+        let stableSince = 0;
+        for (;;) {
+          const invalid = verifyPosts(idx + 1);
+          if (invalid) return invalid;
+          const alert = scope.querySelector('[role="alert"]')?.textContent ?? "";
+          if (!editor.isConnected || /fail|error|couldn.t|cannot|invalid|too large|失败|错误|无法|过大/i.test(alert)) {
+            return segmentError(idx, "X couldn’t attach the media. Check the draft and retry.");
+          }
+          if (previewCount(scope) === expectedImages && !preparingMedia(scope)) {
+            stableSince ||= Date.now();
+            if (Date.now() - stableSince >= 350) break;
+          } else {
+            stableSince = 0;
+          }
+          if (Date.now() >= deadline) {
+            return segmentError(idx, "X didn’t confirm all media previews. Check the upload before retrying.");
+          }
+          await sleep(100);
         }
       }
     }
 
+    const finalError = verifyPosts(payload.segments.length);
+    if (finalError) return finalError;
     return {
       ok: true,
       draftUrl: location.href,

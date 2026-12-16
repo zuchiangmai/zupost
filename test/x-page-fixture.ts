@@ -2,6 +2,7 @@ import type { Window } from "happy-dom";
 
 export interface Session {
   active: string;
+  restoreDelegate?: boolean;
   confirmed: number;
   cancelled: number;
 }
@@ -40,7 +41,9 @@ export function mountPage(win: Window, session: Session, url: string, options: M
   const composer = win.document.querySelector('[data-testid="tweetTextarea_0"]');
   composer?.addEventListener("paste", (event) => {
     event.preventDefault();
-    composer.textContent = `${session.active}: filled with a full draft of the post text`;
+    if (event instanceof win.ClipboardEvent) {
+      composer.textContent = `${session.active}: filled ${event.clipboardData?.getData("text/plain") ?? ""}`;
+    }
   });
 
   const layers = win.document.getElementById("layers");
@@ -54,7 +57,7 @@ export function mountPage(win: Window, session: Session, url: string, options: M
     : cell("bob", "Bob", `${switchTo} @bob`, false);
   const reload = (next: string): void => {
     setTimeout(() => {
-      session.active = next;
+      session.active = session.restoreDelegate && session.active === "bob" && next === "alice" ? "cityhall" : next;
       mountPage(win, session, "https://x.com/home", options);
     }, 30);
   };

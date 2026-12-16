@@ -1,4 +1,7 @@
-import type { ArticleFigure, AssetRef, PublishWork } from "../contracts/composer.ts";
+import { getComposerAdapter } from "../adapters/registry.ts";
+import type { ArticleFigure, AssetRef, DeliveryTarget, PublishWork } from "../contracts/composer.ts";
+import type { ActiveDeliveryRun } from "../contracts/messages.ts";
+import { resolveDeliveryForChannel } from "./format-engine.ts";
 import { TOP_BLOCK_REGEX } from "./article-figures.ts";
 
 export interface RichClipboardParts {
@@ -88,6 +91,56 @@ export function buildRichClipboardParts(work: PublishWork): RichClipboardParts {
     html: `<h1>${escapeHtml(work.title)}</h1>${notes}`,
     plain: notes ? `${work.title}\n\n${notes.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}` : work.title,
   };
+}
+
+function articleBodyText(html: string): string {
+  return html
+    .replace(/<br\b[^>]*>/gi, "\n")
+    .replace(/<\/(?:p|h[1-6]|li|blockquote|div|pre)>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function buildTargetClipboardParts(run: ActiveDeliveryRun, target: DeliveryTarget): RichClipboardParts {
+  const { work, overrides } = run.job;
+  if (work.kind === "audio") return buildRichClipboardParts(work);
+  const override = overrides?.[target.id] ?? overrides?.[target.channel];
+  const adapter = getComposerAdapter(target.channel);
+  const delivery = resolveDeliveryForChannel(target.channel, work, {
+    ...(override ? { override } : {}),
+    ...(run.canonicalUrl ? { canonicalUrl: run.canonicalUrl } : {}),
+    ...(adapter?.preferredAspect ? { preferredAspect: adapter.preferredAspect } : {}),
+    ...(adapter?.maxSegmentChars !== undefined ? { maxSegmentChars: adapter.maxSegmentChars } : {}),
+    ...(adapter?.maxMediaPerSegment !== undefined ? { maxMediaPerSegment: adapter.maxMediaPerSegment } : {}),
+  });
+
+  if (delivery.kind === "article") {
+    return buildRichClipboardParts({
+      ...delivery, links: [], figures: delivery.inlineFigures,
+      plainText: override?.bodyHtml !== undefined ? articleBodyText(delivery.cleanHtml) : delivery.plainText,
+    });
+  }
+  if (delivery.kind === "video") return buildRichClipboardParts(work);
+  const segments = delivery.kind === "carousel"
+    ? [{ text: delivery.caption, media: delivery.slides }]
+    : delivery.segments;
+  const tags = delivery.tags.map((tag) => `#${tag.replace(/^#/, "")}`).join(" ");
+  const title = target.channel === "reddit" || target.channel === "linkedin" ? delivery.title : undefined;
+  const plain = title ? [title] : [];
+  const html = title ? [paragraphsToHtml(title)] : [];
+  for (const [index, segment] of segments.entries()) {
+    const text = index === segments.length - 1 && tags ? `${segment.text} ${tags}`.trim() : segment.text;
+    if (text) plain.push(text);
+    html.push(paragraphsToHtml(text), ...segment.media.map((asset) => embeddableFigureHtml(asset)));
+  }
+  return { plain: plain.join("\n\n"), html: html.join("") };
 }
 
 export async function writeRichClipboard(html: string, plain: string): Promise<boolean> {
