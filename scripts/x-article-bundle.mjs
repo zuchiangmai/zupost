@@ -264,6 +264,17 @@ export function createArticleFixture(session) {
       }
       assert.deepEqual(violations, []);
       await send({ type: "END_DELIVERY", runId: delivery.jobId });
+      if (scenario !== "complete") {
+        const [article] = articles.values();
+        const state = states["article-alice"];
+        assert.equal(state.code, "save-pending");
+        assert.equal(state.draftUrl, article.url);
+        const editors = (await chrome.tabs.query({})).map(({ id, url }) => [id, url]);
+        assert.deepEqual(editors, [[state.tabId, article.url]], "Keep only the unverified editor for the writer");
+        assert.equal(loadTab(state.tabId).document.querySelector('[data-article-part="title"]').value, titleFor("alice"));
+        await chrome.tabs.remove(state.tabId);
+      }
+      assert.equal((await chrome.tabs.query({})).length, 0);
     }
   }
   return { mount, verify, violations };
