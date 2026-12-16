@@ -57,69 +57,67 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   function handleOf(el: Element): string {
     for (const avatar of el.querySelectorAll(`[data-testid^="${AVATAR_PREFIX}"]`)) {
       const candidate = avatar.getAttribute("data-testid")?.slice(AVATAR_PREFIX.length) ?? "";
-      if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
+      if (/^[A-Za-z0-9_]{1,15}$/.test(candidate) && candidate.toLowerCase() !== "unknown") return candidate;
     }
     for (const node of el.querySelectorAll('[dir="ltr"]')) {
-      const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
+      const exact = /^@([A-Za-z0-9_]{1,15})$/.exec((node.textContent ?? "").trim());
       if (exact?.[1]) return exact[1];
     }
     for (const img of el.querySelectorAll("img[alt]")) {
-      const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
+      const exact = /^@([A-Za-z0-9_]{1,15})$/.exec((img.getAttribute("alt") ?? "").trim());
       if (exact?.[1]) return exact[1];
     }
-    const labelMatch = /@([A-Za-z0-9_]{1,30})(?![A-Za-z0-9_])/.exec(el.getAttribute("aria-label") ?? "");
+    const labelMatch = /@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/.exec(el.getAttribute("aria-label") ?? "");
     if (labelMatch?.[1]) return labelMatch[1];
-    const textMatch = /@([A-Za-z0-9_]{1,30})(?![A-Za-z0-9_])/.exec(el.textContent ?? "");
+    const textMatch = /@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/.exec(el.textContent ?? "");
     return textMatch?.[1] ?? "";
   }
 
   function findAccountSwitcher(): Element | null {
-    const legacy =
-      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
-      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]');
-    if (legacy) return legacy;
-    return (
-      Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
-        (b) =>
-          !b.closest('main, aside, article, [role="dialog"]') &&
-          (Boolean(b.querySelector("img")) ||
-            /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
-            /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(
-              b.getAttribute("aria-label") ?? "",
-            )),
-      ) ?? null
+    const candidates = Array.from(document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"], ' +
+      'button[aria-haspopup="menu"], button[aria-label]',
+    )).filter((el) => !el.closest('[hidden], [aria-hidden="true"], [inert], [role="menu"]'));
+    const named = candidates.find((el) =>
+      el.matches('[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]') ||
+      /^(?:accounts? menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(el.getAttribute("aria-label") ?? ""),
     );
+    return named ?? candidates.find((el) =>
+      !el.closest('main, aside, article, [role="dialog"]') &&
+      el.getAttribute("aria-haspopup") === "menu" &&
+      (el.querySelector('img[alt^="@"]') || /@[A-Za-z0-9_]+/.test(el.textContent ?? "")),
+    ) ?? null;
   }
 
   function activeHandle(): string {
     const switcher = findAccountSwitcher();
-    const fromSwitcher = switcher ? handleOf(switcher) : "";
-    if (fromSwitcher) return fromSwitcher;
-    const candidates = [
-      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
-      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
-        (a) => !a.closest('main, aside, article, [role="dialog"]'),
-      ),
-    ];
-    for (const link of candidates) {
-      if (!(link instanceof HTMLAnchorElement)) continue;
-      const seg = (link.getAttribute("href") ?? link.pathname)
-        .replace(/^https?:\/\/[^/]+/i, "")
-        .replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && !seg.includes("?") && !RESERVED_SEGMENTS.has(seg.toLowerCase()) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
-        return seg;
-      }
+    let active = switcher ? handleOf(switcher) : "";
+    for (const link of document.querySelectorAll('a[data-testid="AppTabBar_Profile_Link"], nav a[href]')) {
+      if (!(link instanceof HTMLAnchorElement) || link.origin !== location.origin ||
+        link.closest('[hidden], [aria-hidden="true"], [inert], main, aside, article, [role="dialog"]')) continue;
+      if (!link.matches('[data-testid="AppTabBar_Profile_Link"]') &&
+        !/^(?:profile|个人资料|個人資料|プロフィール|profil|perfil)$/i.test((link.getAttribute("aria-label") || link.textContent || "").trim())) continue;
+      const handle = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(link.pathname)?.[1];
+      if (!handle || RESERVED_SEGMENTS.has(handle.toLowerCase())) continue;
+      if (active && active.toLowerCase() !== handle.toLowerCase()) return "";
+      active = handle;
     }
-    return "";
+    return active;
+  }
+
+  function rows(list: HTMLElement): Element[] {
+    return Array.from(list.querySelectorAll(CELL)).filter((cell) =>
+      !cell.closest('[hidden], [aria-hidden="true"], [inert]') &&
+      (cell.matches('[role="menuitemradio"]') || (!cell.closest('[role="menuitemradio"]') && !cell.querySelector('[role="menuitemradio"]'))),
+    );
   }
 
   function menuList(): HTMLElement | null {
     for (const menu of document.querySelectorAll('[role="menu"]')) {
-      if (!(menu instanceof HTMLElement) || menu.closest("main, article")) continue;
+      if (!(menu instanceof HTMLElement) || menu.closest('main, article, [hidden], [aria-hidden="true"], [inert]')) continue;
       if (
-        menu.querySelector('[role="menuitemradio"]') ||
         menu.querySelector('a[href="/logout"], a[href="/account/switch"]') ||
-        menu.querySelector(CELL)
+        rows(menu).some((cell) => handleOf(cell))
       ) {
         return menu;
       }
@@ -184,17 +182,17 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   }
 
   function kindOf(cell: Element, handle: string): "primary" | "delegated" | "multi" {
+    const label = cell.getAttribute("aria-label") ?? "";
+    if (/(?:act\s+as|agir\s+en\s+tant\s+que|delegate|代表|委派)/i.test(label)) return "delegated";
     if (cell.matches('[role="menuitemradio"]')) {
       const group = cell.closest('[role="group"]');
-      if (group?.hasAttribute("aria-labelledby")) return "delegated";
+      const headingId = group?.getAttribute("aria-labelledby");
+      const heading = (headingId ? document.getElementById(headingId)?.textContent : group?.getAttribute("aria-label")) ?? "";
+      if (headingId ? !/(?:personal|个人|個人|personnels?)/i.test(heading) : /(?:delegate|代表|委派)/i.test(heading)) return "delegated";
       return cell.getAttribute("aria-checked") === "true" ? "primary" : "multi";
     }
-    const label = cell.getAttribute("aria-label");
     if (!label) return "primary";
-    if (/(?:act\s+as|agir\s+en\s+tant\s+que|delegate|代表|委派)/i.test(label)) {
-      return "delegated";
-    }
-    return label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? "multi" : "delegated";
+    return label.toLowerCase().includes("@" + handle.toLowerCase()) ? "multi" : "delegated";
   }
 
   const confirmationButtons = '[data-testid="sheetDialog"] button, [data-testid="confirmationSheetDialog"] button, [data-testid="confirmationSheetConfirm"]';
@@ -202,8 +200,11 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   function confirmButton(existing: ReadonlySet<Element>): HTMLElement | null {
     for (const button of document.querySelectorAll(confirmationButtons)) {
       if (!(button instanceof HTMLElement) || existing.has(button) || button.matches(":disabled")) continue;
-      const label = (button.textContent || button.getAttribute("aria-label") || "").trim();
-      if (/^(?:switch accounts?|switch to @\w+|切换账号|切换帐号|切换账户|切換帳號|アカウントを切り替える|changer de compte)$/i.test(label)) {
+      if (button.closest('[hidden], [aria-hidden="true"], [inert], [aria-disabled="true"]')) continue;
+      const label = button.textContent?.trim() || button.getAttribute("aria-label")?.trim() || "";
+      const explicit = /^switch to @(\w+)$/i.exec(label)?.[1];
+      if (explicit?.toLowerCase() === wanted) return button;
+      if (/^(?:switch accounts?|切换账号|切换帐号|切换账户|切換帳號|アカウントを切り替える|changer de compte)$/i.test(label)) {
         return button;
       }
     }
@@ -278,15 +279,16 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
   if (list && wanted && active.toLowerCase() !== wanted) {
     const targetVisible = () => {
       const current = settledList();
-      return current && Array.from(current.querySelectorAll(CELL)).some((cell) =>
+      return current && rows(current).some((cell) =>
         handleOf(cell).toLowerCase() === wanted) ? current : null;
     };
     list = await waitFor(targetVisible, SECTION_EXPAND_MS) ?? settledList();
   }
-  const checked = list?.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  const entries = list ? rows(list) : [];
+  const checked = entries.find((cell) => cell.matches('[role="menuitemradio"][aria-checked="true"]'));
   active = (checked && handleOf(checked)) || activeHandle();
   const accounts: BrowserDiscoveredAccount[] = [];
-  for (const cell of list?.querySelectorAll(CELL) ?? []) {
+  for (const cell of entries) {
     const handle = handleOf(cell);
     if (!handle) continue;
     const isRadio = cell.matches('[role="menuitemradio"]');
@@ -304,7 +306,7 @@ export async function runXAccountMenuMainWorld(request: XAccountMenuRequest): Pr
           : (cell.querySelector('button, [role="button"]') ?? cell);
       const existing = new Set(document.querySelectorAll(confirmationButtons));
       if (clickTarget instanceof HTMLElement) clickTarget.click();
-      if (kind === "delegated" && !isRadio) {
+      if (kind === "delegated") {
         const outcome = await waitFor(() => {
           const btn = confirmButton(existing);
           if (btn) return { kind: "confirm" as const, btn };

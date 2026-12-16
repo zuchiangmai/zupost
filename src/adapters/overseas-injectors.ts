@@ -25,49 +25,61 @@ export {
 export function probePageActiveHandleMainWorld(): string {
   const host = location.hostname.toLowerCase();
   if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com") {
-    const reserved = /^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i;
-    const prefix = "UserAvatar-Container-";
-    const xdsSwitcher = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
-      (b) =>
-        !b.closest('main, aside, article, [role="dialog"]') &&
-        (Boolean(b.querySelector("img")) ||
-          /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
-          /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(b.getAttribute("aria-label") ?? "")),
-    );
-    const switcher =
-      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
-      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]') ??
-      xdsSwitcher;
-    if (switcher) {
-      for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
-        const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
-        if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
-      }
-      for (const node of switcher.querySelectorAll('[dir="ltr"]')) {
-        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
-        if (exact?.[1]) return exact[1];
-      }
-      for (const img of switcher.querySelectorAll("img[alt]")) {
-        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
-        if (exact?.[1]) return exact[1];
-      }
-      const m = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
-      if (m?.[1]) return m[1];
+    const identities = new Map<string, string>();
+    const hidden = '[hidden], [aria-hidden="true"], [inert]';
+    function add(handle: string | undefined): void {
+      if (handle && /^[A-Za-z0-9_]{1,15}$/.test(handle)) identities.set(handle.toLowerCase(), handle);
     }
-    const profileCandidates = [
-      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
-      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
-        (a) => !a.closest('main, aside, article, [role="dialog"]'),
-      ),
-    ];
-    for (const link of profileCandidates) {
-      if (!(link instanceof HTMLAnchorElement)) continue;
-      const seg = (link.getAttribute("href") ?? link.pathname).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && !seg.includes("?") && !reserved.test(seg) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
-        return seg;
+    function fromAccount(row: Element): void {
+      let matched = false;
+      for (const el of row.querySelectorAll('[dir="ltr"], img[alt], [data-testid^="UserAvatar-Container-"]')) {
+        const avatar = /^UserAvatar-Container-([A-Za-z0-9_]{1,15})$/.exec(el.getAttribute("data-testid") ?? "")?.[1];
+        const value = el.getAttribute("alt") ?? el.textContent ?? "";
+        const handle = avatar && avatar.toLowerCase() !== "unknown" ? avatar : /^@([A-Za-z0-9_]{1,15})$/.exec(value.trim())?.[1];
+        if (handle) {
+          matched = true;
+          add(handle);
+        }
+      }
+      if (!matched) {
+        const label = (row.getAttribute("aria-label") ?? "") + " " + (row.textContent ?? "");
+        add(/@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/.exec(label)?.[1]);
       }
     }
-    return "";
+
+    for (const el of document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"], ' +
+      'button[aria-haspopup="menu"], button[aria-label], [role="menu"] [role="menuitemradio"][aria-checked="true"]',
+    )) {
+      if (el.closest(hidden)) continue;
+      if (el.matches('[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]') ||
+        el.matches('[role="menuitemradio"][aria-checked="true"]')) {
+        fromAccount(el);
+        continue;
+      }
+      if (el.closest('main, aside, article, [role="dialog"], [role="menu"]')) continue;
+      if (/^(?:accounts? menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(el.getAttribute("aria-label") ?? "") ||
+        (el.getAttribute("aria-haspopup") === "menu" &&
+          (el.querySelector('img[alt^="@"]') || /@[A-Za-z0-9_]+/.test(el.textContent ?? "")))) {
+        fromAccount(el);
+      }
+    }
+    const isArticle = /^\/compose\/articles(?:\/|$)/.test(location.pathname);
+    const profile = /^(?:profile|个人资料|個人資料|プロフィール|profil|perfil)$/i;
+    for (const link of document.querySelectorAll(
+      'a[data-testid="AppTabBar_Profile_Link"], nav a[href], [data-article-part="byline"] a[href], a[data-article-part="byline"]',
+    )) {
+      if (!(link instanceof HTMLAnchorElement) || link.closest(hidden) || link.origin !== location.origin) continue;
+      const byline = isArticle && link.closest('[data-article-part="byline"]');
+      if (!byline && !link.matches('[data-testid="AppTabBar_Profile_Link"]') &&
+        (link.closest('main, aside, article, [role="dialog"]') ||
+          !profile.test((link.getAttribute("aria-label") || link.textContent || "").trim()))) continue;
+      const handle = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(link.pathname)?.[1];
+      if (handle && !/^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i.test(handle)) {
+        add(handle);
+      }
+    }
+    return identities.size === 1 ? identities.values().next().value ?? "" : "";
   }
   if (host.endsWith("substack.com")) {
     if (host !== "substack.com" && host !== "www.substack.com") {
