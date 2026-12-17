@@ -64,6 +64,7 @@ export interface CityDeckSection {
 export type CityDeckSectionSummary = CityDeckSection;
 
 export interface CityArticleBlock {
+  readonly marks?: readonly (readonly [number, number])[];
   readonly kind: "heading" | "paragraph" | "quote" | "image" | "divider";
   readonly cover?: boolean;
   readonly text?: string;
@@ -74,6 +75,13 @@ export interface CityArticleBlock {
   readonly timeLabel?: string;
   readonly width?: "column" | "wide";
   readonly assetCids?: readonly string[];
+}
+
+export interface CityManuscript {
+  readonly title: string;
+  readonly lead: string;
+  readonly blocks: readonly CityArticleBlock[];
+  readonly assets: readonly AssetRef[];
 }
 
 export interface CityDraftTarget {
@@ -104,6 +112,7 @@ export interface CityDraftSummary {
   readonly fromRefs?: readonly string[];
   readonly deckSections?: readonly CityDeckSection[];
   readonly deckArticles?: Readonly<Record<string, readonly CityDeckSection[]>>;
+  readonly deckManuscripts?: Readonly<Record<string, CityManuscript>>;
   readonly articleLangs?: readonly string[];
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
@@ -153,6 +162,7 @@ export interface CityPostedNote {
 }
 
 export interface CityIdentitySession {
+  readonly xDraftApi?: boolean;
   readonly cityHost: string;
   readonly cityDid: string;
   readonly viewerDid: string;

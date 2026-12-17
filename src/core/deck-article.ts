@@ -2,8 +2,10 @@ import type {
   AssetRef,
   CityDeckSection,
   CityDraftSummary,
+  CityManuscript,
   CityMaterialItem,
 } from "../contracts/composer.ts";
+import { cityArticleContent, previewBodyHtml } from "./city-article.ts";
 import {
   acquireCachedDeckSlides,
   type OpenedDeckSlides,
@@ -239,9 +241,11 @@ export function collectDeckSlideImageMap(
 }
 
 export function getDeckAvailableLangs(matchedDraft?: CityDraftSummary): readonly string[] {
-  const articles = matchedDraft?.deckArticles;
-  if (!articles) return [];
-  const keys = Object.keys(articles).filter((k) => (articles[k]?.length ?? 0) > 0);
+  const articles = matchedDraft?.deckArticles ?? {};
+  const keys = [...new Set([
+    ...Object.keys(articles).filter((k) => (articles[k]?.length ?? 0) > 0),
+    ...Object.keys(matchedDraft?.deckManuscripts ?? {}),
+  ])];
   if (keys.length === 0) return [];
   const rank = (k: string): number => {
     const low = k.toLowerCase();
@@ -552,6 +556,13 @@ export async function resolveSlideVisualUrl(
 ): Promise<string | null> {
   const asset = slideImages.get(page);
   if (!asset) return null;
+  return resolveDeckAssetUrl(asset, cityHost, maxDim, timeoutMs);
+}
+
+async function resolveDeckAssetUrl(
+  asset: AssetRef, cityHost: string, maxDim: number, timeoutMs: number,
+): Promise<string | null> {
+  if (asset.source.kind === "inline") return storeLocalMediaBytes(asset.cid, asset.source.bytes, asset.mime);
   if (asset.source.kind === "url") {
     if (asset.source.url.startsWith("data:") || asset.source.url.startsWith("blob:")) {
       return asset.source.url;
@@ -565,6 +576,54 @@ export async function resolveSlideVisualUrl(
   return directFallback;
 }
 
+async function renderManuscript(
+  draft: CityDraftSummary,
+  edition: CityManuscript,
+  rendered: ReadonlyMap<number, ConvertedDeckMedia>,
+  item: CityMaterialItem,
+  cityHost: string,
+): Promise<ConvertedDeckManuscript> {
+  const byCid = new Map([...rendered.values()].map((entry) => [entry.asset.cid, entry]));
+  const photos = new Map(edition.assets.map((asset) => [asset.cid, asset]));
+  const blocks = edition.blocks.map((block) => {
+    if (block.kind !== "image") return block;
+    if (block.slide && !block.assetCids?.length) {
+      const slide = rendered.get(block.slide);
+      if (!slide) throw new Error(`Slide ${block.slide} is unavailable. Reopen the article in Archive.`);
+      return { ...block, assetCids: [slide.asset.cid] };
+    }
+    if (!block.assetCids?.length || block.assetCids.some((cid) => !photos.get(cid)?.mime.startsWith("image/"))) {
+      throw new Error("An article photo is unavailable. Check its visibility in Archive.");
+    }
+    return block;
+  });
+  const content = cityArticleContent({
+    ...draft,
+    articleBlocks: blocks,
+    assets: [...edition.assets, ...[...rendered.values()].map((m) => m.asset)],
+  });
+  if (content.missingMedia) throw new Error("Check the missing artwork in Archive.");
+  for (const asset of content.assets) {
+    if (byCid.has(asset.cid)) continue;
+    const previewUrl = await resolveDeckAssetUrl(asset, cityHost, 960, 140);
+    if (!previewUrl) throw new Error("An article photo could not be loaded.");
+    byCid.set(asset.cid, { asset, page: 0, previewUrl });
+  }
+  const coverMedia = content.cover ? byCid.get(content.cover.cid) : rendered.get(1);
+  const attachedMedia = [...byCid.values()];
+  const text = blocks.flatMap((b) => b.text ? [b.cite ? b.text + " — " + b.cite : b.text] : []);
+  return {
+    title: edition.title,
+    lead: edition.lead,
+    bodyHtml: previewBodyHtml(content.bodyHtml, attachedMedia),
+    plainText: text.join("\n\n"),
+    shortSegments: text.slice(0, 8).map((line) => line.slice(0, 265)),
+    coverMedia: coverMedia ?? null,
+    attachedMedia,
+    sourceRefs: [...new Set([item.ref, ...content.sourceRefs])],
+  };
+}
+
 export async function convertDeckToManuscript(input: {
   readonly item: CityMaterialItem;
   readonly matchedDraft?: CityDraftSummary;
@@ -576,7 +635,13 @@ export async function convertDeckToManuscript(input: {
 }): Promise<ConvertedDeckManuscript> {
   const { item, matchedDraft, selectedLang, untitledFallback = "Untitled" } = input;
   const cityHost = input.cityHost ?? "zuchiangmai.com";
-  const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, untitledFallback);
+  const available = getDeckAvailableLangs(matchedDraft);
+  const lang = selectedLang || matchedDraft?.lang || matchedDraft?.articleLangs?.[0] || available[0];
+  if (lang && (available.length || matchedDraft?.articleLangs?.length) && !available.includes(lang)) {
+    throw new Error("This language edition is not loaded. Open it again in Archive.");
+  }
+  const edition = lang ? matchedDraft?.deckManuscripts?.[lang] : undefined;
+  const cleanTitle = edition?.title || cleanMaterialTitle(matchedDraft?.title || item.title, untitledFallback);
 
   const docRef = resolveDeckSlideFileRef(item, matchedDraft);
   let activeDeck = input.openedDeck ?? (docRef ? peekCachedDeckSlides(docRef.cid) : undefined);
@@ -585,7 +650,16 @@ export async function convertDeckToManuscript(input: {
   const distinctResolvedSlides = new Set(resolvedSections.map((s) => s.slide));
   const hasMultiSlideChapters =
     (input.preloadedChapters?.length ?? 0) > 1 || distinctResolvedSlides.size > 1;
-  const needsRawDocumentParse = !activeDeck && slideImages.size < 2;
+  const editionPages = new Set<number>();
+  if (edition) {
+    if (!edition.blocks.some((b) => b.kind === "image" && b.cover)) editionPages.add(1);
+    for (const b of edition.blocks) {
+      if (b.kind === "image" && b.slide && !b.assetCids?.length) editionPages.add(b.slide);
+    }
+  }
+  const needsRawDocumentParse = !activeDeck && (edition
+    ? [...editionPages].some((page) => !slideImages.has(page) || (docRef && page === 1))
+    : slideImages.size < 2);
 
   if (needsRawDocumentParse && docRef) {
     activeDeck = await withTimeout(
@@ -598,7 +672,7 @@ export async function convertDeckToManuscript(input: {
   }
 
   let resolvedSlideTexts = activeDeck?.slideTexts;
-  if (activeDeck && !hasMultiSlideChapters && activeDeck.slideTexts.size === 0 && activeDeck.ensureSlideTexts) {
+  if (!edition && activeDeck && !hasMultiSlideChapters && activeDeck.slideTexts.size === 0 && activeDeck.ensureSlideTexts) {
     resolvedSlideTexts = await withTimeout(activeDeck.ensureSlideTexts(24), 4000, activeDeck.slideTexts);
   }
 
@@ -609,7 +683,7 @@ export async function convertDeckToManuscript(input: {
       slideImages.size,
     );
 
-    const chapters =
+    const chapters = edition ? [] :
       input.preloadedChapters && input.preloadedChapters.length > 1
         ? input.preloadedChapters
         : buildResolvedDeckChapters({
@@ -620,14 +694,14 @@ export async function convertDeckToManuscript(input: {
             totalPages,
           });
 
-    const wantedPages: number[] = [1];
+    const wantedPages: number[] = edition ? [...editionPages] : [1];
     for (const ch of chapters) {
       if (ch.slide >= 1 && ch.slide <= totalPages && !wantedPages.includes(ch.slide)) {
         wantedPages.push(ch.slide);
       }
       if (wantedPages.length >= 20) break;
     }
-    if (wantedPages.length < 2 && totalPages >= 2) {
+    if (!edition && wantedPages.length < 2 && totalPages >= 2) {
       const extraCount = Math.min(totalPages, 16);
       for (let i = 1; i < extraCount; i += 1) {
         const page =
@@ -654,7 +728,7 @@ export async function convertDeckToManuscript(input: {
       if (activeDeck) {
         const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
         if (rendered) {
-          const cid = `deck-slide-${item.id}-p${page}`;
+          const cid = `deck-slide-${docRef?.cid ?? item.id}-p${page}`;
           const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
           const asset: AssetRef = {
             cid,
@@ -695,6 +769,8 @@ export async function convertDeckToManuscript(input: {
     for (const entry of pageEntries) {
       if (entry) renderedByPage.set(entry.page, entry);
     }
+
+    if (edition && matchedDraft) return renderManuscript(matchedDraft, edition, renderedByPage, item, cityHost);
 
     const coverMedia = renderedByPage.get(1) ?? [...renderedByPage.values()][0] ?? null;
     const attachedMedia = [...renderedByPage.values()];

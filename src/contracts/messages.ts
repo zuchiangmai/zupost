@@ -1,3 +1,4 @@
+import type { XDraftReceipt, XDraftRequest } from "../core/x-draft-rpc.ts";
 import type {
   ChannelId,
   ChannelRunState,
@@ -49,6 +50,7 @@ export interface DeliveryTargetRef {
 }
 
 export interface StudioHandoffState {
+  readonly articleLang?: string;
   readonly scope?: string;
   readonly handoffId: string;
   readonly eventId?: string;
@@ -82,6 +84,7 @@ export type ExtensionRequest =
   | { readonly type: "GET_DELIVERIES" }
   | {
       readonly type: "OPEN_STUDIO";
+      readonly articleLang?: string;
       readonly eventId?: string;
       readonly draftId?: string;
       readonly draft?: CityDraftSummary;
@@ -106,6 +109,7 @@ export type ExtensionRequest =
   | { readonly type: "REFRESH_CITY_BRIDGE" }
   | { readonly type: "READ_CITY_THUMB"; readonly cid: string; readonly mime?: string; readonly maxDim?: number }
   | { readonly type: "READ_CITY_BLOB"; readonly cid: string; readonly mime?: string }
+  | { readonly type: "SAVE_X_DRAFT"; readonly req: XDraftRequest; readonly expires: number }
   | { readonly type: "SCHEDULE_ON_CITY"; readonly req: ServerScheduleRequest }
   | { readonly type: "SUGGEST_CITY_EDITS"; readonly req: EditorialSuggestRequest };
 
@@ -135,6 +139,7 @@ export type ExtensionResponse =
   | { readonly ok: true; readonly openedTabId: number }
   | { readonly ok: true; readonly dataUrl: string }
   | { readonly ok: true; readonly bytesBase64?: string; readonly cachedInMediaStore?: boolean; readonly mime: string }
+  | { readonly ok: true; readonly draft: XDraftReceipt }
   | { readonly ok: true; readonly scheduled: ServerScheduleResult }
   | { readonly ok: true; readonly suggestions: readonly StoredSuggestion[] }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly error: string; readonly notSent?: true };

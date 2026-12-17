@@ -24,7 +24,7 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     ...(draft.owner ? { owner: draft.owner } : {}),
     ...(draft.edition ? { edition: draft.edition } : {}),
     ...(draft.lang ? { lang: draft.lang } : {}),
-    structured: Boolean(draft.articleBlocks?.length),
+    structured: Boolean(draft.articleBlocks?.length || draft.deckManuscripts),
   };
 }
 
@@ -33,9 +33,19 @@ export function canReopenCityEdit(
   draft: CityDraftSummary,
   session: CityScope,
 ): boolean {
-  return Boolean(source && source.scope === cityScopeKey(session) && source.draftId === draft.id &&
+  if (!source || source.draftId !== draft.id) return false;
+  const lang = source.lang;
+  const edition = lang && draft.deckManuscripts?.[lang];
+  if (edition) {
+    const assets = new Set(edition.assets.filter((a) => a.mime.startsWith("image/")).map((a) => a.cid));
+    if (edition.blocks.some((b) => b.kind === "image" && !b.slide &&
+      (!b.assetCids?.length || b.assetCids.some((cid) => !assets.has(cid))))) return false;
+  }
+  return Boolean(source.scope === cityScopeKey(session) &&
+    source.structured === Boolean(draft.articleBlocks?.length || draft.deckManuscripts) &&
     source.owner === draft.owner && source.entityId === draft.entityId &&
-    source.edition === draft.edition && source.lang === draft.lang && source.revision === draft.updatedAt);
+    source.edition === draft.edition && lang === (draft.lang ?? (edition ? lang : undefined)) &&
+    source.revision === draft.updatedAt);
 }
 
 export function persistableBodyHtml(body: string): string {
@@ -71,7 +81,14 @@ export function cityArticleContent(draft: CityDraftSummary) {
   let cover: AssetRef | undefined;
   let missingMedia = false;
   for (const block of draft.articleBlocks ?? []) {
-    const text = escaped(block.text ?? "").replaceAll("\n", "<br>");
+    const raw = block.text ?? "";
+    let offset = 0;
+    let marked = "";
+    for (const [start, end] of block.marks ?? []) {
+      marked += escaped(raw.slice(offset, start)) + "<strong>" + escaped(raw.slice(start, end)) + "</strong>";
+      offset = end;
+    }
+    const text = (marked + escaped(raw.slice(offset))).replaceAll("\n", "<br>");
     const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
     switch (block.kind) {
       case "heading": {
@@ -89,6 +106,7 @@ export function cityArticleContent(draft: CityDraftSummary) {
         html.push("<hr>");
         break;
       case "image":
+        if (!block.assetCids?.length) missingMedia = true;
         for (const cid of block.assetCids ?? []) {
           const asset = available.get(cid);
           if (!asset) {

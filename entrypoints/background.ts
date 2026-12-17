@@ -1,3 +1,5 @@
+import { withDeadline } from "../src/core/scripting-deadline.ts";
+import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT, verifiedDraftReceipt } from "../src/core/x-draft-rpc.ts";
 import { defineBackground } from "wxt/utils/define-background";
 import type {
   PublishJob,
@@ -393,6 +395,66 @@ async function callOrderedCityTabRpc(
     }
   }
   return null;
+}
+
+async function saveXDraftOnCityTab(
+  request: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>,
+  sender?: chrome.runtime.MessageSender,
+): Promise<ExtensionResponse> {
+  const { req, expires } = request;
+  const rejected = (error: string): ExtensionResponse => ({ ok: false, notSent: true, error });
+  if (
+    !sender?.id ||
+    sender.id !== chrome.runtime.id ||
+    sender.frameId !== 0 ||
+    sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("studio.html")
+  ) {
+    return rejected("Save drafts from ZuPost Studio.");
+  }
+  const cached = async () => readCachedCityPayload((await chrome.storage.local.get(STORAGE_CITY_KEY))[STORAGE_CITY_KEY]);
+  if (!Number.isFinite(expires) || Date.now() >= expires || !matchesDraftRoute(await cached(), req)) {
+    return rejected("Refresh Post and check the selected X account.");
+  }
+  const { cityHost, cityDid, viewerDid, sourceId, target, expectedHandle } = req;
+  const probe = {
+    type: "CITY_RPC_X_DRAFT_READY",
+    payload: { cityHost, cityDid, viewerDid, sourceId, target, expectedHandle },
+  };
+  const tabs = await findCityTabs();
+  const available = await Promise.all(tabs.map(async (tab) => {
+    if (tab.id === undefined || !tab.url || tab.discarded) return;
+    try {
+      const url = new URL(tab.url);
+      if (url.host !== cityHost || !/^\/post(?:\/|$)/.test(url.pathname)) return;
+      const reply: unknown = await withDeadline(
+        chrome.tabs.sendMessage(tab.id, probe, { frameId: 0 }),
+        2_500,
+        new Error("Post is not responding."),
+      );
+      return isRecord(reply) && reply.ok === true ? tab.id : undefined;
+    } catch {
+      return;
+    }
+  }));
+  const tabId = available.find((id) => id !== undefined);
+  if (tabId === undefined) return rejected("Open Post in the selected city and check the connected X account.");
+  if (!matchesDraftRoute(await cached(), req) || Date.now() >= expires) {
+    return rejected("Refresh Post and check the selected X account.");
+  }
+  const reply: unknown = await withDeadline(
+    chrome.tabs.sendMessage(tabId, { type: "CITY_RPC_SAVE_X_DRAFT", payload: req, expires }, { frameId: 0 }),
+    DRAFT_WAIT_MS + 2_000,
+    new Error(UNCONFIRMED_DRAFT),
+  ).catch(() => undefined);
+  if (!isRecord(reply)) return { ok: false, error: UNCONFIRMED_DRAFT };
+  if (reply.ok !== true) {
+    if (reply.notSent === true) return rejected("The selected city or account changed. Refresh Post.");
+    return { ok: false, error: typeof reply.error === "string" && reply.error ? reply.error : UNCONFIRMED_DRAFT };
+  }
+  if (reply.error || !sameCityScope((await cached())?.session, req)) {
+    return { ok: false, error: UNCONFIRMED_DRAFT };
+  }
+  return { ok: true, draft: verifiedDraftReceipt(req, reply.data) };
 }
 
 async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
@@ -1009,6 +1071,8 @@ export default defineBackground(() => {
         }
         return { ok: false, error: "Blob unavailable." };
       }
+      case "SAVE_X_DRAFT":
+        return saveXDraftOnCityTab(req, sender);
       case "SCHEDULE_ON_CITY":
         return scheduleOnCityTab(req.req);
       case "SUGGEST_CITY_EDITS":

@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { getComposerAdapter } from "../adapters/registry.ts";
+import { isPolDraftRow } from "../core/x-draft-accounts.ts";
 import type {
   AssetRef,
   ChannelId,
@@ -43,6 +44,8 @@ export interface AttachedMediaItem {
 }
 
 export interface DistributeStudioProps {
+  readonly useXApi?: boolean;
+  readonly xDraftResults?: Readonly<Record<string, import("./useOfficialDrafts.ts").XRow>>;
   readonly locale: Locale;
   readonly draftTitle: string;
   readonly fillScope?: string | undefined;
@@ -75,7 +78,7 @@ export interface DistributeStudioProps {
   readonly scheduling?: boolean;
   readonly onScheduleOnServer?: (runAtMs: number) => void;
   readonly requireSelection?: boolean;
-  readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
+  readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[], resume?: boolean) => void;
   readonly onFocusTab: (ref: DeliveryTargetRef) => void;
   readonly onConfirmPublished: (runs: readonly ActiveDeliveryRun[]) => void;
   readonly onRetryTarget: (
@@ -203,7 +206,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       : undefined;
   const focusChannel = focusFormat?.channel;
   const focusAdapter = focusChannel ? getComposerAdapter(focusChannel) : undefined;
-  const focusSession = focusChannel ? sessions[focusChannel] : undefined;
+  const focusViaPost = focusChannel === "x-article" && props.useXApi;
+  const focusSession = focusChannel && !focusViaPost ? sessions[focusChannel] : undefined;
   const focusExpected = focusAccount?.handle ? `@${focusAccount.handle}` : undefined;
   const focusKey = focusAccount ? accountOverrideKey(focusAccount) : "";
   const focusOverride = overrides[focusKey];
@@ -246,9 +250,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const fmt = getFormatOption(family, account.defaultChannel);
     const ch = fmt.channel;
     const checked = selectedAccountIds.includes(account.id);
-    const sess = sessions[ch];
+    const api = ch === "x-article" && props.useXApi;
+    const saved = ch === "x-article" ? props.xDraftResults?.[account.id] : undefined;
+    const sess = api ? undefined : sessions[ch];
     const needsAuth = sess?.permissionGranted === false;
-    const signedIn = sess ? sess.signedIn : false;
+    const signedIn = api || (sess ? sess.signedIn : false);
     const expected = account.handle;
 
     const runState = activeRun?.states[account.id];
@@ -291,6 +297,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 .join(" · ")
             : [expected ? `@${expected}` : "", t("dist.notSignedIn")].filter(Boolean).join(" · ");
     let statusCls = signedIn ? "" : "off";
+    if (api) subText = [expected && "@" + expected.replace(/^@/, ""), t("dist.xApi")].filter(Boolean).join(" · ");
     if (summary.status === "mismatch") {
       statusCls = "warn";
     }
@@ -362,7 +369,24 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </span>
             <span className="zp-ch-fmt">{formatLabel(fmt, locale)}</span>
           </div>
-          <div className={`zp-ch-status ${statusCls}`}>{subText}</div>
+          <div className={`zp-ch-status ${saved ? saved.state === "created" ? "" : "warn" : statusCls}`} role="status">
+            {saved ? "@" + saved.handle + " · " + t(({
+              created: "dist.xCreated", unknown: "dist.xUnknown", saving: "dist.xSaving", failed: "dist.xFailed", review: "dist.xReview",
+            } as const)[saved.state]) : subText}
+          </div>
+          {saved?.detail ? <div className="zp-saved-hint" style={{overflowWrap:"anywhere"}}>{saved.detail}</div> : null}
+          {saved?.url || saved?.state === "unknown" ? (
+            <button className="zp-link-btn accent" type="button" onClick={(ev) => {
+              ev.stopPropagation();
+              onOpenExternalUrl(saved.url ?? "https://x.com/compose/articles");
+            }}>{t("dist.xInspect")}</button>
+          ) : null}
+          {saved?.state === "unknown" && checked && !activeRun ? (
+            <button className="zp-link-btn" type="button" disabled={preparing} onClick={(ev) => {
+              ev.stopPropagation();
+              onStartDelivery([account], true);
+            }}>{t("dist.xResume")}</button>
+          ) : null}
         </div>
       </div>
     );
@@ -637,9 +661,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       );
     }
 
+    const mustSelect = props.requireSelection || isPolDraftRow(focusAccount.id);
+    const canFill = !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
     const fmtBar = (
       <div className="zp-fmt-row">
-        {focusFamily.formats.length > 1 ? (
+        {focusFamily.formats.length > 1 && !isPolDraftRow(focusAccount.id) ? (
           <div className="zp-seg" role="group">
             {focusFamily.formats.map((opt) => (
               <button
@@ -656,9 +682,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <span style={{ fontSize: 12.5, color: "var(--zp-ink-3)" }}>{formatLabel(focusFormat, locale)}</span>
         )}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <button type="button" className="zp-link-btn" onClick={() => onRecheckSessions(focusChannel)}>
-            {t("dist.recheck")}
-          </button>
+          {!focusViaPost ? (
+            <button type="button" className="zp-link-btn" onClick={() => onRecheckSessions(focusChannel)}>
+              {t("dist.recheck")}
+            </button>
+          ) : null}
           {focusOverride ? (
             <button type="button" className="zp-link-btn" onClick={() => onUpdateOverride(focusKey, undefined)}>
               {t("dist.resetDefault")}
@@ -820,7 +848,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <button
                 type="button"
                 className="zp-link-btn accent"
-                disabled={preparing || scheduling || Boolean(previewIssue) || (props.requireSelection && !selectedAccountIds.includes(focusAccount.id))}
+                disabled={!canFill}
                 onClick={() => onStartDelivery([focusAccount])}
               >
                 {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -970,7 +998,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn accent"
-              disabled={preparing || scheduling || Boolean(previewIssue) || (props.requireSelection && !selectedAccountIds.includes(focusAccount.id))}
+              disabled={!canFill}
               onClick={() => onStartDelivery([focusAccount])}
             >
               {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -1062,7 +1090,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 key={props.fillScope}
                 scope={props.fillScope}
                 draft={props.sourceDraft}
-                account={selectedAccounts.length === 1 ? selectedAccounts[0] : undefined}
+                account={selectedAccounts.length === 1 && !(props.useXApi && selectedAccounts[0]?.defaultChannel === "x-article") ? selectedAccounts[0] : undefined}
                 session={selectedAccounts[0] ? sessions[selectedAccounts[0].defaultChannel] : undefined}
                 t={t}
               />
@@ -1079,7 +1107,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   disabled={preparing || scheduling || selectedAccounts.length === 0}
                   onClick={() => onStartDelivery(selectedAccounts)}
                 >
-                  {preparing ? t("dist.preparing") : t("dist.fillQueue", { count: selectedAccounts.length })}
+                  {preparing ? t("dist.preparing") : props.useXApi && selectedAccounts.every(a => a.defaultChannel === "x-article")
+                    ? t("dist.xCreate", { count: selectedAccounts.length }) : t("dist.fillQueue", { count: selectedAccounts.length })}
                 </button>
                 {onScheduleOnServer && scheduleLabels.length > 0 ? (
                   showSchedulePicker ? (

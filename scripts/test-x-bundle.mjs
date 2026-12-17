@@ -89,6 +89,7 @@ globalThis.chrome = {
   runtime: {
     id: "test",
     getManifest: () => manifest,
+    getURL: (name) => "chrome-extension://test/" + name,
     onInstalled: event(),
     onMessage: event(),
     onMessageExternal: event(),
@@ -159,10 +160,10 @@ globalThis.chrome = {
 console.log("background", manifest.version, "sha256", createHash("sha256").update(js).digest("hex"));
 runInThisContext(js, { filename: "background.js" });
 assert.equal(chrome.runtime.onMessage.listeners.size, 1);
-const send = async (message) => {
+const send = async (message, sender = { id: "test" }) => {
   const res = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error("No reply " + message.type)), 30000);
-    const ack = chrome.runtime.onMessage.fire(structuredClone(message), { id: "test" }, (data) => {
+    const ack = chrome.runtime.onMessage.fire(structuredClone(message), sender, (data) => {
       clearTimeout(timer);
       resolve(structuredClone(data));
     });
@@ -248,11 +249,68 @@ async function verifyPosts() {
   assert.equal(tabs.size, 0);
   assert.deepEqual(await runs(), []);
 }
+async function verifyOfficialDrafts() {
+  const identity = { cityHost: job.cityHost, cityDid: "did:zu:city", viewerDid: "did:zu:editor" };
+  const accounts = handles.map((handle, i) => ({
+    handle, platform: "x", id: String(100 + i), name: handle,
+    owner: ["me", "city", "delegated"][i],
+    ...(i === 2 ? { holder: "did:zu:team" } : {}),
+  }));
+  const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("studio.html") };
+  await chrome.storage.local.set({
+    zupost_city_cache_v1: {
+      session: { ...identity, activeEntityId: "city:main", activeEntityName: "Team", xDraftApi: true },
+      schedulableAccounts: accounts,
+    },
+  });
+  const edits = new Map();
+  const page = new Window({ url: "https://" + identity.cityHost + "/post" });
+  tabs.set(31, page);
+  chrome.tabs.sendMessage = async (id, { type, payload }, options) => {
+    assert.equal(id, 31);
+    assert.equal(options.frameId, 0);
+    if (type === "CITY_RPC_X_DRAFT_READY") {
+      assert.equal(payload.article, undefined);
+      return { ok: true };
+    }
+    assert.equal(type, "CITY_RPC_SAVE_X_DRAFT");
+    const account = payload.target.account;
+    const draft = "900" + account;
+    assert.equal(edits.has(account), false);
+    edits.set(account, payload);
+    return { ok: true, data: {
+      id: draft, account, handle: payload.expectedHandle, url: "https://x.com/compose/articles/edit/" + draft,
+    } };
+  };
+  try {
+    await Promise.all(accounts.map(async ({ handle, id, owner, holder }) => {
+      const media = { cid: "local-" + id, mime: "image/png", bytesBase64: Buffer.from(pictures.get(handle).source.bytes).toString("base64") };
+      const req = {
+        ...identity, sourceId: "article", expectedHandle: handle,
+        target: { platform: "x", owner, account: id, ...(holder ? { holder } : {}) },
+        article: { title: "Story", cover: media, blocks: [
+          { kind: "paragraph", text: message(handle) }, { kind: "image", media, caption: "Photo" },
+        ] },
+      };
+      const result = await send({ type: "SAVE_X_DRAFT", req, expires: Date.now() + 20000 }, sender);
+      assert.equal(result.draft.id, "900" + id);
+      assert.deepEqual(edits.get(id), req);
+    }));
+    assert.equal(edits.size, 3);
+    assert.equal(tabs.size, 1);
+    assert.deepEqual(await runs(), []);
+    console.log("verified three draft-only Post payloads and receipts through bundled service worker");
+  } finally {
+    tabs.delete(31);
+    await page.happyDOM.close();
+  }
+}
 try {
   if (!process.argv.includes("--articles-only")) await verifyPosts();
   await articles.verify({ send, runs, waitFor, job, pictures, loadTab });
   assert.equal(tabs.size, 0);
   assert.deepEqual(await runs(), []);
+  await verifyOfficialDrafts();
   assert.equal(attemptedFetch, 0);
   console.log("PASS", session);
 } catch (error) {
