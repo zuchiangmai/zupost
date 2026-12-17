@@ -33,6 +33,97 @@ const sample: ActiveDeliveryRun = {
 };
 const onReceipt = async () => ({ noteKey: "note", receiptCount: 1 });
 
+const direct: PublishJob = {
+  ...job, cityDid: "did:zu:city", jobId: "direct", surface: "studio", directXArticles: true,
+  targets: job.targets.slice(2),
+};
+const legacy: ActiveDeliveryRun = {
+  ...sample, job: { ...job, cityDid: "did:zu:city", surface: "studio" }, paused: true,
+  states: { alice: ready, cityhall: queued, bob: queued },
+};
+
+test("direct X queues do not inherit or overwrite previous browser jobs for the same manuscript", () => {
+  const result = enqueueJob([legacy], direct, 2);
+  assert.equal(result.runs.length, 2);
+  assert.equal(result.runs[0]?.paused, true);
+  assert.equal(result.runs[0]?.states.alice, ready);
+  assert.deepEqual(nextFillable(result.runs), { runId: "direct", targetId: "bob" });
+  const other = { ...direct, jobId: "other", targets: job.targets.slice(1, 2) };
+  const next = enqueueJob([{ ...result.runs[1]!, states: { bob: { ...ready, activeHandle: "bob" } } }], other, 3);
+  assert.equal(next.runs[0]?.states.bob?.state, "draft-ready");
+  assert.deepEqual(nextFillable(next.runs), { runId: "other", targetId: "cityhall" });
+  const paused = { ...result.runs[1]!, paused: true };
+  const fresh = enqueueJob([paused], { ...direct, jobId: "confirmed-new" }, 4);
+  assert.equal(fresh.runs[0]?.paused, true);
+  assert.deepEqual(nextFillable(fresh.runs), { runId: "confirmed-new", targetId: "bob" });
+  const news = enqueueJob([legacy], { ...legacy.job, jobId: "other-platform", targets: [{ id: "news", channel: "substack" }] }, 5);
+  assert.equal(news.runs[0]?.states.alice, ready);
+  assert.deepEqual(nextFillable(news.runs), { runId: "other-platform", targetId: "news" });
+});
+
+test("resuming a paused mixed delivery retains published receipts and never resubmits an omitted X article", () => {
+  const remaining: readonly DeliveryTarget[] = [
+    { id: "news", channel: "substack" }, { id: "post", channel: "x", expectedHandle: "alice" },
+  ];
+  const saved = { ...ready, activeHandle: "bob" };
+  const sent = { state: "published", publishedUrl: "https://example.com/news" } as const;
+  const paused: ActiveDeliveryRun = {
+    ...legacy, job: { ...direct, targets: [...direct.targets, ...remaining] }, receiptCount: 1,
+    states: { bob: saved, news: sent, post: queued },
+  };
+  const resume: PublishJob = { ...legacy.job, jobId: "resume", targets: remaining };
+  const result = enqueueJob([paused], resume, 2);
+  assert.equal(result.runs.length, 1);
+  assert.equal(result.runs[0]?.paused, false);
+  assert.equal(result.runs[0]?.receiptCount, 1);
+  assert.equal(result.runs[0]?.states.news, sent);
+  assert.equal(result.runs[0]?.states.bob, saved);
+  assert.deepEqual(nextFillable(result.runs), { runId: "direct", targetId: "post" });
+  assert.deepEqual(result.staleTabIds, []);
+  const incomplete = { ...paused, states: { ...paused.states, bob: queued } };
+  const separate = enqueueJob([incomplete], resume, 2);
+  assert.equal(separate.runs[0]?.paused, true);
+  assert.ok(separate.runs[1]?.job.targets.every((target) => target.channel !== "x-article"));
+});
+
+test("direct X queues ignore detached frozen history but never leave a live unsaved article", () => {
+  const detached = { state: "stopped", code: "save-pending", detail: "Interrupted", draftUrl: url } as const;
+  const frozen = { ...legacy, states: { alice: detached, cityhall: queued, bob: queued } };
+  assert.deepEqual(nextFillable(enqueueJob([frozen], direct, 2).runs), { runId: "direct", targetId: "bob" });
+  for (const active of [
+    { ...frozen, paused: false },
+    { ...frozen, states: { ...frozen.states, alice: pending } },
+    { ...frozen, job: { ...frozen.job, directXArticles: true as const } },
+  ]) assert.equal(nextFillable(enqueueJob([active], direct, 2).runs), undefined);
+});
+
+test("direct X cannot duplicate a known old editor under a new account row ID", async (t) => {
+  const browser = articleBrowser(t);
+  const fill = browser.fill(async () => ({ draftUrl: url + "1", activeHandle: "alice" }));
+  const runner = new SequentialRunner({ onReceipt, loadRuns: async () => [legacy] });
+  await assert.rejects(runner.start({ ...direct, targets: [{ id: "new-row", channel: "x-article", expectedHandle: "ALICE" }] }), /X draft/i);
+  await runner.settled();
+  assert.equal(fill.mock.callCount(), 0);
+  const saved = (await runner.getRuns())[0]?.states.alice;
+  assert.ok(saved?.state === "draft-ready" && saved.draftUrl === url);
+});
+
+test("direct X retries after an unconfirmed write cannot open another editor", async (t) => {
+  const browser = articleBrowser(t);
+  const editor = await chrome.tabs.create({ url: "https://x.com/compose/articles" });
+  const fill = browser.fill(async () => ({ draftUrl: url, activeHandle: "bob" }));
+  const interrupted: ActiveDeliveryRun = {
+    job: direct, startedAt: 1, receiptCount: 0,
+    states: { bob: { state: "stopped", code: "dom-changed", detail: "Timed out", tabId: editor.id! } },
+  };
+  const runner = new SequentialRunner({ onReceipt, loadRuns: async () => [interrupted] });
+  const current = await runner.retryTarget({ runId: "direct", targetId: "bob" });
+  await runner.settled();
+  assert.equal(current[0]?.states.bob?.state, "stopped");
+  assert.equal(fill.mock.callCount(), 0);
+  assert.ok(browser.tabs.has(editor.id!));
+});
+
 function hasSwitch(adapter?: ComposerAdapter): adapter is ComposerAdapter & Required<Pick<ComposerAdapter, "switchAccount">> {
   return typeof adapter?.switchAccount === "function";
 }
@@ -403,6 +494,45 @@ for (const check of ["canRun", "stillCurrent"] as const) {
     assert.equal(second?.states.bob?.state, "draft-ready");
   });
 }
+
+test("an X image whose reply was lost is verified by reading the draft without sending the file again", async (t) => {
+  const browser = articleBrowser(t);
+  browser.tabs.set(77, url);
+  const adapter = getComposerAdapter("x-article");
+  const target = job.targets[0];
+  assert.ok(adapter && target && job.work.kind === "article");
+  let uploads = 0;
+  let reopened = false;
+  Object.defineProperty(chrome.scripting, "executeScript", {
+    value: async ({ args }: { args?: [{ mode?: string; file?: object }] }) => {
+      const arg = args?.[0];
+      if (!arg) return [{ result: "alice" }];
+      if (arg.file) {
+        uploads++;
+        return new Promise(() => {});
+      }
+      if (arg.mode === "readback") reopened = true;
+      const article = { missing: [], captions: [], needsCover: uploads === 0, lexical: true };
+      return [{ result: { ok: true, activeHandle: "alice", draftUrl: url, article } }];
+    },
+  });
+  const cover = {
+    cid: "cover", name: "cover.png", mime: "image/png", size: 1, origin: "local" as const,
+    source: { kind: "inline" as const, bytes: new Uint8Array([1]) },
+  };
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const done = adapter.fillDraft({
+    tabId: 77, resumeArticleUrl: url, target, job: { ...job, work: { ...job.work, cover } }, override: undefined,
+    resolveAsset: async () => new File(["x"], "cover.png", { type: "image/png" }), reportProgress() {},
+  }).catch((error: unknown) => error);
+  for (let elapsed = 0; elapsed < 150000; elapsed += 1000) {
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(uploads, 1);
+  assert.deepEqual(await done, { draftUrl: url, activeHandle: "alice" });
+  assert.equal(reopened, true);
+});
 
 test("a slow valid session check and a long X article upload can both finish", async (t) => {
   const browser = articleBrowser(t);

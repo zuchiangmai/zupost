@@ -44,6 +44,7 @@ import {
   workTitle,
 } from "./delivery-run.ts";
 import { resolveDeliveryForChannel } from "./format-engine.ts";
+import { inspectPastArticles, validDirectArticles } from "./x-draft-history.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { navigateTabAndWait, waitForTabComplete, withDeadline } from "./scripting-deadline.ts";
 
@@ -519,6 +520,13 @@ export class SequentialRunner {
 
   async start(job: PublishJob): Promise<readonly ActiveDeliveryRun[]> {
     await this.ready;
+    if (job.directXArticles !== undefined) {
+      if (!validDirectArticles(job)) throw new Error("Check the selected X accounts in Studio.");
+      const scope = { cityHost: job.cityHost, ...(job.cityDid ? { cityDid: job.cityDid } : {}), viewerDid: job.authorDid };
+      if (this.runs.some((run) => run.job.jobId === job.jobId) || job.targets.some((target) =>
+        target.channel === "x-article" && inspectPastArticles(this.runs, scope, job, target.expectedHandle ?? "").blocked
+      )) throw new Error("Check the existing X draft before starting another delivery.");
+    }
     if (job.automatic && this.runs.some((run) => run.job.draftId === job.draftId)) return this.runs;
     const queued = enqueueJob(this.runs, job, Date.now());
     if (this.activeTask) {
@@ -540,6 +548,16 @@ export class SequentialRunner {
     const found = this.locate(ref);
     if (!found || found.run.paused || found.run.job.automatic || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
     const article = found.target.channel === "x-article";
+    if (found.run.job.directXArticles && (article || options?.nextChannel === "x-article")) {
+      if (options?.nextChannel) return this.runs;
+      if (found.state?.state === "stopped" && !targetArticleUrl(found.target, found.state) &&
+        (found.state.code === "save-pending" || found.state.code === "dom-changed" || found.state.code === "tab-closed")) {
+        this.commit(patchTarget(this.runs, ref, {
+          ...found.state, detail: "Check X Drafts before resuming this account in Studio.",
+        }));
+        return this.runs;
+      }
+    }
     if (article && found.state?.state === "draft-ready") return this.focusTargetTab(ref);
     if (article && found.state?.state === "stopped" && found.state.code === "save-pending" && options?.nextChannel) return this.runs;
     this.interrupt(ref.runId, ref.targetId);

@@ -3,7 +3,7 @@ import test from "node:test";
 import type { CitySchedulableAccount } from "../src/contracts/composer.ts";
 import type { ConnectedChannelAccount } from "../src/core/channel-accounts.ts";
 import { matchSchedulableTargets } from "../src/core/server-schedule.ts";
-import { articleAccounts, isPolDraftRow, resolveArticleAccount } from "../src/core/x-draft-accounts.ts";
+import { directArticleIds, articleAccounts, isPolDraftRow, resolveArticleAccount } from "../src/core/x-draft-accounts.ts";
 
 const scope = "city/viewer";
 const entity = "city:main";
@@ -78,4 +78,14 @@ test("an explicit row cannot be reused after a change of viewer, account, entity
   assert.equal(resolve([...accounts, target]), undefined);
   assert.deepEqual(articleAccounts([], [target, target], scope, entity), []);
   assert.deepEqual(articleAccounts([], [{ ...target, holder: "" }], scope, entity), []);
+});
+
+test("browser-only delegated accounts stay direct alongside Post accounts, never as a fallback for an ambiguous Post account", () => {
+  const direct = {...local("South"), kind: "delegated" as const};
+  const rows = articleAccounts([local("North"), direct], accounts, scope, entity);
+  assert.deepEqual([...directArticleIds(rows, accounts)], [direct.id]);
+  assert.deepEqual([...directArticleIds(rows, [...accounts, accounts[0]!])], [direct.id]);
+  assert.deepEqual([...directArticleIds(rows, [])], ["x::North",direct.id]);
+  assert.equal(directArticleIds([{...direct,handle:""}],[]).size,0);
+  assert.equal(directArticleIds([direct,{...direct,id:"other"}],[]).size,0);
 });

@@ -760,6 +760,7 @@ test("Studio saves only the selected edition via Post, retains per-account recei
   const material = { ref: "deck", id: "deck", kind: "deck" as const, pool: "archive" as const, title: "Deck", deckPages: 2, at: 1 };
   const requests: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>["req"][] = [];
   const unexpected: string[] = [];
+  const directJobs: Extract<ExtensionRequest, { type: "START_DELIVERY" }>["job"][] = [];
   let authorized = accounts.slice(1);
   function reply(message: ExtensionRequest): ExtensionResponse {
     switch (message.type) {
@@ -776,6 +777,7 @@ test("Studio saves only the selected edition via Post, retains per-account recei
         states: { "old-east": { state: "stopped", code: "dom-changed", detail: "Filling the draft timed out." } },
       }] };
       case "PROBE_SESSIONS": return { ok: true, sessions: [] };
+      case "START_DELIVERY": directJobs.push(message.job);return { ok:true, runs: [] };
       case "SAVE_X_DRAFT": {
         const { expectedHandle: handle, target: { account } } = message.req;
         requests.push(message.req);
@@ -841,8 +843,30 @@ test("Studio saves only the selected edition via Post, retains per-account recei
       await waitUntil(() => host.querySelectorAll(".ProseMirror img").length === 2 ? true : null);
       host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
       await waitUntil(() => statuses().length === 3 ? true : null);
-      assert.match(statuses()[0] ?? "", /Connect this account in Post/);
+      assert.match(statuses()[0] ?? "", /Save directly in X/);
       assert.equal(requests.length, 0);
+      const before = new Set(Array.from({length:localStorage.length},(_,i)=>localStorage.key(i)));
+      for (const row of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) row.click();
+      const mixed=await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+      await waitUntil(() => mixed.textContent?.includes("3 X Accounts") ? true : null);
+      mixed.click();
+      await waitUntil(() => directJobs.length===1 && !mixed.disabled ? true : null);
+      const direct = directJobs[0];
+      assert.ok(direct?.directXArticles);
+      assert.deepEqual(direct.targets.map(t=>t.expectedHandle),["North"]);
+      assert.equal(direct.work.kind, "article");
+      assert.equal(direct.work.title,en.title);
+      assert.deepEqual(requests.map(r=>r.expectedHandle),["West"]);
+      mixed.click();
+      await sleep(50);
+      await waitUntil(()=>statuses()[0]?.includes("Check whether X saved") && !mixed.disabled ? true : null);
+      assert.equal(directJobs.length,1);
+      assert.equal(requests.length,1);
+      requests.length=0;
+      for (let i=localStorage.length-1;i>=0;i--) {
+        const key=localStorage.key(i);
+        if(key?.startsWith("zupost.x") && !before.has(key))localStorage.removeItem(key);
+      }
     } finally {
       disconnected.unmount();
       authorized = accounts;

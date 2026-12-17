@@ -398,18 +398,18 @@ async function callOrderedCityTabRpc(
   return null;
 }
 
+function studioSender(sender?: chrome.runtime.MessageSender): boolean {
+  return !!sender?.id && sender.id === chrome.runtime.id && sender.frameId === 0 &&
+    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("studio.html");
+}
+
 async function saveXDraftOnCityTab(
   request: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>,
   sender?: chrome.runtime.MessageSender,
 ): Promise<ExtensionResponse> {
   const { req, expires } = request;
   const rejected = (error: string): ExtensionResponse => ({ ok: false, notSent: true, error });
-  if (
-    !sender?.id ||
-    sender.id !== chrome.runtime.id ||
-    sender.frameId !== 0 ||
-    sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("studio.html")
-  ) {
+  if (!studioSender(sender)) {
     return rejected("Save drafts from ZuPost Studio.");
   }
   const cached = async () => readCachedCityPayload((await chrome.storage.local.get(STORAGE_CITY_KEY))[STORAGE_CITY_KEY]);
@@ -756,6 +756,9 @@ export default defineBackground(() => {
     ) {
       if (req.type === "START_DELIVERY" && req.job.automatic) {
         return { ok: false, error: "Automatic delivery requires a verified city draft." };
+      }
+      if (req.type === "START_DELIVERY" && req.job.directXArticles !== undefined && !studioSender(sender)) {
+        return { ok: false, error: "Select your browser accounts in ZuPost Studio." };
       }
       if (req.type === "GET_DELIVERIES") return { ok: true, runs: await runner.getRuns() };
       const session = await currentSession();

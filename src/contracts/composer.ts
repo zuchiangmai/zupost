@@ -405,6 +405,7 @@ export interface DeliveryTarget {
 }
 
 export interface PublishJob {
+  readonly directXArticles?: true;
   readonly automatic?: { readonly rule: string; readonly tab: number };
   readonly sourceRevision?: number;
   readonly jobId: string;

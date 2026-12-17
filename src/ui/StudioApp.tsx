@@ -1589,8 +1589,8 @@ export function StudioApp(): ReactNode {
         !citySession.xDraftApi || acc.defaultChannel !== "x-article" || !selectedAccountIds.includes(acc.id)
       ))) return;
       const generation = draftGeneration.current;
-      const viaPol = useApi || targetAccounts.filter((acc) => acc.defaultChannel === "x-article").length > 1;
-      const channels = targetAccounts.map((acc) => acc.defaultChannel).filter((ch) => !viaPol || ch !== "x-article");
+      const channels = targetAccounts.filter((acc) =>
+        acc.defaultChannel !== "x-article" || official.direct.has(acc.id)).map((acc) => acc.defaultChannel);
       if (
         activeSource &&
         (activeSource.scope !== currentScope ||
@@ -1601,11 +1601,8 @@ export function StudioApp(): ReactNode {
         return;
       }
       const granted = !channels.length || await requestChannelHostPermissions(channels);
-      if (!granted) {
-        showToast(t("dist.permDeclined"));
-        return;
-      }
-      const liveSessions = channels.length ? await refreshSessions() : {};
+      if (!granted) showToast(t("dist.permDeclined"));
+      const liveSessions = granted && channels.length ? await refreshSessions() : {};
       if (generation !== draftGeneration.current) return;
       const canonical = !(activeSource?.edition || activeSource?.lang) && channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
@@ -1648,11 +1645,10 @@ export function StudioApp(): ReactNode {
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
-      const browserTargets = targets.filter((target) => !viaPol || target.channel !== "x-article");
-      if (browserTargets.length !== targets.length) {
-        await official.save(job, resume, () => generation === draftGeneration.current);
-        if (!browserTargets.length || generation !== draftGeneration.current) return;
-      }
+      const direct = await official.save(job, resume, () => generation === draftGeneration.current, granted);
+      if (!granted || generation !== draftGeneration.current) return;
+      const browserTargets = targets.filter((target) => target.channel !== "x-article" || direct.has(target.id));
+      if (!browserTargets.length) return;
       for (const target of browserTargets) {
         const adapter = getComposerAdapter(target.channel);
         if (!adapter) {
@@ -1667,13 +1663,15 @@ export function StudioApp(): ReactNode {
           return;
         }
       }
-      const preparedJob = await prepareSlideImages({ ...job, targets: browserTargets });
+      const preparedJob = await prepareSlideImages({
+        ...job, targets: browserTargets, ...(direct.size ? { directXArticles: true } : {}),
+      });
       if (generation !== draftGeneration.current) return;
       setClosedRunId("");
       const started = await updateDeliveries({ type: "START_DELIVERY", job: preparedJob });
       if (generation !== draftGeneration.current) return;
       if (started) {
-        showToast(t("studio.prepareDrafts", { count: channels.length }));
+        showToast(t("studio.prepareDrafts", { count: browserTargets.length }));
       } else {
         showToast(t("studio.loadExtHint"));
       }
@@ -1682,7 +1680,7 @@ export function StudioApp(): ReactNode {
       activeCityDraftId,
       official.save,
       selectedAccountIds,
-      useApi,
+      official.direct,
       cityDrafts,
       activeSource,
       activeEntity,
@@ -2063,6 +2061,7 @@ export function StudioApp(): ReactNode {
           locale={locale}
           xDraftResults={official.statuses}
           useXApi={useApi}
+          directXIds={official.direct}
           onOpenPost={() => void openCityLoginTab("https://" + citySession.cityHost + "/post")}
           fillScope={currentScope}
           sourceDraft={

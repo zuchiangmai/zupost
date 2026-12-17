@@ -86,3 +86,20 @@ export function resolveArticleAccount(
     ...(account.holder ? { holder: account.holder } : {}),
   };
 }
+
+export function directArticleIds(
+  rows: readonly ConnectedChannelAccount[],
+  authorized: readonly CitySchedulableAccount[],
+): ReadonlySet<string> {
+  const direct = new Set<string>();
+  const articles = rows.filter((r) => r.familyId === "x" && r.defaultChannel === "x-article");
+  const key = (handle?: string) => normalizeHandle(handle).toLowerCase();
+  for (const row of articles) {
+    if (isPolDraftRow(row.id) || !X_HANDLE.test(row.handle)) continue;
+    const handle = key(row.handle);
+    if (articles.filter((a) => key(a.handle) === handle).length !== 1) continue;
+    if (authorized.some((a) => a.platform === "x" && key(a.handle) === handle)) continue;
+    direct.add(row.id);
+  }
+  return direct;
+}

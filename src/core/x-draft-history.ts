@@ -2,7 +2,9 @@ import type { CityIdentitySession, PublishJob } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import type { CityDraftSource } from "./city-article.ts";
 import { canAccessDelivery, type CityScope } from "./city-scope.ts";
-import { cleanHandle, targetArticleUrl, workTitle } from "./delivery-run.ts";
+import { X_HANDLE } from "./channel-settings.ts";
+import { cleanHandle, manualCityArticleQueue, targetArticleUrl, workTitle } from "./delivery-run.ts";
+import { isPolDraftRow } from "./x-draft-accounts.ts";
 
 type PreviousArticle = {
   readonly id: string;
@@ -34,10 +36,27 @@ export function isPreviousArticle(ids: ReadonlySet<string> | null, id: string, s
   return !ids || ids.has(JSON.stringify([scope, id])) || ids.has(JSON.stringify([null, id]));
 }
 
+export function validDirectArticles(job: PublishJob): boolean {
+  if (job.directXArticles !== true || job.automatic || job.origin !== "extension" || job.surface !== "studio" ||
+    typeof job.draftId !== "string" || !job.draftId.trim() || typeof job.jobId !== "string" || !job.jobId.trim() ||
+    !Array.isArray(job.targets)) return false;
+  const ids = new Set<string>();
+  const handles = new Set<string>();
+  for (const target of job.targets) {
+    if (typeof target?.id !== "string" || !target.id.trim() || ids.has(target.id) || isPolDraftRow(target.id)) return false;
+    ids.add(target.id);
+    if (target.channel !== "x-article") continue;
+    if (typeof target.expectedHandle !== "string" || !X_HANDLE.test(target.expectedHandle)) return false;
+    const handle = cleanHandle(target.expectedHandle).toLowerCase();
+    if (handle === "unknown" || handles.has(handle)) return false;
+    handles.add(handle);
+  }
+  return handles.size > 0;
+}
+
 export function oldArticleQueue(job: PublishJob, session?: CityIdentitySession) {
-  return !job.automatic && Boolean(job.cityDid) && job.targets.length > 0 &&
-    job.targets.every((target) => target.channel === "x-article") &&
-    (job.targets.length > 1 || Boolean(session?.xDraftApi));
+  if (job.directXArticles !== undefined) return !validDirectArticles(job);
+  return manualCityArticleQueue(job) && (job.targets.length > 1 || Boolean(session?.xDraftApi));
 }
 
 export function inspectPastArticles(

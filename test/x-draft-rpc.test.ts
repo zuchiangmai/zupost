@@ -97,6 +97,35 @@ async function setup() {
   };
 }
 
+test("direct X queues require Studio's main frame and a matching viewer", async () => {
+  const h = await setup();
+  try {
+    const start: ExtensionRequest = {
+      type: "START_DELIVERY",
+      job: {
+        origin: "extension", surface: "studio", directXArticles: true, jobId: "direct", draftId: "story",
+        authorDid: "did:zu:other", cityHost: city.cityHost, cityDid: city.cityDid, entityId: "team", contentCid: "body",
+        targets: [{ id: "local", channel: "x-article", expectedHandle: "alice" }],
+        work: { kind: "article", title: "Title", cleanHtml: "<p>Intro</p>", plainText: "Intro", figures: [], links: [] },
+      },
+    };
+    for (const sender of [{ ...studioSender, frameId: 1 }, { ...studioSender, id: "other" },
+      { ...studioSender, url: "https://zuchiangmai.com/post" }]) {
+      h.state.sender = sender;
+      const response: ExtensionResponse = await chrome.runtime.sendMessage(start);
+      assert.equal(response.ok, false);
+      assert.match(response.error, /Studio/);
+    }
+    h.state.sender = studioSender;
+    const response: ExtensionResponse = await chrome.runtime.sendMessage(start);
+    assert.equal(response.ok, false);
+    assert.match(response.error, /original city/);
+    assert.equal(h.sent.length, 0);
+  } finally {
+    h.restore();
+  }
+});
+
 test("only the selected top-level Post document receives the article", async () => {
   const h = await setup();
   try {

@@ -1,6 +1,8 @@
 import type { ArticleInjectPayload, InjectResult, XArticleCheck, XCaptionPayload, XMediaInjectPayload, XMissingFigure } from "./inject-types.ts";
 
-async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjectPayload | XArticleCheck | XCaptionPayload): Promise<InjectResult> {
+export type XArticleMediaRequest = XMediaInjectPayload & { readonly check?: XArticleCheck; readonly figureIndex?: number };
+
+async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMediaRequest | XArticleCheck | XCaptionPayload): Promise<InjectResult> {
   const mismatch = new Error("Check the signed-in X account before filling.");
   const expected = (request?.expectedHandle ?? "").trim().replace(/^@+/, "").toLowerCase();
   const dialogSelector = '[role="dialog"],[aria-modal="true"],[data-testid="sheetDialog"]';
@@ -200,17 +202,25 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
   }
 
   function saveState(): "failed" | "pending" | "saved" | "unknown" {
-    const header = document.querySelector('[data-article-part="header-start"]');
+    const excluded = 'nav,aside,[role="listitem"],[role="list"],[contenteditable="true"],a,textarea,button,[role="dialog"]';
+    const header = Array.from(document.querySelectorAll('[data-article-part="header-start"]'))
+      .find((el) => !el.closest(excluded) && visible(el));
     const editor = findBody(findTitle());
     const scope = header ?? editor?.closest('section,[role="region"]') ?? document.querySelector("main") ?? document;
     const selector = header
       ? 'span,[role="status"],[role="alert"],[aria-live],[data-testid*="save" i]'
       : 'h2 span,[role="heading"] span,[role="status"],[role="alert"],[aria-live],[data-testid*="save" i]';
-    const labels = Array.from(scope.querySelectorAll(selector))
-      .filter((el) => !el.closest('nav,aside,[role="listitem"],[role="list"],[contenteditable="true"],a,textarea,button') &&
-        (el.textContent?.length ?? 0) < 170 && visible(el))
-      .map((el) => normalize(el instanceof HTMLElement ? el.innerText || el.textContent || "" : el.textContent || ""));
-    if (header instanceof HTMLElement && visible(header) && !header.childElementCount) labels.push(normalize(header.innerText));
+    const draftCount = /^(?:draft|草稿|草案)\s*[·•-]\s*\d[\d,.\s]*\s*(?:words?|characters?|个字|個字|字|词|詞)\s*[·•-]\s*/i;
+    const labels: string[] = [];
+    const collect = (el: Element, requireCount: boolean) => {
+      if (el.closest(excluded) || (el.textContent?.length ?? 0) >= 170 || !visible(el)) return;
+      if (el.querySelector(excluded) || Array.from(el.querySelectorAll("*")).some((child) => !visible(child))) return;
+      const line = normalize(el instanceof HTMLElement ? el.innerText || el.textContent || "" : el.textContent || "");
+      if (!requireCount || draftCount.test(line)) labels.push(line.replace(draftCount, ""));
+    };
+    for (const el of scope.querySelectorAll(selector)) collect(el, false);
+    if (header) collect(header, false);
+    else for (const el of scope.querySelectorAll('h2,[role="heading"],header')) collect(el, true);
     const alerts = Array.from(document.querySelectorAll('[role="alert"],[data-testid="toast"]'))
       .filter(visible).map((el) => el.textContent ?? "");
     const failed = /无法保存|未能保存|未保存|保存失败|保存出错|儲存失敗|無法儲存|上传失败|媒体处理失败|(?:failed|unable) to (?:save|upload)|(?:couldn['’]t|could not|can['’]t|cannot) (?:save|upload)|\b(?:not saved|unsaved|save failed|upload failed)\b/i;
@@ -266,7 +276,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
     return text.normalize("NFC").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, "");
   }
 
-  function layout(root: Element | DocumentFragment, check: XArticleCheck) {
+  function layout(root: Element | DocumentFragment, check: XArticleCheck, lexicalSource = false) {
     const slots: Array<{ offset: number; token?: string; caption?: string; field?: HTMLTextAreaElement | HTMLInputElement; loaded?: boolean }> = [];
     const links: string[] = [];
     const headings: string[] = [];
@@ -285,7 +295,9 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
       }
       if (!(node instanceof Element)) return;
       if (node.matches('button,textarea,input,script,style,[hidden],[aria-hidden="true"],[role="button"]')) return;
-      if (node.matches('figure,[data-lexical-decorator="true"],img,[data-testid="tweetPhoto"]')) {
+      const imageBlock = node.parentNode === root && node.matches('div[contenteditable="false"]') &&
+        node.querySelector("textarea") && node.querySelectorAll("img").length === 1;
+      if (imageBlock || node.matches('figure,[data-lexical-decorator="true"],img,[data-testid="tweetPhoto"]')) {
         const img = node instanceof HTMLImageElement ? node : node.querySelector("img");
         if (img && (img.src.includes("/emoji/") || img.classList.contains("Emoji"))) {
           visit(document.createTextNode(img.alt));
@@ -318,7 +330,11 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
         }
       }
       const heading = node.matches("h1, h2, h3, h4, h5, h6, [role=heading]") || /^h[1-6]$/i.test(node.getAttribute("data-tag") ?? "");
-      if (heading && node.textContent?.trim()) headings.push(compact(node.textContent));
+      if (heading && node.textContent?.trim()) {
+        const tag = node.getAttribute("data-tag") ?? node.tagName;
+        const depth = Number(node.getAttribute("aria-level") || tag.slice(1)) || 2;
+        headings.push((lexicalSource ? Math.min(3, Math.max(2, depth)) : depth) + ":" + compact(node.textContent));
+      }
       const block = node.matches("p,li,h1,h2,h3,h4,h5,h6,blockquote,br,pre,[data-block=true]");
       if (block) words.push(" ");
       for (const child of node.childNodes) visit(child);
@@ -334,7 +350,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
     const lexical = isLexicalBody(body);
     const template = document.createElement("template");
     template.innerHTML = lexical ? check.html : check.legacyHtml ?? check.html;
-    const wanted = layout(template.content, check);
+    const wanted = layout(template.content, check, lexical);
     const actual = layout(body, check);
     if (actual.text !== wanted.text || actual.words !== wanted.words || (!wanted.text && !check.figures.length)) {
       return failure("The saved X text differs from this edition. Your edits are intact.", "save-pending");
@@ -350,6 +366,12 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
     const captions: number[] = [];
     let cursor = 0;
     if (wanted.slots.length !== check.figures.length) return failure("Check image positions before continuing.");
+    const remaining = new Map<number, number>();
+    for (const { offset } of wanted.slots) remaining.set(offset, (remaining.get(offset) ?? 0) + 1);
+    for (const { offset } of actual.slots) remaining.set(offset, (remaining.get(offset) ?? 0) - 1);
+    if (actual.slots.some((slot) => !slot.token && (remaining.get(slot.offset) ?? 0) > 0)) {
+      return failure("Check the order of the adjacent X images before continuing.", "save-pending");
+    }
     for (const [index, slot] of wanted.slots.entries()) {
       const figure = check.figures[index];
       if (!figure || slot.token !== figure.anchorToken) return failure("Check the order of the article images.");
@@ -456,31 +478,64 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
 
   async function fill(payload: ArticleInjectPayload): Promise<InjectResult> {
     function adaptHtmlForLexical(raw: string): string {
-      if (/<h1\b/i.test(raw)) return raw;
       return raw
         .replace(/<h2(\b[^>]*)>([\s\S]*?)<\/h2>/gi, "<h1$1>$2</h1>")
-        .replace(/<h3(\b[^>]*)>([\s\S]*?)<\/h3>/gi, "<h2$1>$2</h2>");
+        .replace(/<h[3-6](\b[^>]*)>([\s\S]*?)<\/h[3-6]>/gi, "<h2$1>$2</h2>");
     }
 
-    function matchingArticle(): InjectResult | undefined {
-      const title = normalize(payload.title);
-      if (!title || !expected) return;
+    function draftList() {
+      const title = normalize(payload.title).normalize("NFC");
       const found = new Set<string>();
+      const rows: string[] = [];
+      let uncertain = false;
       for (const link of document.querySelectorAll('a[href*="/compose/articles/edit/"]')) {
         if (!(link instanceof HTMLAnchorElement) || link.origin !== location.origin ||
           !/^\/compose\/articles\/edit\/\d+\/?$/.test(link.pathname) || !visible(link) ||
-          link.closest('nav,aside,[role="dialog"],[contenteditable="true"]')) continue;
-        const matches = [link, ...link.querySelectorAll("span,div,h2,h3,[dir]")].some((node) =>
-          [node.getAttribute("title"), node.getAttribute("aria-label"), node.textContent].some((label) =>
-            label && normalize(label) === title));
-        if (matches) found.add(link.origin + link.pathname.replace(/\/$/, ""));
+          link.closest('nav,[role="dialog"],[contenteditable="true"]')) continue;
+        const labels = [link, ...link.querySelectorAll("span,div,h2,h3,[dir]")].flatMap((node) =>
+          [node.getAttribute("title"), node.getAttribute("aria-label"), node.textContent]
+            .map((label) => normalize(label ?? "").normalize("NFC")).filter(Boolean));
+        const href = link.origin + link.pathname.replace(/\/$/, "");
+        rows.push(JSON.stringify([href, labels]));
+        if (labels.includes(title)) found.add(href);
+        else if (!labels.length || labels.some((label) =>
+          /^(?:untitled(?: article)?|无标题|無標題|未命名(?:文章)?|未命名的文章)$/i.test(label) ||
+          (/(?:…|\.{3})$/.test(label) && title.startsWith(label.replace(/(?:…|\.{3})$/, "").trim())))) uncertain = true;
       }
-      if (!found.size) return;
-      const existingDraftUrl = found.values().next().value;
-      if (found.size !== 1 || !existingDraftUrl || payload.automatic) {
-        return failure("Check the existing drafts with this title in X. No new article was created.", "save-pending");
+      return { found, uncertain, rows };
+    }
+
+    async function matchingArticle(startHref: string): Promise<InjectResult | undefined> {
+      if (!expected) {
+        await sleep(600);
+        return;
       }
-      return { ...failure("Checking the saved article in X.", "save-pending"), existingDraftUrl };
+      const end = Date.now() + 15000;
+      let last = "";
+      let stableSince = 0;
+      while (Date.now() < end) {
+        verifyAccount();
+        if (location.href !== startHref || findTitle() || findBody()) break;
+        const scope = document.querySelector('main,[role="main"]') ?? document;
+        if (Array.from(scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(visible)) {
+          last = "";
+        } else {
+          const { found, uncertain, rows } = draftList();
+          const signature = JSON.stringify(rows);
+          if (signature !== last) stableSince = Date.now();
+          last = signature;
+          const explicitEmpty = scope.querySelector('[data-testid="empty_state_button_text"]');
+          const delay = rows.length || (explicitEmpty && visible(explicitEmpty)) ? 950 : 3000;
+          if (Date.now() - stableSince >= delay) {
+            if (uncertain || found.size > 1 || (found.size && payload.automatic)) break;
+            const existingDraftUrl = found.values().next().value;
+            if (!existingDraftUrl) return;
+            return { ...failure("Checking the saved article in X.", "save-pending"), existingDraftUrl };
+          }
+        }
+        await sleep(180);
+      }
+      return failure("Check the existing drafts in X. No new article was created.", "save-pending");
     }
 
     function findWriteControl(): { readonly href: string; click: () => void } | null {
@@ -663,9 +718,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
             };
           }
           const startHref = location.href;
-          await sleep(600);
+          const existing = await matchingArticle(startHref);
           verifyAccount();
-          const existing = matchingArticle();
           if (existing) return existing;
           if (write.href && write.href !== location.href && /\/compose\/articles\/(?:edit|new)/.test(write.href)) {
             return {
@@ -794,12 +848,26 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
     }
   }
 
-  async function attach(payload: XMediaInjectPayload): Promise<InjectResult> {
+  async function attach(payload: XArticleMediaRequest): Promise<InjectResult> {
+    function checkPosition(): InjectResult | undefined {
+      if (!payload.check) return;
+      const title = findTitle();
+      const body = findBody(title);
+      if (!title || !body || saveState() !== "saved") return failure("Wait for X to finish saving the article.", "save-pending");
+      const result = inspect(payload.check, title, body);
+      if (!result.ok || !result.article) return result;
+      if (payload.role === "cover") return result.article.needsCover ? undefined : result;
+      const slot = result.article.missing.find((item) => item.index === payload.figureIndex);
+      if (!slot) return result;
+      if (slot.anchorToken !== payload.anchorToken || slot.offset !== payload.offset) {
+        return failure("The image position changed. Check the original X draft.", "save-pending");
+      }
+    }
+
     const view = document.defaultView;
     const FileCtor = view?.File ?? File;
     const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
     const ClipboardEventCtor = view?.ClipboardEvent ?? ClipboardEvent;
-    const DragEventCtor = view?.DragEvent ?? DragEvent;
     const MouseEventCtor = view?.MouseEvent ?? MouseEvent;
     const EventCtor = view?.Event ?? Event;
 
@@ -1244,6 +1312,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
       verifyAccount();
       if (liveDialog()) return failure("Close the X dialog before adding media.", "save-pending");
       if (expected && articleAccount(witnesses) !== expected) throw mismatch;
+      const existing = checkPosition();
+      if (existing) return existing;
       const file = decodeFile(payload.file);
       if (payload.role === "cover") {
         const body = findBody();
@@ -1285,6 +1355,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
       const root = body;
       const beforeCount = countBodyVisuals(root);
       verifyAccount();
+      const updated = checkPosition();
+      if (updated) return updated;
       const anchorHit = findAnchorTokenNode(body, payload.anchorToken);
       if (payload.anchorToken && !anchorHit) return failure("The X image position changed. Check the draft before retrying.", "save-pending");
 
@@ -1326,6 +1398,12 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
         }
 
         verifyAccount();
+        if (payload.check && (!body.isConnected || !selection || !body.contains(selection.anchorNode) ||
+          (anchorHit && (selection.anchorNode !== anchorHit.textNode || selection.toString() !== payload.anchorToken)) ||
+          (gap && (!gap.isConnected || !gap.contains(selection.anchorNode) || gap.textContent?.trim())) ||
+          countBodyVisuals(body) !== beforeCount)) {
+          return failure("The image position changed. Check the original X draft.", "save-pending");
+        }
         const lexicalPasteTransfer = new DataTransferCtor();
         lexicalPasteTransfer.items.add(file);
         body.dispatchEvent(
@@ -1335,7 +1413,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
             clipboardData: lexicalPasteTransfer,
           }),
         );
-        if (await waitForVisualIncrease(root, beforeCount, 12000)) {
+        if (await waitForVisualIncrease(root, beforeCount, 25000)) {
           const newDecorator =
             Array.from(body.querySelectorAll('[data-lexical-decorator="true"]')).find(
               (el) => !prevDecorators.has(el),
@@ -1352,64 +1430,26 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
       const beforeFirst = rawIndex < 0;
       const clampedIndex = Math.min(Math.max(beforeFirst ? 0 : rawIndex, 0), Math.max(0, blocks.length - 1));
       const block = gap ?? blocks[clampedIndex];
-      let dropTarget = await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst);
+      await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst);
       await sleep(60);
-
       verifyAccount();
-      const pasteTransfer = new DataTransferCtor();
-      pasteTransfer.items.add(file);
-      body.dispatchEvent(
-        new ClipboardEventCtor("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: pasteTransfer,
-        }),
-      );
-      if (await waitForVisualIncrease(root, beforeCount, 2200)) {
-        scrubAnchorToken(body, payload.anchorToken);
-        await waitUploadSettle(4500);
-        return { ok: true, draftUrl: location.href };
-      }
-
-      if (!anchorHit) {
-        dropTarget = await lockCaretAtAnchorOrBlock(body, null, block, beforeFirst);
-        await sleep(60);
-      }
+      const inlineInput = await revealInlineMediaInput(findDedicatedCoverInput());
       if (countBodyVisuals(root) > beforeCount || liveDialog()) return failure("Check the previous image in X.", "save-pending");
       verifyAccount();
-      const dropTransfer = new DataTransferCtor();
-      dropTransfer.items.add(file);
-      dropTarget.dispatchEvent(new DragEventCtor("dragenter", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
-      dropTarget.dispatchEvent(new DragEventCtor("dragover", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
-      dropTarget.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropTransfer }));
-      if (await waitForVisualIncrease(root, beforeCount, 2200)) {
-        scrubAnchorToken(body, payload.anchorToken);
-        await waitUploadSettle(4500);
-        return { ok: true, draftUrl: location.href };
-      }
-
-      if (!anchorHit) {
-        await lockCaretAtAnchorOrBlock(body, null, block, beforeFirst);
-        await sleep(60);
-      }
-      const coverInput = findDedicatedCoverInput();
-      const inlineInput = await revealInlineMediaInput(coverInput);
+      const transfer = new DataTransferCtor();
+      transfer.items.add(file);
       if (inlineInput) {
-        if (countBodyVisuals(root) > beforeCount || liveDialog()) return failure("Check the previous image in X.", "save-pending");
-        try {
-          inlineInput.value = "";
-        } catch {}
-        verifyAccount();
-        const fileTransfer = new DataTransferCtor();
-        fileTransfer.items.add(file);
-        inlineInput.files = fileTransfer.files;
+        inlineInput.value = "";
+        inlineInput.files = transfer.files;
         inlineInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
         inlineInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
-        if (await waitForVisualIncrease(root, beforeCount, 4500)) {
-          scrubAnchorToken(body, payload.anchorToken);
-          await waitUploadSettle(5000);
-          return { ok: true, draftUrl: location.href };
-        }
+      } else {
+        body.dispatchEvent(new ClipboardEventCtor("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
+      }
+      if (await waitForVisualIncrease(root, beforeCount, payload.check ? 25000 : 4500)) {
+        scrubAnchorToken(body, payload.anchorToken);
+        await waitUploadSettle(5000);
+        return { ok: true, draftUrl: location.href };
       }
 
       return {
@@ -1435,6 +1475,6 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XMediaInjec
 }
 
 export const injectXArticleMainWorld: (payload: ArticleInjectPayload) => Promise<InjectResult> = runXArticleMainWorld;
-export const injectXArticleMediaMainWorld: (payload: XMediaInjectPayload) => Promise<InjectResult> = runXArticleMainWorld;
+export const injectXArticleMediaMainWorld: (payload: XArticleMediaRequest) => Promise<InjectResult> = runXArticleMainWorld;
 export const writeXArticleCaptionMainWorld: (payload: XCaptionPayload) => Promise<InjectResult> = runXArticleMainWorld;
 export const waitForXArticleDraftSavedMainWorld: (payload?: XArticleCheck) => Promise<InjectResult> = runXArticleMainWorld;

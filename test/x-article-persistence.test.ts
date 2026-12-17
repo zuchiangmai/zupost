@@ -68,6 +68,30 @@ test("X article readback accepts a saved, correctly scoped and complete edition"
   assert.equal(result.ok, true, JSON.stringify(result));
 });
 
+for (const line of [
+  '<div data-article-part="header-start"><span>草稿 · 836 个字 · 已保存</span></div>',
+  '<div data-article-part="header-start">Draft · 1,246 words · Saved</div>',
+  '<div data-article-part="header-start">草稿 · <span>836 个字</span> · 已保存</div>',
+  '<h2 role="heading">Draft · 836 words · Saved</h2>',
+  '<div data-article-part="header-start"><span>Draft</span><span>836 words</span><span>Saved</span></div>',
+]) {
+  test("X verifies the current article status with a word count in " + line, async (t) => {
+    const win = page(complete.replace(header, line));
+    t.after(() => win.happyDOM.close());
+    const result = await run(win, waitForXArticleDraftSavedMainWorld, expected);
+    assert.equal(result.ok, true, JSON.stringify(result));
+  });
+}
+
+test("a separate article's word count and Saved status cannot confirm this article", async (t) => {
+  const win = page(complete.replace(header, '<aside><h2>草稿 · 836 个字 · 已保存</h2></aside>' +
+    '<a href="/compose/articles/edit/431"><h2>Draft · 836 words · Saved</h2></a>' +
+    '<h2>Draft · 836 words · <span hidden>Saved</span></h2>'));
+  t.after(() => win.happyDOM.close());
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, expected);
+  assert.equal(result.ok, false);
+});
+
 test("a saved label on the article list is never an edit address", async (t) => {
   const win = page(complete, "https://x.com/compose/articles");
   t.after(() => win.happyDOM.close());
@@ -315,6 +339,113 @@ for (const scenario of ["masked", "changed", "unrelated", "existing"]) {
     assert.equal(result.ok, scenario === "masked", JSON.stringify(result));
   });
 }
+
+
+test("the draft list must finish loading before a new X article is started", async (t) => {
+  const win = page(menu + '<main><button>Write</button><div role="progressbar"></div></main>', "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  let created = 0;
+  win.document.querySelector("main button")?.addEventListener("click", () => {
+    created++;
+    win.document.body.insertAdjacentHTML("beforeend", title + body + "</div>");
+  });
+  const timer = setTimeout(() => {
+    const progress = win.document.querySelector('[role="progressbar"]');
+    if (progress) progress.outerHTML = '<a href="/compose/articles/edit/420"><span>Example</span></a>';
+  }, 880);
+  t.after(() => clearTimeout(timer));
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "Example", plainText: first, htmlContent: "<p>" + first + "</p>", expectedHandle: "alice", reverseFigures: [],
+  });
+  assert.equal(created, 0);
+  assert.equal("existingDraftUrl" in result && result.existingDraftUrl, url);
+});
+
+test("an abbreviated draft title cannot trigger a second X article", async (t) => {
+  const win = page(menu + '<main><button>Write</button><a href="/compose/articles/edit/420"><span>Example…</span></a></main>', "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  let created = 0;
+  win.document.querySelector("main button")?.addEventListener("click", () => {
+    created++;
+    win.document.body.insertAdjacentHTML("beforeend", title + body + "</div>");
+  });
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "Example article", plainText: first, htmlContent: "<p>" + first + "</p>", expectedHandle: "alice", reverseFigures: [],
+  });
+  assert.equal(created, 0);
+  assert.equal(result.ok, false);
+  assert.equal("existingDraftUrl" in result, false);
+});
+
+test("X cannot assign a caption to an unidentified survivor of two adjacent photographs", async (t) => {
+  const win = page(complete.replace("Diagram", ""));
+  t.after(() => win.happyDOM.close());
+  const input = {
+    ...expected, mode: "partial", captionIndex: 0,
+    html: expected.html.replace(end, "<p>ZUPOSTIMG001</p>" + end),
+    figures: [...expected.figures, { anchorToken: "ZUPOSTIMG001", caption: "Second diagram" }],
+  };
+  const result = await run(win, writeXArticleCaptionMainWorld, input);
+  assert.equal(result.ok, false);
+  assert.equal(win.document.querySelector("figure")?.querySelector("textarea")?.value, "");
+});
+
+test("a photograph that appeared after the last check is never uploaded twice", async (t) => {
+  const win = page(complete.replace(image, image + "<p><br></p>"));
+  t.after(() => win.happyDOM.close());
+  let uploads = 0;
+  win.document.querySelector('[data-article-part="body"]')?.addEventListener("paste", (event) => {
+    uploads++;
+    event.preventDefault();
+    win.document.querySelector("figure")?.insertAdjacentHTML("afterend", image);
+  });
+  const result = await run(win, injectXArticleMediaMainWorld, {
+    ...upload, role: "inline", offset: ("Section" + first).replace(/\s/g, "").length,
+    check: { ...expected, mode: "partial" }, figureIndex: 0,
+  });
+  assert.equal(uploads, 0);
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+test("an intact marker next to a saved photograph receives just the missing adjacent photo", async (t) => {
+  const win = page(complete.replace(image, image + "<p>ZUPOSTIMG001</p>"));
+  t.after(() => win.happyDOM.close());
+  const check = {
+    ...expected, mode: "partial",
+    html: expected.html.replace(end, "<p>ZUPOSTIMG001</p>" + end),
+    figures: [...expected.figures, { anchorToken: "ZUPOSTIMG001", caption: "Second diagram" }],
+  };
+  let uploads = 0;
+  win.document.querySelector('[data-article-part="body"]')?.addEventListener("paste", (event) => {
+    uploads++;
+    event.preventDefault();
+    const marker = win.getSelection()?.anchorNode?.parentElement;
+    if (marker?.textContent === "ZUPOSTIMG001") marker.outerHTML = image.replace("Diagram", "Second diagram");
+  });
+  const result = await run(win, injectXArticleMediaMainWorld, {
+    ...upload, role: "inline", offset: ("Section" + first).replace(/\s/g, "").length,
+    check, figureIndex: 1, anchorToken: "ZUPOSTIMG001",
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(uploads, 1);
+  assert.deepEqual(Array.from(win.document.querySelectorAll("figure textarea"), (el) => el.textContent), ["Diagram", "Second diagram"]);
+});
+
+test("a Lexical heading saved as a subheading needs review", async (t) => {
+  const win = page(complete.replaceAll("h2>", "h3>"));
+  t.after(() => win.happyDOM.close());
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, expected);
+  assert.equal(result.ok, false);
+});
+
+test("X readback finds the image and its sibling caption in a single Lexical body block", async (t) => {
+  const win = page(complete.replace(image,
+    '<div contenteditable="false"><figure><img src="https://pbs.twimg.com/media/photo"></figure>' +
+    '<textarea aria-label="提供字幕（可选）">Diagram</textarea></div>'));
+  t.after(() => win.happyDOM.close());
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, expected);
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
 
 for (const quantity of [1, 2]) {
   test("the Articles list avoids creating over " + quantity + " matching saved title(s)", async (t) => {

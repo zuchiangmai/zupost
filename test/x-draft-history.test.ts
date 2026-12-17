@@ -43,6 +43,23 @@ test("legacy queues are frozen only for manual city articles and leave other pla
   assert.equal(oldArticleQueue(one, {...session, xDraftApi:false}),false);
 });
 
+test("only explicit direct Studio jobs bypass the legacy X queue freeze", () => {
+  const direct = { ...job, directXArticles: true } as const;
+  assert.equal(oldArticleQueue(direct, session), false);
+  assert.equal(oldArticleQueue({ ...direct, targets: direct.targets.slice(0, 1) }, session), false);
+  const first = direct.targets[0]!;
+  for (const invalid of [
+    { ...direct, surface: "web-bridge" as const },
+    { ...direct, origin: "agent" as const },
+    { ...direct, automatic: { rule: "auto", tab: 2 } },
+    { ...direct, targets: [{ ...first, id: "pol-x-draft:row" }] },
+    { ...direct, targets: [{ ...first, expectedHandle: "" }] },
+    { ...direct, targets: [first, { ...first, id: "other", expectedHandle: "@west" }] },
+    { ...direct, targets: [first, { ...first, expectedHandle: "another" }] },
+    { ...direct, targets: [{ id: "other", channel: "medium" }] },
+  ]) assert.equal(oldArticleQueue(invalid, session), true);
+});
+
 test("prior draft discovery separates an existing editor, an interrupted write and a waiting account", () => {
   const past = (handle:string) => inspectPastArticles([run], session, job, handle);
   assert.equal(past("@west").url, url);

@@ -111,6 +111,11 @@ function sameViewer(a: ActiveDeliveryRun, b: ActiveDeliveryRun): boolean {
   return a.job.authorDid === b.job.authorDid && a.job.cityDid === b.job.cityDid && a.job.cityHost === b.job.cityHost;
 }
 
+export function manualCityArticleQueue(job: PublishJob): boolean {
+  return !job.automatic && Boolean(job.cityDid) && job.targets.length > 0 &&
+    job.targets.every((target) => target.channel === "x-article");
+}
+
 export function articleSaveWait(
   runs: readonly ActiveDeliveryRun[],
   current: ActiveDeliveryRun,
@@ -121,6 +126,11 @@ export function articleSaveWait(
     if (!sameViewer(current, run)) continue;
     const other = pendingArticle(run);
     if (other) {
+      if (current.job.directXArticles && run.paused && !run.job.directXArticles && manualCityArticleQueue(run.job) &&
+        !run.job.targets.some((item) => {
+          const state = run.states[item.id];
+          return state?.state === "running" || (state?.state === "stopped" && state.code === "save-pending" && state.tabId !== undefined);
+        })) continue;
       const handle = cleanHandle(other.expectedHandle);
       return { reason: "save-pending", channel: other.channel, ...(handle ? { handle } : {}) };
     }
@@ -234,6 +244,23 @@ function sameArticle(previous: PublishJob, job: PublishJob, target: DeliveryTarg
     JSON.stringify(override(previous)) === JSON.stringify(override(job));
 }
 
+function canResumeMixed({ job: prior, states, paused }: ActiveDeliveryRun, job: PublishJob): boolean {
+  if (!paused || job.origin !== "extension" || job.surface !== "studio" || !job.targets.length ||
+    prior.owner !== job.owner || prior.canonicalSourceChannel !== job.canonicalSourceChannel ||
+    JSON.stringify(prior.work) !== JSON.stringify(job.work)) return false;
+  if (!job.targets.every((target) => target.channel !== "x-article" && prior.targets.some((item) =>
+    item.id === target.id && item.channel === target.channel && item.expectedHandle === target.expectedHandle &&
+    item.destinationSubtarget === target.destinationSubtarget &&
+    JSON.stringify(prior.overrides?.[item.id] ?? prior.overrides?.[item.channel]) ===
+      JSON.stringify(job.overrides?.[target.id] ?? job.overrides?.[target.channel])))) return false;
+  return prior.targets.every((item) => {
+    const state = states[item.id];
+    if (isTargetDone(state)) return true;
+    if (item.channel === "x-article") return state?.state === "draft-ready" && !!targetArticleUrl(item, state);
+    return job.targets.some((target) => target.id === item.id);
+  });
+}
+
 export function enqueueJob(
   runs: readonly ActiveDeliveryRun[],
   job: PublishJob,
@@ -242,18 +269,25 @@ export function enqueueJob(
   const finished = runs.filter(isRunFinished);
   const expired = new Set(finished.slice(0, Math.max(0, finished.length - FINISHED_RUNS_KEPT)));
   const kept = runs.filter((run) => !expired.has(run));
-  const previous = kept.findLast(({ job: other, states }) =>
-    other.draftId === job.draftId && other.authorDid === job.authorDid && other.entityId === job.entityId &&
-    other.cityHost === job.cityHost && other.cityDid === job.cityDid && other.sourceRevision === job.sourceRevision &&
-    Boolean(other.automatic) === Boolean(job.automatic) &&
-    !other.targets.some((target) => {
+  const previous = job.directXArticles ? undefined : kept.findLast((run) => {
+    const { job: other, states } = run;
+    if (other.draftId !== job.draftId || other.authorDid !== job.authorDid || other.entityId !== job.entityId ||
+      other.cityHost !== job.cityHost || other.cityDid !== job.cityDid || other.sourceRevision !== job.sourceRevision ||
+      Boolean(other.automatic) !== Boolean(job.automatic)) return false;
+    if (other.directXArticles) return canResumeMixed(run, job);
+    if (run.paused && manualCityArticleQueue(other) && job.targets.some((item) => item.channel !== "x-article")) return false;
+    return !other.targets.some((target) => {
       const state = states[target.id];
       if (target.channel !== "x-article" || !(state?.state === "running" ||
         (state?.state === "stopped" && state.code === "save-pending"))) return false;
       const requested = job.targets.find((item) => item.id === target.id);
       return !requested || !sameArticle(other, job, requested);
-    }),
-  );
+    });
+  });
+  if (previous?.job.directXArticles) {
+    const resumed = patchRun(kept, previous.job.jobId, (run) => ({ ...run, paused: false }));
+    return { runs: withWaitReasons(resumed), staleTabIds: [] };
+  }
   const resend = job.targets.filter((target) => {
     const state = previous?.states[target.id]?.state;
     return state !== "published" && state !== "running";

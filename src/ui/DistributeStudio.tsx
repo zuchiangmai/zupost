@@ -45,6 +45,7 @@ export interface AttachedMediaItem {
 
 export interface DistributeStudioProps {
   readonly useXApi?: boolean;
+  readonly directXIds?: ReadonlySet<string>;
   readonly onOpenPost?: () => void;
   readonly xDraftResults?: Readonly<Record<string, import("./useOfficialDrafts.ts").XRow>>;
   readonly locale: Locale;
@@ -207,7 +208,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       : undefined;
   const focusChannel = focusFormat?.channel;
   const focusAdapter = focusChannel ? getComposerAdapter(focusChannel) : undefined;
-  const focusViaPost = focusChannel === "x-article" && props.useXApi;
+  const focusViaPost = focusChannel === "x-article" && props.useXApi && !props.directXIds?.has(focusAccount?.id ?? "");
   const focusSession = focusChannel && !focusViaPost ? sessions[focusChannel] : undefined;
   const focusExpected = focusAccount?.handle ? `@${focusAccount.handle}` : undefined;
   const focusKey = focusAccount ? accountOverrideKey(focusAccount) : "";
@@ -251,8 +252,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const fmt = getFormatOption(family, account.defaultChannel);
     const ch = fmt.channel;
     const checked = selectedAccountIds.includes(account.id);
-    const api = ch === "x-article" && props.useXApi;
-    const saved = ch === "x-article" ? props.xDraftResults?.[account.id] : undefined;
+    const direct = ch === "x-article" && props.directXIds?.has(account.id);
+    const api = ch === "x-article" && props.useXApi && !direct;
+    const saved = ch === "x-article" && !activeRun?.states[account.id] ? props.xDraftResults?.[account.id] : undefined;
     const sess = api ? undefined : sessions[ch];
     const needsAuth = sess?.permissionGranted === false;
     const signedIn = api || (sess ? sess.signedIn : false);
@@ -298,6 +300,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 .join(" · ")
             : [expected ? `@${expected}` : "", t("dist.notSignedIn")].filter(Boolean).join(" · ");
     let statusCls = signedIn ? "" : "off";
+    if (direct) subText = [subText, t("dist.xDirect")].filter(Boolean).join(" · ");
     if (api) subText = [expected && "@" + expected.replace(/^@/, ""), t("dist.xApi")].filter(Boolean).join(" · ");
     if (summary.status === "mismatch") {
       statusCls = "warn";
@@ -1098,7 +1101,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 key={props.fillScope}
                 scope={props.fillScope}
                 draft={props.sourceDraft}
-                account={selectedAccounts.length === 1 && !(props.useXApi && selectedAccounts[0]?.defaultChannel === "x-article") ? selectedAccounts[0] : undefined}
+                account={selectedAccounts.length === 1 && !(props.useXApi && selectedAccounts[0]?.defaultChannel === "x-article" && !props.directXIds?.has(selectedAccounts[0].id)) ? selectedAccounts[0] : undefined}
                 session={selectedAccounts[0] ? sessions[selectedAccounts[0].defaultChannel] : undefined}
                 t={t}
               />

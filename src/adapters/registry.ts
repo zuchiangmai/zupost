@@ -3,7 +3,7 @@ import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset
 import { xArticleUrl } from "../core/delivery-run.ts";
 import { buildAnchoredArticleHtml } from "../core/article-figures.ts";
 import { waitForActiveHandle } from "./active-handle.ts";
-import { writeXArticleCaptionMainWorld } from "./x-article.ts";
+import { type XArticleMediaRequest, writeXArticleCaptionMainWorld } from "./x-article.ts";
 import type { XArticleCheck, XArticleProgress } from "./inject-types.ts";
 import { manuscriptToCleanHtml, resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { isPageAccessError, navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
@@ -27,7 +27,6 @@ import {
   type InjectResult,
   type ThreadInjectPayload,
   type VideoInjectPayload,
-  type XMediaInjectPayload,
 } from "./overseas-injectors.ts";
 import { switchXAccount } from "./x-account.ts";
 
@@ -48,11 +47,18 @@ export class AdapterStopError extends Error {
 const FILL_TIMEOUT_DETAIL =
   "Filling the draft timed out. Copy the formatted text and paste it into the open tab. ZuPost will not click Publish.";
 
+class XArticleTimeout extends AdapterStopError {
+  constructor() {
+    super("Check the open X article before retrying. Its save hasn’t been confirmed.", "save-pending");
+  }
+}
+
 async function runInjected<TArg>(
   tabId: number,
   func: (arg: TArg) => Promise<InjectResult>,
   arg: TArg,
   timeoutMs: number,
+  timeout = new AdapterStopError(FILL_TIMEOUT_DETAIL),
 ): Promise<InjectResult> {
   try {
     const results = await withDeadline(
@@ -63,7 +69,7 @@ async function runInjected<TArg>(
         args: [arg],
       }),
       timeoutMs,
-      new AdapterStopError(FILL_TIMEOUT_DETAIL, "dom-changed"),
+      timeout,
     );
     const first = results[0]?.result;
     if (!first) {
@@ -161,7 +167,11 @@ async function inspectXArticle(
   check: XArticleCheck,
 ): Promise<XArticleProgress> {
   const timeoutMs = check.mode === "readback" ? 36000 : check.mode === "partial" ? 55000 : 12000;
-  const result = await runInjected(tabId, waitForXArticleDraftSavedMainWorld, { ...check, timeoutMs }, timeoutMs + 3000);
+  const read = () => runInjected(tabId, waitForXArticleDraftSavedMainWorld, { ...check, timeoutMs }, timeoutMs + 15000, new XArticleTimeout());
+  const result = await read().catch((error: unknown) => {
+    if (error instanceof XArticleTimeout) return read();
+    throw error;
+  });
   settledInject(result);
   if (!result.article || result.activeHandle?.toLowerCase() !== check.expectedHandle ||
       !check.draftUrl || xArticleUrl(result.draftUrl) !== check.draftUrl) {
@@ -207,19 +217,17 @@ async function fillXArticleText(
 ): Promise<InjectResult> {
   const { tabId, signal, resumeArticleUrl } = ctx;
   signal?.throwIfAborted();
-  const attempt = (next: ArticleInjectPayload) => runInjected(tabId, injectXArticleMainWorld, next, 28000);
+  const attempt = (next: ArticleInjectPayload) => runInjected(tabId, injectXArticleMainWorld, next, 65000, new XArticleTimeout());
   if (resumeArticleUrl) return { ok: true, draftUrl: resumeArticleUrl };
-  let result: InjectResult;
-  try {
-    result = await attempt(payload);
-  } catch (err) {
+  const recover = async (err: unknown): Promise<InjectResult> => {
     signal?.throwIfAborted();
     const url = xArticleUrl((await chrome.tabs.get(tabId).catch(() => undefined))?.url);
     if (!url) throw err;
-    const handle = await waitForActiveHandle(tabId, () => true, 4100, signal, true);
+    const handle = await waitForActiveHandle(tabId, () => true, 10000, signal, true);
     if (!handle || handle.toLowerCase() !== payload.expectedHandle) throw err;
     return { ok: true, draftUrl: url, activeHandle: handle };
-  }
+  };
+  let result = await attempt(payload).catch(recover);
   signal?.throwIfAborted();
   if (!result.ok && result.reopenUrl !== undefined) {
     if (result.reopenUrl) {
@@ -231,7 +239,7 @@ async function fillXArticleText(
       await waitForTabComplete(tabId, 10000, signal);
     }
     signal?.throwIfAborted();
-    result = await attempt({ ...payload, skipOpen: true });
+    result = await attempt({ ...payload, skipOpen: true }).catch(recover);
   }
   return result;
 }
@@ -261,7 +269,7 @@ async function fillXArticleDraft(
   }
   await chrome.tabs.update(tabId, { active: true });
   const assertAccount = async (stable = false): Promise<void> => {
-    const current = await waitForActiveHandle(tabId, () => true, 4100, signal, stable);
+    const current = await waitForActiveHandle(tabId, () => true, 10000, signal, stable);
     if (current.toLowerCase() !== expectedHandle) {
       throw new AdapterStopError("Check the signed-in X account before continuing.", "account-mismatch", current);
     }
@@ -297,16 +305,23 @@ async function fillXArticleDraft(
       ctx.reportProgress(total - 1 - status.missing.length - status.captions.length - Number(status.needsCover), total);
       return status;
     };
+    const writeOnce = async <T>(func: (arg: T) => Promise<InjectResult>, arg: NoInfer<T>, timeoutMs: number) => {
+      try {
+        settledInject(await runInjected(tabId, func, arg, timeoutMs, new XArticleTimeout()));
+      } catch (error) {
+        if (!(error instanceof XArticleTimeout)) throw error;
+      }
+      return progress();
+    };
     let status = await progress();
     while (status.needsCover || status.missing.length || status.captions.length) {
       const captionIndex = status.captions[0];
       if (captionIndex !== undefined) {
         await assertAccount();
         signal?.throwIfAborted();
-        settledInject(await runInjected(tabId, writeXArticleCaptionMainWorld, {
+        const revised = await writeOnce(writeXArticleCaptionMainWorld, {
           ...check, mode: "partial", draftUrl, captionIndex,
-        }, 12000));
-        const revised = await progress();
+        }, 30000);
         if (revised.captions.includes(captionIndex) || revised.missing.length !== status.missing.length ||
           revised.captions.length !== status.captions.length - 1 || revised.needsCover !== status.needsCover) {
           throw new AdapterStopError("Check the caption on the last X image.", "save-pending");
@@ -322,17 +337,17 @@ async function fillXArticleDraft(
       const file = await serializeFileForPage(original);
       await assertAccount();
       signal?.throwIfAborted();
-      const media: XMediaInjectPayload = {
+      const media: XArticleMediaRequest = {
         file, expectedHandle, draftUrl,
+        check: { ...check, mode: "partial", draftUrl },
         ...(ctx.job.automatic ? { automatic: true } : {}),
         ...(placement && missing ? {
-          role: "inline", blockIndex: placement.blockIndex, offset: missing.offset,
+          role: "inline", figureIndex: missing.index, blockIndex: placement.blockIndex, offset: missing.offset,
           markers: check.figures.map((item) => item.anchorToken),
           ...(missing.anchorToken ? { anchorToken: missing.anchorToken } : {}),
         } : { role: "cover" }),
       };
-      settledInject(await runInjected(tabId, injectXArticleMediaMainWorld, media, 29000));
-      const next = await progress();
+      const next = await writeOnce(injectXArticleMediaMainWorld, media, 60000);
       if (next.needsCover || (missing && next.missing.some((item) => item.index === missing.index)) ||
           next.missing.length !== status.missing.length - Number(Boolean(missing))) {
         throw new AdapterStopError("X didn’t keep the last image in place. Check this draft before retrying.", "save-pending");

@@ -204,6 +204,11 @@ export function createArticleFixture(session) {
   }
 
   async function verify({ send, runs, waitFor, job, pictures, loadTab }) {
+    const start = async (target) => {
+      const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("studio.html") };
+      const result = await send({ type: "START_DELIVERY", job: { ...target, directXArticles: true } }, sender);
+      assert.equal(result.ok, true, result.error);
+    };
     scenario = "recovery";
     const existing = makeJob(job, pictures, "complete");
     const recovery = { ...existing, jobId: "recovery", draftId: "recovery", targets: [existing.targets[0]] };
@@ -220,7 +225,7 @@ export function createArticleFixture(session) {
     };
     const partial = { owner: "alice", url, saved, reopens: 0, uploads: [] };
     articles.set(url, partial);
-    await send({ type: "START_DELIVERY", job: recovery });
+    await start(recovery);
     await waitFor(async () => {
       const [{ states }] = await runs();
       assert.deepEqual(violations, []);
@@ -241,7 +246,7 @@ export function createArticleFixture(session) {
     for (scenario of ["truncated", "failed", "complete"]) {
       articles.clear();
       const delivery = makeJob(job, pictures, scenario);
-      await send({ type: "START_DELIVERY", job: delivery });
+      await start(delivery);
       await waitFor(async () => {
         const [{ states }] = await runs();
         assert.deepEqual(violations, []);
