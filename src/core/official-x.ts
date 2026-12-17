@@ -153,7 +153,9 @@ export type XDraftResult = {
   readonly detail?: string;
 };
 
-type SavedEntry = { readonly digest: string; readonly url?: string };
+type SavedEntry =
+  | { readonly digest: string; readonly url?: string; readonly review?: undefined }
+  | { readonly review: true; readonly url?: string };
 type Journal = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export function draftKey(
@@ -168,6 +170,12 @@ export function readDraft(storage: Journal, key: string): SavedEntry | undefined
   const saved = storage.getItem(key);
   if (saved === null) return;
   const entry = JSON.parse(saved);
+  if (entry?.review === true) {
+    if (entry.url === undefined) return { review: true };
+    if (typeof entry.url === "string" && /^https:\/\/(?:x|twitter)\.com\/compose\/articles\/edit\/[1-9]\d*$/.test(entry.url))
+      return { review: true, url: entry.url };
+    throw new Error("Check the existing article in X Drafts.");
+  }
   if (
     typeof entry?.digest !== "string" ||
     !/^[a-f0-9]{64}$/.test(entry.digest) ||
@@ -184,6 +192,7 @@ export async function saveOneDraft(
   storage: Journal,
   send: (request: XDraftRequest) => Promise<XDraftReceipt>,
   resume = false,
+  checkExisting = false,
 ): Promise<XDraftResult> {
   const key = draftKey(req);
   const digest = Array.from(
@@ -197,10 +206,12 @@ export async function saveOneDraft(
     } catch {
       return { state: "review", detail: "Check X Drafts. This draft record could not be read." };
     }
+    if (prior?.review) return { state: "review", ...(prior.url ? { url: prior.url } : {}) };
     if (prior?.digest && prior.digest !== digest) return { state: "review", ...(prior.url ? { url: prior.url } : {}) };
     if (prior?.url) return { state: "created", url: prior.url };
     if (prior && !resume) return { state: "unknown" };
     storage.setItem(key, JSON.stringify({ digest }));
+    if (checkExisting && !prior) return { state: "unknown" };
     try {
       const { url } = verifiedDraftReceipt(req, await send(req));
       storage.setItem(key, JSON.stringify({ digest, url }));

@@ -45,6 +45,7 @@ export interface AttachedMediaItem {
 
 export interface DistributeStudioProps {
   readonly useXApi?: boolean;
+  readonly onOpenPost?: () => void;
   readonly xDraftResults?: Readonly<Record<string, import("./useOfficialDrafts.ts").XRow>>;
   readonly locale: Locale;
   readonly draftTitle: string;
@@ -371,11 +372,17 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
           <div className={`zp-ch-status ${saved ? saved.state === "created" ? "" : "warn" : statusCls}`} role="status">
             {saved ? "@" + saved.handle + " · " + t(({
-              created: "dist.xCreated", unknown: "dist.xUnknown", saving: "dist.xSaving", failed: "dist.xFailed", review: "dist.xReview",
+              connect: "dist.xConnect", created: "dist.xCreated", unknown: "dist.xUnknown", saving: "dist.xSaving", failed: "dist.xFailed", review: "dist.xReview",
             } as const)[saved.state]) : subText}
           </div>
+          {saved?.state === "connect" && props.onOpenPost ? (
+            <button className="zp-link-btn accent" type="button" onClick={(ev) => {
+              ev.stopPropagation();
+              props.onOpenPost?.();
+            }}>{t("dist.xOpenPost")}</button>
+          ) : null}
           {saved?.detail ? <div className="zp-saved-hint" style={{overflowWrap:"anywhere"}}>{saved.detail}</div> : null}
-          {saved?.url || saved?.state === "unknown" ? (
+          {saved?.url || saved?.state === "unknown" || saved?.state === "review" ? (
             <button className="zp-link-btn accent" type="button" onClick={(ev) => {
               ev.stopPropagation();
               onOpenExternalUrl(saved.url ?? "https://x.com/compose/articles");
@@ -662,7 +669,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     }
 
     const mustSelect = props.requireSelection || isPolDraftRow(focusAccount.id);
-    const canFill = !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
+    const canFill = !(focusViaPost && props.xDraftResults?.[focusAccount.id]?.state === "connect") &&
+      !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
     const fmtBar = (
       <div className="zp-fmt-row">
         {focusFamily.formats.length > 1 && !isPolDraftRow(focusAccount.id) ? (

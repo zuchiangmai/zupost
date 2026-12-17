@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
+import { oldArticleQueue } from "../core/x-draft-history.ts";
 import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import { FAMILY_SWITCH_URLS } from "../core/channel-settings.ts";
@@ -127,8 +128,9 @@ export function SidePanelApp(): ReactNode {
     );
   };
 
-  const openRuns = runs.filter((item) => !isRunFinished(item));
-  const visibleRuns = openRuns.length > 0 ? openRuns : runs.slice(-1);
+  const liveRuns = runs.filter((item) => !oldArticleQueue(item.job, citySession));
+  const openRuns = liveRuns.filter((item) => !isRunFinished(item));
+  const visibleRuns = openRuns.length > 0 ? openRuns : liveRuns.slice(-1);
   const run = visibleRuns.find((item) => item.job.jobId === pickedRunId)
     ?? visibleRuns.find((item) => pendingArticle(item))
     ?? visibleRuns.find((item) => item.job.targets.some((target) => item.states[target.id]?.state === "running"))
@@ -478,6 +480,16 @@ export function SidePanelApp(): ReactNode {
               {t("sp.endRun")}
             </button>
           ) : null}
+        </div>
+      ) : liveRuns.length !== runs.length ? (
+        <div className="zp-sp-focus-card">
+          <button className="zp-link-btn accent" type="button"
+            onClick={() => void openChannelBrowserTab("https://x.com/compose/articles")}>
+            {t("dist.xInspect")}
+          </button>
+          <button className="zp-cta" type="button" onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO" })}>
+            {t("sp.openStudio")}
+          </button>
         </div>
       ) : (
         <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>

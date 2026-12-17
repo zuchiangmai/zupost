@@ -760,11 +760,21 @@ test("Studio saves only the selected edition via Post, retains per-account recei
   const material = { ref: "deck", id: "deck", kind: "deck" as const, pool: "archive" as const, title: "Deck", deckPages: 2, at: 1 };
   const requests: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>["req"][] = [];
   const unexpected: string[] = [];
+  let authorized = accounts.slice(1);
   function reply(message: ExtensionRequest): ExtensionResponse {
     switch (message.type) {
       case "GET_CACHED_CITY":
-        return { ...city, ok: true, connected: true, session, drafts: [draft!], materials: [material], schedulableAccounts: accounts };
-      case "GET_DELIVERIES": return { ok: true, runs: [] };
+        return { ...city, ok: true, connected: true, session, drafts: [draft!], materials: [material], schedulableAccounts: authorized };
+      case "GET_DELIVERIES": return { ok: true, runs: [{
+        paused: true, startedAt: 1, receiptCount: 0,
+        job: {
+          origin: "extension", surface: "studio", jobId: "legacy", cityHost: session.cityHost,
+          cityDid: session.cityDid, authorDid: session.viewerDid, entityId, draftId: "previous-id",
+          contentCid: "old", targets: [{ id: "old-east", channel: "x-article", expectedHandle: "@east" }],
+          work: { kind: "article", title: en.title, cleanHtml: "<p>Old</p>", plainText: "Old", figures: [], links: [] },
+        },
+        states: { "old-east": { state: "stopped", code: "dom-changed", detail: "Filling the draft timed out." } },
+      }] };
       case "PROBE_SESSIONS": return { ok: true, sessions: [] };
       case "SAVE_X_DRAFT": {
         const { expectedHandle: handle, target: { account } } = message.req;
@@ -825,6 +835,18 @@ test("Studio saves only the selected edition via Post, retains per-account recei
       }
     };
     const created = () => statuses().filter((s) => s?.includes("Draft created")).length;
+    const disconnected = createRoot(host);
+    try {
+      disconnected.render(createElement(StudioApp));
+      await waitUntil(() => host.querySelectorAll(".ProseMirror img").length === 2 ? true : null);
+      host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+      await waitUntil(() => statuses().length === 3 ? true : null);
+      assert.match(statuses()[0] ?? "", /Connect this account in Post/);
+      assert.equal(requests.length, 0);
+    } finally {
+      disconnected.unmount();
+      authorized = accounts;
+    }
     for (const cycle of [0, 1, 2]) {
       const root = createRoot(host);
       try {
@@ -850,6 +872,15 @@ test("Studio saves only the selected edition via Post, retains per-account recei
         assert.match(save.textContent ?? "", /3 X Accounts/);
         save.click();
         await sleep(25);
+        if (cycle === 0) {
+          await waitUntil(() => !save.disabled && statuses()[2]?.includes("Check whether X saved") ? true : null);
+          assert.deepEqual(requests.map((r) => r.expectedHandle), ["North", "West"]);
+          assert.match(statuses()[1] ?? "", /Check whether X saved/);
+          const row = host.querySelectorAll(".zp-ch-row")[1];
+          const resume = Array.from(row?.querySelectorAll("button") ?? []).find((b) => b.textContent?.includes("Resume missing"));
+          assert.ok(resume && !resume.disabled);
+          resume.click();
+        }
         await waitUntil(() => created() === (cycle === 2 ? 3 : 2) && !save.disabled ? true : null);
         assert.equal(requests.length, cycle === 2 ? 4 : 3);
         assert.equal(created(), cycle === 2 ? 3 : 2);

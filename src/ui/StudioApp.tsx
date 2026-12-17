@@ -33,6 +33,7 @@ import {
   type CityDraftSource,
 } from "../core/city-article.ts";
 import { cityDraftAttachments, photosBySegment, selectedCityAccounts } from "../core/city-intake.ts";
+import { isPreviousArticle, oldArticleQueue, previousArticles } from "../core/x-draft-history.ts";
 import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
 import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
@@ -276,6 +277,7 @@ export function StudioApp(): ReactNode {
     return saved;
   });
 
+  const [priorArticles] = useState(() => previousArticles(window.localStorage, loadLocalDrafts()));
   const initialDraft = localDrafts.find((d) => !d.citySource) ?? makeBlankDraft();
   const currentScope = cityScopeKey(citySession);
   const visibleDrafts = useMemo(() => localDrafts.filter((record) =>
@@ -531,7 +533,7 @@ export function StudioApp(): ReactNode {
   const draftRun = runForDraft(deliveries.filter(({ job }) =>
     canAccessDelivery(job, citySession) && job.entityId === (activeDraftEntityId ?? activeEntityId) &&
     job.sourceRevision === activeSource?.revision), activeCityDraftId ?? activeDraftId);
-  const activeRun = draftRun && !draftRun.paused && draftRun.job.jobId !== closedRunId &&
+  const activeRun = draftRun && !oldArticleQueue(draftRun.job, citySession) && !draftRun.paused && draftRun.job.jobId !== closedRunId &&
     (!isRunFinished(draftRun) || draftRun.job.targets.some((target) => draftRun.states[target.id]?.state === "published"))
     ? draftRun : null;
 
@@ -1576,8 +1578,10 @@ export function StudioApp(): ReactNode {
 
   const official = useOfficialDrafts(citySession, schedulableAccounts, deliveryAccounts, activeEntityId,
     activeSource?.lang && !activeSource.edition ? JSON.stringify([activeSource.draftId, activeSource.lang]) :
-      activeCityDraftId ?? activeDraftId, deliveries);
-  const useApi = Boolean(citySession.xDraftApi || Object.keys(official.statuses).length);
+      activeCityDraftId ?? activeDraftId, deliveries,
+      isPreviousArticle(priorArticles, activeCityDraftId ?? activeDraftId, activeSource?.scope));
+  const useApi = Boolean(citySession.xDraftApi || Object.keys(official.statuses).length ||
+    (activeSource && isPreviousArticle(priorArticles, activeSource.draftId, activeSource.scope)));
   const handleStartDelivery = useCallback(
     async (targetAccounts: readonly ConnectedChannelAccount[], resume = false): Promise<void> => {
       if (targetAccounts.length === 0) return;
@@ -2059,6 +2063,7 @@ export function StudioApp(): ReactNode {
           locale={locale}
           xDraftResults={official.statuses}
           useXApi={useApi}
+          onOpenPost={() => void openCityLoginTab("https://" + citySession.cityHost + "/post")}
           fillScope={currentScope}
           sourceDraft={
             activeEntityId === "me:" + citySession.viewerDid

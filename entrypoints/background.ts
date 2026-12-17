@@ -40,6 +40,7 @@ import {
   visibleReceipts,
   type StoredLocalReceipt,
 } from "../src/core/receipt-ledger.ts";
+import { oldArticleQueue } from "../src/core/x-draft-history.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 
 const STORAGE_DELIVERIES_KEY = "zupost_deliveries_v1";
@@ -629,14 +630,17 @@ export default defineBackground(() => {
     },
     canRun: async (job) => {
       await writes;
-      return canAccessDelivery(job, await currentSession());
+      const session = await currentSession();
+      return canAccessDelivery(job, session) && !oldArticleQueue(job, session);
     },
     loadRuns: async () => {
       if (!chrome.storage.session?.get) return [];
       const raw = await chrome.storage.session.get<{ [STORAGE_DELIVERIES_KEY]?: readonly ActiveDeliveryRun[] }>(
         STORAGE_DELIVERIES_KEY,
       );
-      return raw[STORAGE_DELIVERIES_KEY] ?? [];
+      const session = await currentSession();
+      return (raw[STORAGE_DELIVERIES_KEY] ?? []).map((run) =>
+        oldArticleQueue(run.job, session) ? { ...run, paused: true } : run);
     },
     saveRuns: async (runs) => {
       await chrome.storage.session?.set?.({ [STORAGE_DELIVERIES_KEY]: runs });
@@ -760,6 +764,10 @@ export default defineBackground(() => {
         req.type === "START_DELIVERY"
           ? req.job
           : (await runner.getRuns()).find((item) => item.job.jobId === runId)?.job;
+      if (targetJob && oldArticleQueue(targetJob, session) &&
+        (req.type === "START_DELIVERY" || req.type === "RETRY_TARGET" || req.type === "SKIP_TARGET" || req.type === "END_DELIVERY")) {
+        return { ok: false, error: "Check this article in Studio before saving to X." };
+      }
       if (targetJob && !canAccessDelivery(targetJob, session ?? undefined)) {
         return { ok: false, error: "Reconnect the original city and account to continue." };
       }
