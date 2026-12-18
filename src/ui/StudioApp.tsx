@@ -1645,13 +1645,24 @@ export function StudioApp(): ReactNode {
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
-      const direct = await official.save(job, resume, () => generation === draftGeneration.current, granted);
-      if (!granted || generation !== draftGeneration.current) return;
+      const { approved: direct, outcomes } = await official.save(job, resume, () => generation === draftGeneration.current, granted);
+      if (!granted || generation !== draftGeneration.current) {
+        official.rollback(job, direct);
+        return;
+      }
       const browserTargets = targets.filter((target) => target.channel !== "x-article" || direct.has(target.id));
-      if (!browserTargets.length) return;
+      if (!browserTargets.length) {
+        const values = [...outcomes.values()];
+        const failed = values.find((item) => item.state === "failed");
+        if (failed) showToast(failed.detail || t("dist.xFailed"));
+        else if (values.some((item) => item.state === "unknown")) showToast(t("dist.xUnknown"));
+        else if (values.some((item) => item.state === "review")) showToast(t("dist.xReview"));
+        return;
+      }
       for (const target of browserTargets) {
         const adapter = getComposerAdapter(target.channel);
         if (!adapter) {
+          official.rollback(job, direct);
           showToast(t("dist.prepareFailed"));
           return;
         }
@@ -1659,25 +1670,40 @@ export function StudioApp(): ReactNode {
         const issue = runChannelPreflight({ job, target, adapter, ...(session ? { session } : {}) })
           .find((item) => item.code !== "account-mismatch");
         if (issue) {
+          official.rollback(job, direct);
           showToast(preflightText(issue, adapter.label, t));
           return;
         }
       }
-      const preparedJob = await prepareSlideImages({
-        ...job, targets: browserTargets, ...(direct.size ? { directXArticles: true } : {}),
-      });
-      if (generation !== draftGeneration.current) return;
+      let preparedJob: PublishJob;
+      try {
+        preparedJob = await prepareSlideImages({
+          ...job, targets: browserTargets, ...(direct.size ? { directXArticles: true } : {}),
+        });
+      } catch (err) {
+        official.rollback(job, direct);
+        throw err;
+      }
+      if (generation !== draftGeneration.current) {
+        official.rollback(job, direct);
+        return;
+      }
       setClosedRunId("");
       const started = await updateDeliveries({ type: "START_DELIVERY", job: preparedJob });
-      if (generation !== draftGeneration.current) return;
+      if (generation !== draftGeneration.current) {
+        if (!started) official.rollback(job, direct);
+        return;
+      }
       if (started) {
         showToast(t("studio.prepareDrafts", { count: browserTargets.length }));
       } else {
+        official.rollback(job, direct);
         showToast(t("studio.loadExtHint"));
       }
     },
     [
       activeCityDraftId,
+      official.rollback,
       official.save,
       selectedAccountIds,
       official.direct,

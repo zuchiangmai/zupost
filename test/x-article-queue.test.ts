@@ -124,6 +124,32 @@ test("direct X retries after an unconfirmed write cannot open another editor", a
   assert.ok(browser.tabs.has(editor.id!));
 });
 
+test("direct X retries succeed when the prior attempt stopped before creating any article", async (t) => {
+  const browser = articleBrowser(t);
+  const listTab = await chrome.tabs.create({ url: "https://x.com/compose/articles" });
+  const fill = browser.fill(async () => ({ draftUrl: url, activeHandle: "bob" }));
+  const stoppedBeforeWrite: ActiveDeliveryRun = {
+    job: direct,
+    startedAt: 1,
+    receiptCount: 0,
+    states: {
+      bob: {
+        state: "stopped",
+        code: "save-pending",
+        detail: "Check the existing drafts in X. No new article was created.",
+        tabId: listTab.id!,
+      },
+    },
+  };
+  const runner = new SequentialRunner({ onReceipt, loadRuns: async () => [stoppedBeforeWrite] });
+  await runner.retryTarget({ runId: "direct", targetId: "bob" });
+  await runner.settled();
+  assert.equal(fill.mock.callCount(), 1);
+  const current = (await runner.getRuns())[0]?.states.bob;
+  assert.equal(current?.state, "draft-ready");
+  assert.equal(current.draftUrl, url);
+});
+
 function hasSwitch(adapter?: ComposerAdapter): adapter is ComposerAdapter & Required<Pick<ComposerAdapter, "switchAccount">> {
   return typeof adapter?.switchAccount === "function";
 }

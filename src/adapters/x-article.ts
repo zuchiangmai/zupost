@@ -161,7 +161,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     for (const selector of selectors) {
       const nodes = document.querySelectorAll(selector);
       for (const node of nodes) {
-        if (!(node instanceof HTMLElement) || node === exclude) continue;
+        if (!(node instanceof HTMLElement) || node === exclude || node.closest(dialogSelector)) continue;
         const testId = node.getAttribute("data-testid") ?? "";
         if (testId.startsWith("tweetTextarea_")) continue;
         return node;
@@ -190,6 +190,32 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
     }
     return true;
+  }
+
+  function liveDialog(): Element | undefined {
+    return Array.from(document.querySelectorAll(dialogSelector)).find(visible);
+  }
+
+  async function waitDialogRelease(modal: Element, witnesses: ReadonlySet<Element>, deadline: number): Promise<boolean> {
+    const released = (): boolean =>
+      liveDialog() !== modal && !liveDialog() &&
+      !Array.from(witnesses).some((el) => el.isConnected && el.closest('[aria-hidden="true"],[inert]'));
+    while (!released() && Date.now() < deadline) {
+      await sleep(80);
+    }
+    return released();
+  }
+
+  function dialogNamed(modal: Element, label: RegExp): boolean {
+    const heading = modal.querySelector('h1,h2,[role="heading"]');
+    return Boolean(heading && visible(heading) && label.test(normalize(heading.textContent ?? "")));
+  }
+
+  function hasMediaDialog(): boolean {
+    return Array.from(document.querySelectorAll('button,[role="button"]')).some((element) =>
+      !element.closest('aside,nav,[contenteditable="true"],[role="dialog"]') &&
+      /^(?:添加媒体内容|新增媒體內容|add media content|add media)$/i.test(normalize(element.getAttribute("aria-label") || element.textContent || "")) &&
+      visible(element));
   }
 
   function editorActivity(el: Element, body: Element | null): boolean {
@@ -239,9 +265,12 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     ) ? "saved" : "unknown";
   }
 
-  function hasImage(img: HTMLImageElement, fresh: boolean): boolean {
+  function hasImage(img: HTMLImageElement, fresh: boolean, allowOriginBlob = false): boolean {
     const src = img.currentSrc || img.getAttribute("src") || "";
-    if (!(fresh ? /^https:\/\//i : /^(?:https:\/\/|blob:)/i).test(src)) return false;
+    const pattern = fresh
+      ? allowOriginBlob ? /^(?:https:\/\/|blob:https:\/\/(?:x|twitter)\.com\/)/i : /^https:\/\//i
+      : /^(?:https:\/\/|blob:)/i;
+    if (!pattern.test(src)) return false;
     if (img.loading === "lazy" && !img.complete) img.loading = "eager";
     return img.complete && img.naturalWidth > 0 && img.naturalHeight > 0;
   }
@@ -277,7 +306,14 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
   }
 
   function layout(root: Element | DocumentFragment, check: XArticleCheck, lexicalSource = false) {
-    const slots: Array<{ offset: number; token?: string; caption?: string; field?: HTMLTextAreaElement | HTMLInputElement; loaded?: boolean }> = [];
+    const slots: Array<{
+      offset: number;
+      token?: string;
+      caption?: string;
+      field?: HTMLTextAreaElement | HTMLInputElement;
+      prompt?: HTMLElement;
+      loaded?: boolean;
+    }> = [];
     const links: string[] = [];
     const headings: string[] = [];
     const chunks: string[] = [];
@@ -294,10 +330,12 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         return;
       }
       if (!(node instanceof Element)) return;
-      if (node.matches('button,textarea,input,script,style,[hidden],[aria-hidden="true"],[role="button"]')) return;
+      const mediaSection = node.matches('section[data-block="true"]') && node.querySelector("img");
+      if (node.matches('button,textarea,input,script,style,[hidden],[aria-hidden="true"]') ||
+        (!mediaSection && !node.querySelector('section[data-block="true"] img') && node.matches('[role="button"]'))) return;
       const imageBlock = node.parentNode === root && node.matches('div[contenteditable="false"]') &&
         node.querySelector("textarea") && node.querySelectorAll("img").length === 1;
-      if (imageBlock || node.matches('figure,[data-lexical-decorator="true"],img,[data-testid="tweetPhoto"]')) {
+      if (mediaSection || imageBlock || node.matches('figure,[data-lexical-decorator="true"],img,[data-testid="tweetPhoto"]')) {
         const img = node instanceof HTMLImageElement ? node : node.querySelector("img");
         if (img && (img.src.includes("/emoji/") || img.classList.contains("Emoji"))) {
           visit(document.createTextNode(img.alt));
@@ -305,11 +343,24 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         }
         if (!img && node.querySelector("hr")) return;
         const cap = node.querySelector('textarea,input[type="text"],figcaption');
-        const caption = cap instanceof HTMLInputElement || cap instanceof HTMLTextAreaElement ? cap.value : cap?.textContent;
+        const spans = mediaSection && !cap ? Array.from(node.querySelectorAll("span")).filter((item) =>
+          !item.querySelector("span") && !item.closest("button,[aria-hidden=true],[hidden]") && item.textContent?.trim()) : [];
+        const caption = cap instanceof HTMLInputElement || cap instanceof HTMLTextAreaElement ? cap.value
+          : cap?.textContent ?? spans.map((item) => item.textContent).join("");
+        const prompt = spans.length === 1 && /^(?:提供字幕[（(]可选[）)]|(?:provide|add|give)(?: a)? caption \(optional\))$/i.test(normalize(caption))
+          ? spans[0] : undefined;
         slots.push({
           offset: length,
-          loaded: Boolean(img && hasImage(img, check.mode === "readback")),
-          caption: normalize(caption ?? ""),
+          loaded: Boolean(
+            img &&
+              hasImage(
+                img,
+                check.mode === "readback",
+                Boolean(mediaSection) && !node.querySelector('[role="progressbar"],[aria-busy="true"]'),
+              ),
+          ),
+          caption: prompt ? "" : normalize(caption),
+          ...(prompt ? { prompt } : {}),
           ...(cap instanceof HTMLTextAreaElement || cap instanceof HTMLInputElement ? { field: cap } : {}),
         });
         return;
@@ -349,9 +400,14 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     if (normalize(text) !== normalize(check.title)) return failure("The saved X title differs from this edition.", "save-pending");
     const lexical = isLexicalBody(body);
     const template = document.createElement("template");
-    template.innerHTML = lexical ? check.html : check.legacyHtml ?? check.html;
-    const wanted = layout(template.content, check, lexical);
+    template.innerHTML = check.html;
+    let wanted = layout(template.content, check, lexical);
     const actual = layout(body, check);
+    const paragraphCaptions = !lexical && check.legacyHtml && (actual.text !== wanted.text || actual.words !== wanted.words);
+    if (paragraphCaptions && check.legacyHtml) {
+      template.innerHTML = check.legacyHtml;
+      wanted = layout(template.content, check);
+    }
     if (actual.text !== wanted.text || actual.words !== wanted.words || (!wanted.text && !check.figures.length)) {
       return failure("The saved X text differs from this edition. Your edits are intact.", "save-pending");
     }
@@ -386,8 +442,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         missing.push({ index, anchorToken: live.token, offset: slot.offset });
       } else {
         if (!live.loaded) return failure("An X image is still loading.", "save-pending");
-        if (lexical && normalize(figure.caption ?? "") !== live.caption) {
-          if (live.caption || !live.field || check.mode !== "partial") return failure("Check the image captions in X.", "save-pending");
+        if (!paragraphCaptions && normalize(figure.caption ?? "") !== live.caption) {
+          if (live.caption || !(live.field || live.prompt) || check.mode !== "partial") return failure("Check the image captions in X.", "save-pending");
           captions.push(index);
         }
       }
@@ -409,8 +465,9 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     let last = failure("X hasn’t confirmed the save. Keep the draft open.", "save-pending");
     let stableSince = 0;
     let previous = "";
+    let extraSettleTick = false;
     const settledFor = Math.min(Math.floor(waitMs / 3), check?.mode === "readback" ? 260 : 950);
-    do {
+    while (true) {
       if (!/^https:\/\/(?:x|twitter)\.com$/.test(location.origin)) return failure("Open this draft in X Articles.");
       if (check?.draftUrl && new URL(check.draftUrl).pathname !== location.pathname) return failure("The X article address changed.");
       const save = saveState();
@@ -437,16 +494,74 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         previous = "";
         if (result) last = result;
       }
+      if (Date.now() >= end) {
+        if (!previous || extraSettleTick) break;
+        extraSettleTick = true;
+      }
       await sleep(150);
-    } while (Date.now() < end);
+    }
     return last;
+  }
+
+  async function captionInDialog(body: HTMLElement, prompt: HTMLElement, caption: string): Promise<InjectResult> {
+    const witnesses = new Set<Element>();
+    const stop = () => failure("Check the image caption in X. Your edits are intact.", "save-pending");
+    if (!visible(prompt) || articleAccount(witnesses) !== expected || liveDialog()) return stop();
+    const image = prompt.closest("section")?.querySelector("img");
+    if (!image || !body.contains(image)) return stop();
+    prompt.click();
+    const end = Date.now() + 4500;
+    while (!liveDialog() && Date.now() < end) await sleep(100);
+    const modal = liveDialog();
+    const heading = /^(?:编辑字幕|編輯字幕|edit caption|add caption)$/i;
+    if (!modal || !dialogNamed(modal, heading)) return stop();
+    const fields = modal.querySelectorAll('[contenteditable="true"]');
+    const edit = fields[0];
+    if (fields.length !== 1 || !(edit instanceof HTMLElement) || !visible(edit) || compact(readText(edit))) return stop();
+    const text = () => normalize(readText(edit).replace(/[\u200b\ufeff]/g, ""));
+    verifyAccount(witnesses);
+    edit.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const leaf = edit.querySelector('[data-block="true"]') ?? edit.querySelector('[data-contents="true"]') ?? edit;
+      const range = document.createRange();
+      range.selectNodeContents(leaf);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    }
+    await sleep(80);
+    verifyAccount(witnesses);
+    if (liveDialog() !== modal || !modal.contains(edit) || text() || !body.contains(image)) return stop();
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", caption);
+    edit.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await sleep(320);
+    if (!text() && liveDialog() === modal && modal.contains(edit) && typeof document.execCommand === "function") {
+      verifyAccount(witnesses);
+      edit.focus();
+      document.execCommand("insertText", false, caption);
+      await sleep(200);
+    }
+    const saves = Array.from(modal.querySelectorAll('button,[role="button"]')).filter((button) =>
+      visible(button) && /^(?:保存|儲存|save)$/i.test(normalize(button.getAttribute("aria-label") || button.textContent || "")));
+    const save = saves[0];
+    if (saves.length !== 1 || !(save instanceof HTMLElement) || save.matches('[disabled],[aria-disabled="true"]') ||
+      liveDialog() !== modal || !dialogNamed(modal, heading) || !modal.contains(edit) || text() !== normalize(caption) ||
+      !body.contains(image) || !body.contains(prompt)) return stop();
+    verifyAccount(witnesses);
+    save.click();
+    if (!await waitDialogRelease(modal, witnesses, Date.now() + 5000)) return stop();
+    verifyAccount();
+    return { ok: true, draftUrl: location.href };
   }
 
   async function writeCaption(check: XCaptionPayload): Promise<InjectResult> {
     const index = check.captionIndex;
     const title = findTitle();
     const body = findBody(title);
-    if (!title || !body || saveState() !== "saved" || !isLexicalBody(body)) {
+    if (!title || !body || saveState() !== "saved" || liveDialog()) {
       return failure("Wait for the image to save before adding its caption.", "save-pending");
     }
     const status = inspect(check, title, body);
@@ -455,13 +570,15 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       return failure("X changed the image or its caption. Check the draft before retrying.", "save-pending");
     }
     const position = index - progress.missing.filter((slot) => slot.index < index).length;
-    const field = layout(body, check).slots.filter((slot) => !slot.token)[position]?.field;
+    const slot = layout(body, check).slots.filter((item) => !item.token)[position];
+    const field = slot?.field;
     const caption = check.figures[index]?.caption?.trim();
-    if (!field || !caption || field.value || !field.isConnected || field.readOnly || field.disabled) {
-      return failure("The image caption is unavailable.", "save-pending");
-    }
     try {
       verifyAccount();
+      if (slot?.prompt && caption && body.contains(slot.prompt)) return await captionInDialog(body, slot.prompt, caption);
+      if (!field || !caption || field.value || !field.isConnected || field.readOnly || field.disabled) {
+        return failure("The image caption is unavailable.", "save-pending");
+      }
       field.focus();
       verifyAccount();
       if (field.value || !body.contains(field)) return failure("Check the image caption.", "save-pending");
@@ -483,10 +600,14 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         .replace(/<h[3-6](\b[^>]*)>([\s\S]*?)<\/h[3-6]>/gi, "<h2$1>$2</h2>");
     }
 
+    const untitledPattern = /^(?:untitled(?: post| article)?|无标题|無標題|未命名(?:稿件|文章)?|未命名的文章)$/i;
+
     function draftList() {
       const title = normalize(payload.title).normalize("NFC");
+      const genericTitle = !title || untitledPattern.test(title);
       const found = new Set<string>();
       const rows: string[] = [];
+      const byHref = new Map<string, string[]>();
       let uncertain = false;
       for (const link of document.querySelectorAll('a[href*="/compose/articles/edit/"]')) {
         if (!(link instanceof HTMLAnchorElement) || link.origin !== location.origin ||
@@ -496,42 +617,62 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
           [node.getAttribute("title"), node.getAttribute("aria-label"), node.textContent]
             .map((label) => normalize(label ?? "").normalize("NFC")).filter(Boolean));
         const href = link.origin + link.pathname.replace(/\/$/, "");
+        const list = byHref.get(href) ?? [];
+        list.push(...labels);
+        byHref.set(href, list);
+      }
+      for (const [href, labels] of byHref) {
         rows.push(JSON.stringify([href, labels]));
-        if (labels.includes(title)) found.add(href);
-        else if (!labels.length || labels.some((label) =>
-          /^(?:untitled(?: article)?|无标题|無標題|未命名(?:文章)?|未命名的文章)$/i.test(label) ||
-          (/(?:…|\.{3})$/.test(label) && title.startsWith(label.replace(/(?:…|\.{3})$/, "").trim())))) uncertain = true;
+        if (genericTitle) continue;
+        if (labels.includes(title)) {
+          found.add(href);
+        } else {
+          const abbreviated = labels.some((label) => {
+            if (!/(?:…|\.{3})$/.test(label)) return false;
+            const prefix = label.replace(/(?:…|\.{3})+$/, "").trim();
+            return prefix.length >= 3 && title.startsWith(prefix);
+          });
+          if (abbreviated) uncertain = true;
+        }
       }
       return { found, uncertain, rows };
     }
 
     async function matchingArticle(startHref: string): Promise<InjectResult | undefined> {
-      if (!expected) {
+      const normalizedTitle = normalize(payload.title).normalize("NFC");
+      if (!expected || !normalizedTitle || untitledPattern.test(normalizedTitle)) {
         await sleep(600);
         return;
       }
       const end = Date.now() + 15000;
       let last = "";
       let stableSince = 0;
-      while (Date.now() < end) {
+      let extraSettleTick = false;
+      while (true) {
         verifyAccount();
         if (location.href !== startHref || findTitle() || findBody()) break;
         const scope = document.querySelector('main,[role="main"]') ?? document;
-        if (Array.from(scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(visible)) {
+        const { found, uncertain, rows } = draftList();
+        const explicitEmpty = scope.querySelector('[data-testid="empty_state_button_text"]');
+        const loadingList = !rows.length && !(explicitEmpty && visible(explicitEmpty)) &&
+          Array.from(scope.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(visible);
+        if (loadingList) {
           last = "";
         } else {
-          const { found, uncertain, rows } = draftList();
           const signature = JSON.stringify(rows);
           if (signature !== last) stableSince = Date.now();
           last = signature;
-          const explicitEmpty = scope.querySelector('[data-testid="empty_state_button_text"]');
-          const delay = rows.length || (explicitEmpty && visible(explicitEmpty)) ? 950 : 3000;
+          const delay = rows.length || (explicitEmpty && visible(explicitEmpty)) ? 950 : 1200;
           if (Date.now() - stableSince >= delay) {
             if (uncertain || found.size > 1 || (found.size && payload.automatic)) break;
             const existingDraftUrl = found.values().next().value;
             if (!existingDraftUrl) return;
             return { ...failure("Checking the saved article in X.", "save-pending"), existingDraftUrl };
           }
+        }
+        if (Date.now() >= end) {
+          if (!last || extraSettleTick) break;
+          extraSettleTick = true;
         }
         await sleep(180);
       }
@@ -554,11 +695,13 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         /(?:write\b|new article|create article|compose article|撰写|写文章|新建文章|创建文章|記事を作成)/i;
       const forbidden = /publish|post|reply|delete|search|settings|grok|premium|发布|发帖|删除|搜索|设置|公開/i;
       const clickable = document.querySelectorAll(
-        'main a, main button, main [role="button"], [role="main"] a, [role="main"] button, [role="main"] [role="button"]',
+        'main a, main button, main [role="button"], [role="main"] a, [role="main"] button, [role="main"] [role="button"], ' +
+        'header a, header button, header [role="button"], ' +
+        '[data-testid="primaryColumn"] a, [data-testid="primaryColumn"] button, [data-testid="primaryColumn"] [role="button"]',
       );
       for (const btn of clickable) {
         if (!(btn instanceof HTMLElement)) continue;
-        if (btn.closest('[data-testid="SideNav_AccountSwitcher_Button"]')) continue;
+        if (btn.closest('nav, aside, header[role="banner"], [role="dialog"], [data-testid="SideNav_AccountSwitcher_Button"]')) continue;
         if (btn instanceof HTMLAnchorElement && /\/compose\/articles\/edit\//.test(btn.getAttribute("href") ?? btn.href)) {
           continue;
         }
@@ -783,7 +926,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         return failure("This X article already has content. Your edits are intact.");
       }
       const lead = (payload.lead ?? "").trim();
-      const baseHtml = !isLexicalBody(bodyEl) && payload.legacyHtml ? payload.legacyHtml : payload.anchoredHtml || payload.htmlContent;
+      const nativeCaptions = isLexicalBody(bodyEl) || hasMediaDialog();
+      const baseHtml = !nativeCaptions && payload.legacyHtml ? payload.legacyHtml : payload.anchoredHtml || payload.htmlContent;
       const html =
         lead && !baseHtml.includes(lead) && !baseHtml.includes(escapeHtml(lead))
           ? `<p>${escapeHtml(lead)}</p>${baseHtml}`
@@ -952,10 +1096,6 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       return true;
     }
 
-    function liveDialog(): Element | undefined {
-      return Array.from(document.querySelectorAll(dialogSelector)).find(visible);
-    }
-
     function findCoverApplyButton(): HTMLElement | null {
       const modal = liveDialog();
       if (!modal) return null;
@@ -972,12 +1112,13 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     async function confirmEditMediaModal(waitAppearMs: number, body: Element, witnesses: Set<Element>): Promise<boolean> {
       const appearDeadline = Date.now() + waitAppearMs;
       let applyBtn: HTMLElement | null = null;
-      while (Date.now() < appearDeadline) {
+      while (true) {
         const candidate = findCoverApplyButton();
         if (candidate && isButtonEnabled(candidate)) {
           applyBtn = candidate;
           break;
         }
+        if (Date.now() >= appearDeadline) break;
         await sleep(100);
       }
       if (!applyBtn) return false;
@@ -998,13 +1139,9 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         findCoverApplyButton() !== applyBtn || !isButtonEnabled(applyBtn)) return false;
       verifyAccount(witnesses);
       applyBtn.click();
-      const closeDeadline = Date.now() + 4500;
-      while (Date.now() < closeDeadline) {
-        await sleep(120);
-        if (!liveDialog()) {
-          await sleep(300);
-          return true;
-        }
+      if (await waitDialogRelease(modalRoot, witnesses, Date.now() + 4500)) {
+        await sleep(300);
+        return true;
       }
       return false;
     }
@@ -1025,12 +1162,13 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     const witnesses = new Set<Element>();
     async function waitForVisualIncrease(root: Element, beforeCount: number, timeoutMs: number): Promise<boolean> {
       const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
+      while (true) {
         if (liveDialog()) {
           if (!await confirmEditMediaModal(1000, root, witnesses)) throw new Error("Check the X media dialog before retrying.");
           verifyAccount();
         }
         if (countBodyVisuals(root) > beforeCount) return true;
+        if (Date.now() >= deadline) break;
         await sleep(100);
       }
       return countBodyVisuals(root) > beforeCount;
@@ -1141,6 +1279,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       anchorHit: { readonly textNode: Text; readonly blockEl: HTMLElement | undefined; readonly offset: number } | null,
       block: Element | undefined,
       beforeBlock: boolean,
+      keepMarker = false,
     ): Promise<HTMLElement> {
       body.focus();
       const selection = (document.defaultView ?? window).getSelection();
@@ -1150,6 +1289,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
           const range = document.createRange();
           range.setStart(anchorHit.textNode, anchorHit.offset);
           range.setEnd(anchorHit.textNode, anchorHit.offset + payload.anchorToken.length);
+          if (keepMarker) range.collapse(true);
           selection.removeAllRanges();
           selection.addRange(range);
         }
@@ -1162,6 +1302,10 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         document.dispatchEvent(new EventCtor("selectionchange"));
         await sleep(30);
         verifyAccount();
+        if (!selection || !body.contains(anchorHit.textNode) || selection.anchorNode !== anchorHit.textNode ||
+          anchorHit.blockEl?.textContent?.trim() !== payload.anchorToken) throw new Error("Check the X image position.");
+        if (keepMarker) return anchorHit.blockEl ?? body;
+        if (selection.toString() !== payload.anchorToken) throw new Error("Check the selected text in X.");
         let cleared = false;
         if (typeof document.execCommand === "function") {
           try {
@@ -1269,7 +1413,9 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
 
       verifyAccount();
       insertBtn.click();
-      await sleep(240);
+      const menuDeadline = Date.now() + 4000;
+      while (!findMediaMenuItem() && !findInsertMediaFileInput(coverInput, beforeInputs) &&
+        !liveDialog() && Date.now() < menuDeadline) await sleep(100);
 
       const newlyMounted = findInsertMediaFileInput(coverInput, beforeInputs);
       if (newlyMounted) return newlyMounted;
@@ -1293,7 +1439,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       try {
         verifyAccount();
         mediaItem.click();
-        const waitDeadline = Date.now() + 900;
+        const waitDeadline = Date.now() + 4500;
         while (Date.now() < waitDeadline && !intercepted) {
           const mounted = findInsertMediaFileInput(coverInput, beforeInputs);
           if (mounted) {
@@ -1430,12 +1576,27 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       const beforeFirst = rawIndex < 0;
       const clampedIndex = Math.min(Math.max(beforeFirst ? 0 : rawIndex, 0), Math.max(0, blocks.length - 1));
       const block = gap ?? blocks[clampedIndex];
-      await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst);
+      const deferRemoval = hasMediaDialog();
+      await lockCaretAtAnchorOrBlock(body, anchorHit, block, beforeFirst, deferRemoval);
       await sleep(60);
       verifyAccount();
       const inlineInput = await revealInlineMediaInput(findDedicatedCoverInput());
-      if (countBodyVisuals(root) > beforeCount || liveDialog()) return failure("Check the previous image in X.", "save-pending");
-      verifyAccount();
+      const modal = liveDialog();
+      if (!body.isConnected || countBodyVisuals(root) !== beforeCount) return failure("Check the previous image in X.", "save-pending");
+      if (modal) {
+        const controls = modal.querySelectorAll('input[type="file"]');
+        const addPhoto = Array.from(modal.querySelectorAll('button,[role="button"]')).some((button) =>
+          /^(?:添加照片或视频|新增相片或影片|add photos? or videos?|add photos? and videos?)$/i.test(
+            normalize(button.getAttribute("aria-label") || button.textContent || "")) && visible(button));
+        if (!dialogNamed(modal, /^(?:插入|insert|挿入)$/i) || !addPhoto ||
+          !inlineInput || controls.length !== 1 || controls[0] !== inlineInput || inlineInput.disabled ||
+          inlineInput.files?.length || (inlineInput.accept && !/image/i.test(inlineInput.accept))) {
+          return failure("Check the X media dialog before retrying.", "save-pending");
+        }
+      } else if (deferRemoval && !inlineInput) {
+        return failure("X didn’t open the media picker. Check the article.", "save-pending");
+      }
+      verifyAccount(modal ? witnesses : undefined);
       const transfer = new DataTransferCtor();
       transfer.items.add(file);
       if (inlineInput) {
@@ -1443,11 +1604,30 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         inlineInput.files = transfer.files;
         inlineInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
         inlineInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+        if (modal) {
+          if (!await waitDialogRelease(modal, witnesses, Date.now() + 12000)) {
+            return failure("Check the open X media dialog.", "save-pending");
+          }
+          verifyAccount();
+        }
       } else {
         body.dispatchEvent(new ClipboardEventCtor("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
       }
       if (await waitForVisualIncrease(root, beforeCount, payload.check ? 25000 : 4500)) {
-        scrubAnchorToken(body, payload.anchorToken);
+        verifyAccount();
+        if (deferRemoval && payload.anchorToken) {
+          const pending = findAnchorTokenNode(body, payload.anchorToken);
+          if (pending) {
+            const row = pending.blockEl?.closest('[data-block="true"]');
+            const allRows = Array.from(body.querySelectorAll('[data-block="true"]'));
+            const rowIndex = row ? allRows.indexOf(row) : -1;
+            const next = rowIndex >= 0 ? allRows[rowIndex + 1] : undefined;
+            if (!next?.matches('section[data-block="true"],figure') || !next.querySelector("img")) {
+              return failure("Check the position of the uploaded X image.", "save-pending");
+            }
+            await lockCaretAtAnchorOrBlock(body, pending, block, beforeFirst);
+          }
+        } else scrubAnchorToken(body, payload.anchorToken);
         await waitUploadSettle(5000);
         return { ok: true, draftUrl: location.href };
       }

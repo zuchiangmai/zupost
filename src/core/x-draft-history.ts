@@ -1,9 +1,9 @@
-import type { CityIdentitySession, PublishJob } from "../contracts/composer.ts";
+import type { ChannelRunState, CityIdentitySession, PublishJob } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import type { CityDraftSource } from "./city-article.ts";
 import { canAccessDelivery, type CityScope } from "./city-scope.ts";
 import { X_HANDLE } from "./channel-settings.ts";
-import { cleanHandle, manualCityArticleQueue, targetArticleUrl, workTitle } from "./delivery-run.ts";
+import { cleanHandle, manualCityArticleQueue, targetArticleUrl, workTitle, xArticleUrl } from "./delivery-run.ts";
 import { isPolDraftRow } from "./x-draft-accounts.ts";
 
 type PreviousArticle = {
@@ -59,6 +59,14 @@ export function oldArticleQueue(job: PublishJob, session?: CityIdentitySession) 
   return manualCityArticleQueue(job) && (job.targets.length > 1 || Boolean(session?.xDraftApi));
 }
 
+export function stoppedBeforeArticleCreate(state: ChannelRunState | undefined): boolean {
+  if (!state || ("draftUrl" in state && Boolean(xArticleUrl(state.draftUrl)))) return false;
+  if (state.state === "skipped") return true;
+  if (state.state !== "stopped") return false;
+  if (state.code === "not-signed-in" || state.code === "account-mismatch") return true;
+  return (/No new article was created\.|requires X Premium|isn[’']t on this page|didn[’']t finish loading the Articles page/i).test(state.detail);
+}
+
 export function inspectPastArticles(
   history: readonly ActiveDeliveryRun[],
   session: CityScope,
@@ -80,7 +88,7 @@ export function inspectPastArticles(
       if (state?.state === "draft-ready" || state?.state === "published") hasRecord = true;
       if (state?.state === "running" ||
         (state?.state === "queued" && !paused)) blocked = true;
-      else if (state?.state !== "queued" || state.tabId !== undefined) uncertain = true;
+      else if ((state?.state !== "queued" || state.tabId !== undefined) && !stoppedBeforeArticleCreate(state)) uncertain = true;
     }
   }
   hasRecord ||= urls.size > 0;

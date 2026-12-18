@@ -672,6 +672,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     }
 
     const mustSelect = props.requireSelection || isPolDraftRow(focusAccount.id);
+    const focusSaved = focusChannel === "x-article" && !activeRun?.states[focusAccount.id]
+      ? props.xDraftResults?.[focusAccount.id]
+      : undefined;
     const canFill = !(focusViaPost && props.xDraftResults?.[focusAccount.id]?.state === "connect") &&
       !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
     const fmtBar = (
@@ -856,14 +859,26 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <span style={{ fontSize: 12.5, color: "var(--zp-ok)", fontWeight: 600 }}>
                 ✓ {t("dist.photoCount", { count: visibleMedia.length })}
               </span>
-              <button
-                type="button"
-                className="zp-link-btn accent"
-                disabled={!canFill}
-                onClick={() => onStartDelivery([focusAccount])}
-              >
-                {t("dist.singleFill", { name: focusAccount.displayName })}
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="zp-link-btn accent"
+                  disabled={!canFill}
+                  onClick={() => onStartDelivery([focusAccount])}
+                >
+                  {t("dist.singleFill", { name: focusAccount.displayName })}
+                </button>
+                {focusSaved?.state === "unknown" && !activeRun ? (
+                  <button
+                    type="button"
+                    className="zp-link-btn"
+                    disabled={preparing}
+                    onClick={() => onStartDelivery([focusAccount], true)}
+                  >
+                    {t("dist.xResume")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
         </div>

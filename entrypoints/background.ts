@@ -406,6 +406,7 @@ function studioSender(sender?: chrome.runtime.MessageSender): boolean {
 async function saveXDraftOnCityTab(
   request: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>,
   sender?: chrome.runtime.MessageSender,
+  syncReady?: () => Promise<void>,
 ): Promise<ExtensionResponse> {
   const { req, expires } = request;
   const rejected = (error: string): ExtensionResponse => ({ ok: false, notSent: true, error });
@@ -421,25 +422,85 @@ async function saveXDraftOnCityTab(
     type: "CITY_RPC_X_DRAFT_READY",
     payload: { cityHost, cityDid, viewerDid, sourceId, target, expectedHandle },
   };
+  const probeTab = async (id: number, allowReinject: boolean): Promise<number | undefined> => {
+    try {
+      const reply: unknown = await withDeadline(
+        chrome.tabs.sendMessage(id, probe, { frameId: 0 }),
+        2_500,
+        new Error("Post is not responding."),
+      );
+      return isRecord(reply) && reply.ok === true ? id : undefined;
+    } catch {
+      if (!allowReinject || typeof chrome.scripting?.executeScript !== "function") return undefined;
+      try {
+        await ensureCityBridgeInjected(id);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await syncReady?.();
+        const reply: unknown = await withDeadline(
+          chrome.tabs.sendMessage(id, probe, { frameId: 0 }),
+          2_500,
+          new Error("Post is not responding."),
+        );
+        return isRecord(reply) && reply.ok === true ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+  };
   const tabs = await findCityTabs();
   const available = await Promise.all(tabs.map(async (tab) => {
     if (tab.id === undefined || !tab.url || tab.discarded) return;
     try {
       const url = new URL(tab.url);
-      if (url.host !== cityHost || !/^\/post(?:\/|$)/.test(url.pathname)) return;
-      const reply: unknown = await withDeadline(
-        chrome.tabs.sendMessage(tab.id, probe, { frameId: 0 }),
-        2_500,
-        new Error("Post is not responding."),
-      );
-      return isRecord(reply) && reply.ok === true ? tab.id : undefined;
+      if (url.host !== cityHost || !(/^\/post(?:\/|$)/).test(url.pathname)) return;
+      return await probeTab(tab.id, true);
     } catch {
       return;
     }
   }));
-  const tabId = available.find((id) => id !== undefined);
+  let tabId = available.find((id) => id !== undefined);
+  let openedTempTabId: number | undefined;
+  if (tabId === undefined && typeof chrome.tabs.create === "function" && Date.now() + 3_000 < expires) {
+    const created = await chrome.tabs.create({ url: `${cityOriginFromHost(cityHost)}/post`, active: false }).catch(() => undefined);
+    if (created?.id !== undefined) {
+      const waitEnd = Math.min(Date.now() + 10_000, expires - 1_500);
+      while (Date.now() < waitEnd) {
+        const currentTab = typeof chrome.tabs.get === "function"
+          ? await chrome.tabs.get(created.id).catch(() => undefined)
+          : undefined;
+        if (!currentTab || currentTab.status === "complete") {
+          if (typeof chrome.scripting?.executeScript === "function") {
+            await ensureCityBridgeInjected(created.id);
+          }
+          await syncReady?.();
+          const ready: unknown = await withDeadline(
+            chrome.tabs.sendMessage(created.id, probe, { frameId: 0 }),
+            1_500,
+            new Error("Post is not responding."),
+          ).catch(() => undefined);
+          if (isRecord(ready) && ready.ok === true) {
+            tabId = created.id;
+            openedTempTabId = created.id;
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      if (tabId === undefined) {
+        await chrome.tabs.remove?.(created.id).catch(() => {});
+      }
+    }
+  }
+  const cleanupTempTab = async (): Promise<void> => {
+    if (openedTempTabId !== undefined) {
+      const tempId = openedTempTabId;
+      openedTempTabId = undefined;
+      await chrome.tabs.remove?.(tempId).catch(() => {});
+    }
+  };
   if (tabId === undefined) return rejected("Open Post in the selected city and check the connected X account.");
   if (!matchesDraftRoute(await cached(), req) || Date.now() >= expires) {
+    await cleanupTempTab();
     return rejected("Refresh Post and check the selected X account.");
   }
   const reply: unknown = await withDeadline(
@@ -449,9 +510,13 @@ async function saveXDraftOnCityTab(
   ).catch(() => undefined);
   if (!isRecord(reply)) return { ok: false, error: UNCONFIRMED_DRAFT };
   if (reply.ok !== true) {
-    if (reply.notSent === true) return rejected("The selected city or account changed. Refresh Post.");
+    if (reply.notSent === true) {
+      await cleanupTempTab();
+      return rejected("The selected city or account changed. Refresh Post.");
+    }
     return { ok: false, error: typeof reply.error === "string" && reply.error ? reply.error : UNCONFIRMED_DRAFT };
   }
+  await cleanupTempTab();
   if (reply.error || !sameCityScope((await cached())?.session, req)) {
     return { ok: false, error: UNCONFIRMED_DRAFT };
   }
@@ -1083,7 +1148,7 @@ export default defineBackground(() => {
         return { ok: false, error: "Blob unavailable." };
       }
       case "SAVE_X_DRAFT":
-        return saveXDraftOnCityTab(req, sender);
+        return saveXDraftOnCityTab(req, sender, () => writes);
       case "SCHEDULE_ON_CITY":
         return scheduleOnCityTab(req.req);
       case "SUGGEST_CITY_EDITS":

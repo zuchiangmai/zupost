@@ -303,6 +303,245 @@ test("a different draft's loading spinner does not block a saved article", async
 const upload = {
   expectedHandle: "alice", draftUrl: url, role: "cover", file: { base64: "eA==", name: "cover.png", mime: "image/png" },
 };
+const draftMarker = "ZUPOSTIMG000";
+const draftBlock = (text: string) => '<div data-block="true"><span data-text="true">' + text + '</span></div>';
+const draftPhoto = (caption: string) => '<section data-block="true" contenteditable="false"><div role="group" aria-label="媒体">' +
+  '<img src="https://pbs.twimg.com/media/photo"><button aria-label="编辑媒体"></button><button aria-label="移除媒体"></button>' +
+  '<div><span>' + (caption || "提供字幕（可选）") + '</span></div></div></section>';
+const draftCheck = {
+  ...expected, cover: true, html: "<p>Text</p><p>ZUPOSTIMG000</p><p>End</p>",
+  legacyHtml: "<p>Text</p><p>ZUPOSTIMG000</p><p><em>Diagram</em></p><p>End</p>",
+};
+const draftUpload = {
+  ...upload, role: "inline", anchorToken: draftMarker, offset: 4, figureIndex: 0, blockIndex: 0,
+  check: { ...draftCheck, mode: "partial" },
+};
+function draftPage(content: string) {
+  const account = menu.replace("<button ", '<button data-testid="SideNav_AccountSwitcher_Button" ');
+  const win = page('<main>' + account + header + title + oldCover + '<button aria-label="添加媒体内容"></button>' +
+    '<div class="public-DraftEditor-content" contenteditable="true"><div data-contents="true">' + content + '</div></div>' +
+    '</main><div id="layers"></div>');
+  for (const img of win.document.querySelectorAll("img")) {
+    Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 640 }, naturalHeight: { value: 360 } });
+  }
+  return win;
+}
+
+test("new Draft.js articles with the media dialog reserve native captions instead of duplicating them as text", async (t) => {
+  const win = draftPage("");
+  t.after(() => win.happyDOM.close());
+  const field = win.document.querySelector("textarea");
+  assert.ok(field);
+  field.value = "";
+  const editor = win.document.querySelector(".public-DraftEditor-content");
+  assert.ok(editor);
+  let pasted = "";
+  editor.addEventListener("paste", (event) => {
+    event.preventDefault();
+    if (event instanceof win.ClipboardEvent) pasted = event.clipboardData?.getData("text/html") ?? "";
+    editor.innerHTML = pasted;
+  });
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "Example", expectedHandle: "alice", htmlContent: draftCheck.html, legacyHtml: draftCheck.legacyHtml,
+    plainText: "Text End", reverseFigures: [],
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(pasted, draftCheck.html);
+});
+
+for (const variant of ["insert", "changed", "unrelated", "preexisting"]) {
+  test("Draft.js inline media only uses its own new Insert dialog — " + variant, async (t) => {
+    const win = draftPage(draftBlock("Text") + draftBlock(draftMarker) + draftBlock("Diagram") + draftBlock("End"));
+    t.after(() => win.happyDOM.close());
+    const doc = win.document;
+    const main = doc.querySelector("main");
+    const layers = doc.querySelector("#layers");
+    const marker = doc.querySelectorAll("[data-block]")[1];
+    const picker = doc.querySelector('[aria-label="添加媒体内容"]');
+    assert.ok(main && layers && marker && picker);
+    const files: string[] = [];
+    let forbidden = 0;
+    doc.querySelector("main input")?.addEventListener("change", () => forbidden++);
+    Object.defineProperty(doc, "execCommand", { value: (cmd: string) => {
+      if (cmd !== "delete") return false;
+      win.getSelection()?.getRangeAt(0).deleteContents();
+      return true;
+    } });
+    const open = () => {
+      main.setAttribute("aria-hidden", "true");
+      if (variant === "changed") main.querySelector("img")?.setAttribute("alt", "@bob");
+      layers.innerHTML = '<div role="dialog"><h2>' + (variant === "unrelated" ? "设置" : "插入") + '</h2>' +
+        '<button aria-label="添加照片或视频"></button><input type="file" data-testid="fileInput" accept="image/*">' +
+        '<span>选择文件或将其拖至此处</span><button id="publish">发布</button></div>';
+      layers.querySelector("#publish")?.addEventListener("click", () => forbidden++);
+      const input = layers.querySelector("input");
+      assert.ok(input);
+      input.addEventListener("change", () => {
+        files.push(input.files?.[0]?.name ?? "");
+        setTimeout(() => {
+          marker.insertAdjacentHTML("afterend", draftPhoto(""));
+          layers.innerHTML = "";
+          main.removeAttribute("aria-hidden");
+        }, 180);
+      });
+    };
+    if (variant === "preexisting") open();
+    picker.addEventListener("click", () => {
+      layers.innerHTML = '<div role="menu"><div role="menuitem">媒体</div></div>';
+      layers.querySelector('[role="menuitem"]')?.addEventListener("click", open);
+    });
+    const result = await run(win, injectXArticleMediaMainWorld, draftUpload);
+    assert.equal(forbidden, 0);
+    assert.equal(result.ok, variant === "insert", JSON.stringify(result));
+    assert.deepEqual(files, variant === "insert" ? ["cover.png"] : []);
+    assert.equal(marker.textContent, variant === "insert" ? "" : draftMarker);
+    assert.equal(doc.querySelector('[data-contents]')?.textContent?.endsWith("DiagramEnd"), true);
+  });
+}
+
+for (const variant of ["save", "changed", "truncated", "unrelated"]) {
+  test("Draft.js caption only saves a verified complete caption in its own dialog — " + variant, async (t) => {
+    const win = draftPage(draftBlock("Text") + draftPhoto("") + draftBlock("End"));
+    t.after(() => win.happyDOM.close());
+    const doc = win.document;
+    const main = doc.querySelector("main");
+    const layers = doc.querySelector("#layers");
+    const prompt = doc.querySelector("section span");
+    assert.ok(main && layers && prompt);
+    let saves = 0;
+    let forbidden = 0;
+    prompt.addEventListener("click", () => {
+      main.setAttribute("aria-hidden", "true");
+      if (variant === "changed") main.querySelector("img")?.setAttribute("alt", "@bob");
+      layers.innerHTML = '<div role="dialog"><h2>' + (variant === "unrelated" ? "设置" : "编辑字幕") + '</h2>' +
+        '<div contenteditable="true"></div><button aria-label="保存">节省</button><button>移除</button></div>';
+      const edit = layers.querySelector("[contenteditable]");
+      assert.ok(edit);
+      edit.addEventListener("paste", (event) => {
+        event.preventDefault();
+        if (event instanceof win.ClipboardEvent) {
+          const text = event.clipboardData?.getData("text/plain") ?? "";
+          edit.textContent = variant === "truncated" ? text.slice(0, 2) : text;
+        }
+      });
+      layers.querySelector("[aria-label]")?.addEventListener("click", () => {
+        saves++;
+        prompt.textContent = edit.textContent;
+        layers.innerHTML = "";
+        main.removeAttribute("aria-hidden");
+      });
+      layers.querySelector("button:last-child")?.addEventListener("click", () => forbidden++);
+    });
+    const result = await run(win, writeXArticleCaptionMainWorld, { ...draftCheck, mode: "partial", captionIndex: 0 });
+    assert.equal(result.ok, variant === "save", JSON.stringify(result));
+    assert.equal(saves, variant === "save" ? 1 : 0);
+    assert.equal(forbidden, 0);
+    assert.equal(prompt.textContent, variant === "save" ? "Diagram" : "提供字幕（可选）");
+  });
+}
+
+test("Draft.js native caption text and older caption paragraphs can both be reopened without overwriting changes", async (t) => {
+  for (const [image, paragraph, ok] of [
+    [draftPhoto("Diagram"), "", true],
+    [draftPhoto(""), draftBlock("Diagram"), true],
+    [draftPhoto(""), "", false],
+    [draftPhoto("Author text"), "", false],
+  ] as const) {
+    const win = draftPage(draftBlock("Text") + image + paragraph + draftBlock("End"));
+    t.after(() => win.happyDOM.close());
+    const result = await run(win, waitForXArticleDraftSavedMainWorld, draftCheck);
+    assert.equal(result.ok, ok, JSON.stringify(result));
+  }
+});
+
+test("Draft.js draggable role=button block wrappers and delayed aria-hidden dialog teardown preserve inline media, caption and readback", async (t) => {
+  const wrap = (id: string, inner: string, button = false) =>
+    '<div data-rfd-draggable-id="' + id + '"' + (button ? ' tabindex="0" role="button"' : "") + ">" + inner + "</div>";
+  const win = draftPage(
+    wrap("b0", draftBlock("Text")) +
+    wrap("b1", draftBlock(draftMarker)) +
+    wrap("b2", draftBlock("End")),
+  );
+  t.after(() => win.happyDOM.close());
+  const doc = win.document;
+  const main = doc.querySelector("main");
+  const layers = doc.querySelector("#layers");
+  const markerWrap = doc.querySelector('[data-rfd-draggable-id="b1"]');
+  const picker = doc.querySelector('[aria-label="添加媒体内容"]');
+  assert.ok(main && layers && markerWrap && picker);
+  Object.defineProperty(doc, "execCommand", {
+    value: (cmd: string) => {
+      if (cmd !== "delete") return false;
+      win.getSelection()?.getRangeAt(0).deleteContents();
+      return true;
+    },
+  });
+  picker.addEventListener("click", () => {
+    layers.innerHTML = '<div role="menu"><div role="menuitem">媒体</div></div>';
+    layers.querySelector('[role="menuitem"]')?.addEventListener("click", () => {
+      main.setAttribute("aria-hidden", "true");
+      layers.innerHTML = '<div role="dialog"><div data-testid="sheetDialog"><h2>插入</h2>' +
+        '<button aria-label="添加照片或视频"></button><input type="file" data-testid="fileInput" accept="image/*">' +
+        '<span>选择文件或将其拖至此处</span></div></div>';
+      const input = layers.querySelector("input");
+      assert.ok(input);
+      input.addEventListener("change", () => {
+        setTimeout(() => {
+          markerWrap.insertAdjacentHTML("afterend", wrap("img0", draftPhoto(""), true));
+          for (const img of doc.querySelectorAll("section img")) {
+            Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 640 }, naturalHeight: { value: 360 } });
+          }
+          const modal = layers.querySelector('[role="dialog"]');
+          if (modal instanceof win.HTMLElement) modal.style.opacity = "0";
+          setTimeout(() => {
+            layers.innerHTML = "";
+            main.removeAttribute("aria-hidden");
+          }, 180);
+        }, 120);
+      });
+    });
+  });
+  const inserted = await run(win, injectXArticleMediaMainWorld, draftUpload);
+  assert.equal(inserted.ok, true, JSON.stringify(inserted));
+  assert.equal(markerWrap.textContent, "");
+
+  const partial = await run(win, waitForXArticleDraftSavedMainWorld, { ...draftCheck, mode: "partial" });
+  assert.equal(partial.ok, true, JSON.stringify(partial));
+  assert.ok("article" in partial && partial.article && typeof partial.article === "object" && "captions" in partial.article);
+  assert.deepEqual(JSON.parse(JSON.stringify(partial.article.captions)), [0]);
+
+  const prompt = doc.querySelector('section[data-block="true"] span:last-child');
+  assert.ok(prompt);
+  prompt.addEventListener("click", () => {
+    main.setAttribute("aria-hidden", "true");
+    layers.innerHTML = '<div role="dialog"><div data-testid="sheetDialog"><h2>编辑字幕</h2>' +
+      '<div class="public-DraftEditor-content" contenteditable="true" role="textbox"></div>' +
+      '<button aria-label="保存">保存</button></div></div>';
+    const edit = layers.querySelector('[contenteditable="true"]');
+    assert.ok(edit);
+    edit.addEventListener("paste", (event) => {
+      event.preventDefault();
+      if (win.getSelection()?.rangeCount && event instanceof win.ClipboardEvent) {
+        edit.textContent = event.clipboardData?.getData("text/plain") ?? "";
+      }
+    });
+    layers.querySelector('[aria-label="保存"]')?.addEventListener("click", () => {
+      prompt.textContent = edit.textContent;
+      const modal = layers.querySelector('[role="dialog"]');
+      if (modal instanceof win.HTMLElement) modal.style.opacity = "0";
+      setTimeout(() => {
+        layers.innerHTML = "";
+        main.removeAttribute("aria-hidden");
+      }, 180);
+    });
+  });
+
+  const captioned = await run(win, writeXArticleCaptionMainWorld, { ...draftCheck, mode: "partial", captionIndex: 0 });
+  assert.equal(captioned.ok, true, JSON.stringify(captioned));
+  const verified = await run(win, waitForXArticleDraftSavedMainWorld, draftCheck);
+  assert.equal(verified.ok, true, JSON.stringify(verified));
+});
+
 for (const scenario of ["masked", "changed", "unrelated", "existing"]) {
   test("cover crop requires the same account and a new media dialog — " + scenario, async (t) => {
     const win = page('<main id="shell">' + complete.replace(menu, "") +
@@ -485,4 +724,221 @@ test("literal text resembling a position marker is retained while restoring anot
   });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(editor.firstElementChild?.textContent, "ZUPOSTIMG000");
+});
+
+test("occluded window timer coalescing past deadline still verifies post-wake dialog release and readback", async (t) => {
+  const win = page(
+    '<div id="shell">' +
+      menu +
+      '<main><section role="region">' +
+      '<h2><span>草稿</span><span>·</span><span>刚刚最后保存</span></h2>' +
+      title +
+      '<div class="public-DraftEditor-content" contenteditable="true" role="textbox">' +
+      '<div data-rfd-draggable-id="b0"><h2>Section</h2></div>' +
+      '<div data-rfd-draggable-id="b1"><div data-block="true">' + first + '</div></div>' +
+      '<div data-rfd-draggable-id="b2" tabindex="0" role="button">' +
+      '<section data-block="true"><img src="https://pbs.twimg.com/media/photo"><button type="button"><span>编辑</span></button><span>提供字幕（可选）</span></section>' +
+      '</div>' +
+      '<div data-rfd-draggable-id="b3"><div data-block="true">' + last + '</div></div>' +
+      '</div></section></main></div><div id="layers"></div>',
+  );
+  t.after(() => win.happyDOM.close());
+  for (const img of win.document.querySelectorAll("section img")) {
+    Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 640 }, naturalHeight: { value: 360 } });
+  }
+  const realNow = Date.now.bind(Date);
+  let jumpMs = 0;
+  t.mock.method(Date, "now", () => realNow() + jumpMs);
+  if (win.Date !== Date) t.mock.method(win.Date, "now", () => realNow() + jumpMs);
+  const shell = win.document.getElementById("shell");
+  const layers = win.document.getElementById("layers");
+  const prompt = win.document.querySelector('section[data-block="true"] > span');
+  assert.ok(shell && layers && prompt);
+  prompt.addEventListener("click", () => {
+    shell.setAttribute("aria-hidden", "true");
+    layers.innerHTML = '<div role="dialog"><div data-testid="sheetDialog"><h2>编辑字幕</h2>' +
+      '<div class="public-DraftEditor-content" contenteditable="true" role="textbox"></div>' +
+      '<button aria-label="保存">保存</button></div></div>';
+    const edit = layers.querySelector('[contenteditable="true"]');
+    assert.ok(edit);
+    edit.addEventListener("paste", (event) => {
+      event.preventDefault();
+      if (event instanceof win.ClipboardEvent) {
+        edit.textContent = event.clipboardData?.getData("text/plain") ?? "";
+      }
+    });
+    layers.querySelector('[aria-label="保存"]')?.addEventListener("click", () => {
+      prompt.textContent = edit.textContent;
+      setTimeout(() => {
+        layers.innerHTML = "";
+        shell.removeAttribute("aria-hidden");
+        jumpMs += 11000;
+      }, 10);
+    });
+  });
+
+  const captioned = await run(win, writeXArticleCaptionMainWorld, {
+    ...expected,
+    mode: "partial",
+    captionIndex: 0,
+  });
+  assert.equal(captioned.ok, true, JSON.stringify(captioned));
+
+  const realSetTimeout = win.setTimeout.bind(win);
+  t.mock.method(win, "setTimeout", (handler: TimerHandler, timeout?: number) =>
+    realSetTimeout(() => {
+      jumpMs += 13000;
+      if (typeof handler === "function") handler();
+    }, timeout),
+  );
+  const readback = await run(win, waitForXArticleDraftSavedMainWorld, { ...expected, timeoutMs: 12000 });
+  assert.equal(readback.ok, true, JSON.stringify(readback));
+});
+
+test("Draft.js readback accepts cold-reopened blob:https://x.com media blocks once saved without progressbars", async (t) => {
+  const html =
+    '<div id="shell">' +
+    menu +
+    '<main><section role="region">' +
+    '<h2><span>草稿</span><span>·</span><span>刚刚最后保存</span></h2>' +
+    title +
+    '<div class="public-DraftEditor-content" contenteditable="true" role="textbox">' +
+    '<div data-rfd-draggable-id="b0"><h2>Section</h2></div>' +
+    '<div data-rfd-draggable-id="b1"><div data-block="true">' + first + '</div></div>' +
+    '<div data-rfd-draggable-id="b2" tabindex="0" role="button">' +
+    '<section data-block="true"><img src="blob:https://x.com/9f8e7d6c-5b4a-4321-8765-abcdef012345"><button type="button"><span>编辑</span></button><span>Diagram</span></section>' +
+    '</div>' +
+    '<div data-rfd-draggable-id="b3"><div data-block="true">' + last + '</div></div>' +
+    '</div></section></main></div>';
+  const win = page(html);
+  t.after(() => win.happyDOM.close());
+  for (const img of win.document.querySelectorAll("section img")) {
+    Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 1200 }, naturalHeight: { value: 675 } });
+  }
+  const result = await run(win, waitForXArticleDraftSavedMainWorld, expected);
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+test("X Articles list with untitled drafts, empty thumbnail anchors and ellipsis buttons still clicks Write", async (t) => {
+  const html =
+    menu +
+    '<main>' +
+    '<button type="button">撰写</button>' +
+    '<a href="/compose/articles/edit/101"><img src="https://pbs.twimg.com/media/thumb"></a>' +
+    '<a href="/compose/articles/edit/101"><span>无标题</span><span>…</span></a>' +
+    '<a href="/compose/articles/edit/102"><span>Untitled article</span><span>...</span></a>' +
+    '<a href="/compose/articles/edit/103"><span>Another finished recap</span><span>…</span></a>' +
+    '</main>';
+  const win = page(html, "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  let created = 0;
+  win.document.querySelector("main button")?.addEventListener("click", () => {
+    created++;
+    win.happyDOM.setURL("https://x.com/compose/articles/edit/999");
+    const main = win.document.querySelector("main");
+    if (main) {
+      main.innerHTML =
+        '<textarea data-article-part="title" placeholder="添加标题"></textarea>' +
+        body +
+        "<p><br></p></div>";
+      const ed = main.querySelector('[data-article-part="body"]');
+      ed?.addEventListener("paste", (ev) => {
+        ev.preventDefault();
+        if (ev instanceof win.ClipboardEvent) ed.innerHTML = ev.clipboardData?.getData("text/html") ?? "";
+      });
+    }
+  });
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "Fresh Chiang Mai Recap",
+    plainText: first,
+    htmlContent: "<p>" + first + "</p>",
+    expectedHandle: "alice",
+    reverseFigures: [],
+  });
+  assert.equal(created, 1);
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+test("default placeholder title creates a fresh X article instead of colliding with an older untitled draft", async (t) => {
+  const html =
+    menu +
+    '<main>' +
+    '<button type="button">撰写</button>' +
+    '<a href="/compose/articles/edit/201"><span>未命名稿件</span></a>' +
+    '<a href="/compose/articles/edit/202"><span>Untitled Post</span></a>' +
+    '</main>';
+  const win = page(html, "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  let created = 0;
+  win.document.querySelector("main button")?.addEventListener("click", () => {
+    created++;
+    win.happyDOM.setURL("https://x.com/compose/articles/edit/998");
+    const main = win.document.querySelector("main");
+    if (main) {
+      main.innerHTML =
+        '<textarea data-article-part="title" placeholder="添加标题"></textarea>' +
+        body +
+        "<p><br></p></div>";
+      const ed = main.querySelector('[data-article-part="body"]');
+      ed?.addEventListener("paste", (ev) => {
+        ev.preventDefault();
+        if (ev instanceof win.ClipboardEvent) ed.innerHTML = ev.clipboardData?.getData("text/html") ?? "";
+      });
+    }
+  });
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "未命名稿件",
+    plainText: first,
+    htmlContent: "<p>" + first + "</p>",
+    expectedHandle: "alice",
+    reverseFigures: [],
+  });
+  assert.equal(created, 1);
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+test("occluded window timer jump past 15s during draft list scan still clicks Write", async (t) => {
+  const win = page(menu + '<main><button type="button">Write</button></main>', "https://x.com/compose/articles");
+  t.after(() => win.happyDOM.close());
+  const realNow = Date.now.bind(Date);
+  let jumpMs = 0;
+  t.mock.method(Date, "now", () => realNow() + jumpMs);
+  if (win.Date !== Date) t.mock.method(win.Date, "now", () => realNow() + jumpMs);
+  const realSetTimeout = win.setTimeout.bind(win);
+  let jumped = false;
+  t.mock.method(win, "setTimeout", (handler: TimerHandler, timeout?: number) =>
+    realSetTimeout(() => {
+      if (!jumped && timeout === 180) {
+        jumped = true;
+        jumpMs += 16000;
+      }
+      if (typeof handler === "function") handler();
+    }, timeout),
+  );
+  let created = 0;
+  win.document.querySelector("main button")?.addEventListener("click", () => {
+    created++;
+    win.happyDOM.setURL("https://x.com/compose/articles/edit/997");
+    const main = win.document.querySelector("main");
+    if (main) {
+      main.innerHTML =
+        '<textarea data-article-part="title" placeholder="Add a title"></textarea>' +
+        body +
+        "<p><br></p></div>";
+      const ed = main.querySelector('[data-article-part="body"]');
+      ed?.addEventListener("paste", (ev) => {
+        ev.preventDefault();
+        if (ev instanceof win.ClipboardEvent) ed.innerHTML = ev.clipboardData?.getData("text/html") ?? "";
+      });
+    }
+  });
+  const result = await run(win, injectXArticleMainWorld, {
+    title: "Fresh Occluded Article",
+    plainText: first,
+    htmlContent: "<p>" + first + "</p>",
+    expectedHandle: "alice",
+    reverseFigures: [],
+  });
+  assert.equal(created, 1);
+  assert.equal(result.ok, true, JSON.stringify(result));
 });

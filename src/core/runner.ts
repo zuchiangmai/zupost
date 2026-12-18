@@ -44,7 +44,7 @@ import {
   workTitle,
 } from "./delivery-run.ts";
 import { resolveDeliveryForChannel } from "./format-engine.ts";
-import { inspectPastArticles, validDirectArticles } from "./x-draft-history.ts";
+import { inspectPastArticles, stoppedBeforeArticleCreate, validDirectArticles } from "./x-draft-history.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { navigateTabAndWait, waitForTabComplete, withDeadline } from "./scripting-deadline.ts";
 
@@ -551,6 +551,7 @@ export class SequentialRunner {
     if (found.run.job.directXArticles && (article || options?.nextChannel === "x-article")) {
       if (options?.nextChannel) return this.runs;
       if (found.state?.state === "stopped" && !targetArticleUrl(found.target, found.state) &&
+        !stoppedBeforeArticleCreate(found.state) &&
         (found.state.code === "save-pending" || found.state.code === "dom-changed" || found.state.code === "tab-closed")) {
         this.commit(patchTarget(this.runs, ref, {
           ...found.state, detail: "Check X Drafts before resuming this account in Studio.",

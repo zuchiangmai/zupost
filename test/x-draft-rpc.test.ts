@@ -285,3 +285,86 @@ test("content script rechecks the exact session after probing and ignores untrus
     }
   }
 });
+
+test("saveXDraftOnCityTab reinjects bridge on orphaned Post tab and opens background Post tab when none is open", async () => {
+  const injectedTabs: number[] = [];
+  const createdUrls: string[] = [];
+  const removedTabs: number[] = [];
+  let listener: Listener | undefined;
+  let mode: "orphaned" | "no-tab" = "orphaned";
+  let probeAttempts = 0;
+  const noop = { addListener() {} };
+  const api = {
+    runtime: {
+      id: "extension",
+      getURL: (path: string) => "chrome-extension://extension/" + path,
+      getManifest: () => ({}),
+      onMessage: {
+        addListener(cb: Listener) {
+          listener = cb;
+        },
+      },
+      onMessageExternal: noop,
+      onInstalled: noop,
+      sendMessage(req: ExtensionRequest) {
+        return new Promise<ExtensionResponse>((resolve) => {
+          assert.ok(listener);
+          listener(req, studioSender, resolve);
+        });
+      },
+    },
+    scripting: {
+      async executeScript(spec: { target: { tabId: number } }) {
+        injectedTabs.push(spec.target.tabId);
+        return [];
+      },
+    },
+    tabs: {
+      onUpdated: noop,
+      onRemoved: noop,
+      query: async () => (mode === "orphaned" ? [{ id: 10, url: "https://zuchiangmai.com/post" }] : []),
+      get: async (id: number) => ({ id, status: "complete", url: "https://zuchiangmai.com/post" }),
+      create: async ({ url }: { url: string }) => {
+        createdUrls.push(url);
+        return { id: 20, status: "complete", url };
+      },
+      remove: async (id: number) => {
+        removedTabs.push(id);
+      },
+      async sendMessage(tab: number, message: { type: string }) {
+        if (message.type === "CITY_PULL_STATE") {
+          if (!injectedTabs.includes(tab)) throw new Error("Receiving end does not exist.");
+          return { ok: true };
+        }
+        if (message.type === "CITY_RPC_X_DRAFT_READY") {
+          probeAttempts += 1;
+          if (!injectedTabs.includes(tab)) throw new Error("Receiving end does not exist.");
+          return { ok: true };
+        }
+        if (message.type === "CITY_RPC_SAVE_X_DRAFT") {
+          return { ok: true, data: receipt };
+        }
+        throw new Error("Unexpected RPC");
+      },
+    },
+    storage: { local: { get: async () => ({ zupost_city_cache_v1: cache }) } },
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: api });
+  try {
+    await background.main?.();
+    assert.deepEqual(await saveCityXDraft(request), receipt);
+    assert.ok(injectedTabs.includes(10));
+    assert.equal(createdUrls.length, 0);
+
+    mode = "no-tab";
+    assert.deepEqual(await saveCityXDraft(request), receipt);
+    assert.deepEqual(createdUrls, ["https://zuchiangmai.com/post"]);
+    assert.ok(injectedTabs.includes(20));
+    assert.deepEqual(removedTabs, [20]);
+    assert.ok(probeAttempts >= 3);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
+});

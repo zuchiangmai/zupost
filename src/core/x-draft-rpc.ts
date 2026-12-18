@@ -118,7 +118,7 @@ export async function saveCityXDraft(req: XDraftRequest): Promise<XDraftReceipt>
   ) {
     throw new XDraftNotSent("Reconnect the selected X account and check the article.");
   }
-  const message = { type: "SAVE_X_DRAFT", req, expires: Date.now() + 20_000 } satisfies ExtensionRequest;
+  const message = { type: "SAVE_X_DRAFT", req, expires: Date.now() + 45_000 } satisfies ExtensionRequest;
   let response: unknown;
   try {
     response = await withDeadline(

@@ -7,7 +7,7 @@ import { cityScopeKey } from "../core/city-scope.ts";
 import { requestDeliveries } from "../core/pol-bridge.ts";
 import { inspectPastArticles } from "../core/x-draft-history.ts";
 import { buildXDraft, draftKey, readDraft, saveOneDraft, type XDraftResult } from "../core/official-x.ts";
-import { readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../core/x-draft-route.ts";
+import { clearUnconfirmedRoute, readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../core/x-draft-route.ts";
 import { directArticleIds, resolveArticleAccount } from "../core/x-draft-accounts.ts";
 import { saveCityXDraft } from "../core/x-draft-rpc.ts";
 import { prepareSlideImages } from "../core/recap-media.ts";
@@ -75,19 +75,48 @@ export function useOfficialDrafts(
     return rows;
   }, [accounts, connected, entity, cityDid, cityHost, viewerDid, sourceId, progress, scope, session, runs, direct]);
 
+  const rollback = useCallback(
+    (job: PublishJob, approvedIds: ReadonlySet<string>) => {
+      if (!approvedIds.size) return;
+      for (const target of job.targets) {
+        if (!approvedIds.has(target.id) || target.channel !== "x-article") continue;
+        const handle = normalizeHandle(target.expectedHandle);
+        if (!handle) continue;
+        try {
+          clearUnconfirmedRoute(localStorage, routeKey(session, sourceId, handle), job.jobId);
+        } catch {}
+      }
+      setProgress((prev) => {
+        if (prev.scope !== scope) return prev;
+        const rows = { ...prev.rows };
+        let changed = false;
+        for (const id of approvedIds) {
+          if (id in rows) {
+            delete rows[id];
+            changed = true;
+          }
+        }
+        return changed ? { scope, rows } : prev;
+      });
+    },
+    [scope, session, sourceId],
+  );
+
   const save = useCallback(
     async (job: PublishJob, resume: boolean, stillActive: () => boolean, granted: boolean) => {
       const approved = new Set<string>();
+      const outcomes = new Map<string, XDraftResult>();
       const targets = job.targets.filter((t) => t.channel === "x-article");
-      if (!targets.length) return approved;
+      if (!targets.length) return { approved, outcomes };
       const live = await requestDeliveries({ type: "GET_DELIVERIES" });
-      if (!stillActive()) return approved;
+      if (!stillActive()) return { approved, outcomes };
       const post = targets.filter((t) => !direct.has(t.id));
       const images = post.length ? prepareSlideImages({ ...job, targets: post }) : undefined;
       await Promise.allSettled(
         targets.map(async (local) => {
           const handle = normalizeHandle(local.expectedHandle);
           const report = (status: XDraftResult) => {
+            outcomes.set(local.id, status);
             if (!stillActive()) return;
             setProgress((prev) => ({
               scope,
@@ -174,6 +203,7 @@ export function useOfficialDrafts(
                 previousArticle || past.uncertain,
               );
             if (result.url) rememberRoute(localStorage, key, {via, runId:job.jobId, url: result.url});
+            else if (result.state === "failed" && !previous?.url) clearUnconfirmedRoute(localStorage, key, job.jobId);
             report(result);
           } catch (e) {
             report({ state: "failed", detail: e instanceof Error ? e.message : "Check this account in Post." });
@@ -181,9 +211,9 @@ export function useOfficialDrafts(
         }),
       );
       await images?.catch(() => undefined);
-      return approved;
+      return { approved, outcomes };
     },
     [session, accounts, connected, direct, entity, sourceId, runs, previousArticle, scope, cityHost, cityDid, viewerDid],
   );
-  return { statuses, save, direct };
+  return { statuses, save, rollback, direct };
 }
