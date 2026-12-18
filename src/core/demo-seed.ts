@@ -208,11 +208,13 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       ref: "arc:deck-1",
       pool: "archive",
       kind: "deck",
+      workKind: "replay",
+      creator: [{ name: "Dr. Lin", role: "Speaker" }],
       title: "90 天血糖与 ApoB 核心结论",
       eventId: "ev-longevity",
       eventTitle: "长寿圆桌交流",
       at: T_DEC08,
-      authorName: "ZuChiangMai 共学组",
+      authorName: "Dr. Lin",
       deckPages: 4,
       excerpt: "整合清迈共学组 90 天连续血糖与季度 ApoB 对照实测，拆解餐后回落斜率与饮食顺序实验。",
       asset: {
@@ -255,7 +257,8 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       ref: "arc:note-1",
       pool: "archive",
       kind: "text",
-      title: "长寿圆桌共学行动清单与讨论纪要",
+      workKind: "text",
+      title: "长寿圆桌共学行动清单",
       eventId: "ev-longevity",
       eventTitle: "长寿圆桌交流",
       at: T_DEC08_MORNING,
@@ -336,6 +339,11 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       {
         id: "event-story",
         edition: "story",
+        workKind: "recap",
+        creator: [
+          { name: "Alice", role: "Speaker" },
+          { name: "Bob", role: "Editor" },
+        ],
         pairedDraftId: "event-manuscript",
         origin: "draft",
         owner: "city",
@@ -361,6 +369,11 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       {
         id: "event-manuscript",
         edition: "manuscript",
+        workKind: "recap",
+        creator: [
+          { name: "Alice", role: "Speaker" },
+          { name: "Bob", role: "Editor" },
+        ],
         pairedDraftId: "event-story",
         origin: "draft",
         owner: "city",
@@ -385,6 +398,8 @@ export function buildDemoCityBundle(): CityBridgeBundle {
         owner: "city",
         entityId: "city:zuchiangmai",
         format: "article",
+        workKind: "article",
+        creator: [{ name: "Alice", role: "Author" }],
         title: "清迈长寿圆桌复盘：连续血糖斜率与季度 ApoB 实测",
         lead: "汇总 90 天社区共学样本：为什么餐后两小时回落斜率比单次空腹血糖更能提前发现代谢漂移。",
         plainText:
@@ -577,7 +592,7 @@ export function buildDemoCityBundle(): CityBridgeBundle {
         key: "note-dec-weekly",
         at: T_DEC06,
         title: "ZuChiangMai 十二月共居周记：长寿、AI 与清迈日常",
-        excerpt: "汇总本周长寿圆桌核心结论、周六 Demo Day 7 组社区作品展示与共学笔记。",
+        excerpt: "汇总本周长寿圆桌核心结论、周六 Demo Day 7 组社区作品展示与共学整理稿。",
         eventId: "ev-demo",
         fromRefs: ["arc:p5", "arc:p6", "arc:deck-1"],
         receipts: [

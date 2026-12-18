@@ -26,7 +26,12 @@ import {
   resolveMaterialPreviewUrl,
   storeLocalMediaBytes,
 } from "../core/pol-bridge.ts";
-import type { Locale, MessageKey } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  type Locale,
+  type MessageKey,
+  resolveMaterialKindLabel,
+} from "./i18n.ts";
 
 export interface PreloadedDeckContext {
   readonly chapters: readonly ResolvedDeckChapter[];
@@ -141,6 +146,8 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     (item.kind === "image"
       ? item.eventTitle || formatDate(item.at) || t("hub.catPhotos")
       : t("studio.untitled"));
+  const attribution = formatCreatorAttribution(item, locale) || item.authorName || "";
+  const kindLabel = resolveMaterialKindLabel(item, locale);
   const isVisual = item.kind === "image" || Boolean(item.thumbCid);
 
   useEffect(() => {
@@ -464,8 +471,9 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                 <h2 className="zp-deck-h2">{title}</h2>
                 <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", marginTop: 4 }}>
                   {[
+                    kindLabel,
                     formatDate(item.at),
-                    item.authorName,
+                    attribution,
                     t("modal.deckMeta", { pages: totalPages, chapters: chapters.length }),
                   ]
                     .filter(Boolean)
@@ -669,7 +677,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
                   {title}
                 </h2>
                 <div style={{ fontSize: 13, color: "var(--zp-ink-3)", marginTop: 6 }}>
-                  {[formatDate(item.at), item.authorName, item.deckPages ? `${item.deckPages}p` : undefined]
+                  {[kindLabel, formatDate(item.at), attribution, item.deckPages ? `${item.deckPages}p` : undefined]
                     .filter(Boolean)
                     .join(" · ")}
                 </div>

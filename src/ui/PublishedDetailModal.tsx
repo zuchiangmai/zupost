@@ -4,7 +4,12 @@ import { platformToFamilyId } from "../core/entity-scope.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import type { MessageKey } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  type Locale,
+  type MessageKey,
+  resolveMaterialKindMessageKey,
+} from "./i18n.ts";
 
 export function formatCompactCount(n: number): string {
   if (n >= 10_000) return `${(n / 1000).toFixed(1)}k`;
@@ -83,18 +88,23 @@ function ModalMaterialRowCard(props: {
     };
   }, [cityHost, item]);
 
-  const kindLabel =
-    item.kind === "deck"
-      ? item.deckPages
-        ? `${t("kind.deck")} · ${item.deckPages}p`
-        : t("kind.deck")
-      : item.kind === "audio"
-        ? t("kind.audio")
-        : item.kind === "video"
-          ? t("kind.video")
-          : item.kind === "image"
-            ? t("hub.catPhotos")
-            : t("kind.text");
+  const locale: Locale = t("lang.toggle") === "EN" ? "zh-Hans" : "en";
+  const baseKindLabel = t(resolveMaterialKindMessageKey(item));
+  const isReplay = item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  const kindLabel = isReplay && item.deckPages ? `${baseKindLabel} · ${item.deckPages}p` : baseKindLabel;
+  const itemAttribution = formatCreatorAttribution(item, locale, { includeCreditText: false });
+  const glyphLabel =
+    item.workKind === "recap"
+      ? "RECAP"
+      : item.workKind === "article"
+        ? "ARTICLE"
+        : item.workKind === "transcript"
+          ? "TRANSCRIPT"
+          : isReplay
+            ? "REPLAY"
+            : item.kind === "audio"
+              ? "AUDIO"
+              : "TEXT";
 
   const dateText = item.at
     ? `${String(new Date(item.at).getMonth() + 1).padStart(2, "0")}/${String(new Date(item.at).getDate()).padStart(2, "0")}`
@@ -124,14 +134,14 @@ function ModalMaterialRowCard(props: {
           />
         ) : (
           <div className={`zp-pub-mat-glyph kind-${item.kind}`}>
-            {item.kind === "deck" ? "SLIDES" : item.kind === "audio" ? "AUDIO" : "NOTE"}
+            {glyphLabel}
           </div>
         )}
       </div>
       <div className="zp-pub-mat-info">
         <div className="zp-pub-mat-title">{title}</div>
         <div className="zp-pub-mat-meta">
-          {[kindLabel, item.eventTitle, dateText].filter(Boolean).join(" · ")}
+          {[kindLabel, itemAttribution, item.eventTitle, dateText].filter(Boolean).join(" · ")}
         </div>
         {item.inlineQuotes?.[0]?.text ? (
           <div className="zp-pub-mat-quote">“{item.inlineQuotes[0].text.slice(0, 72)}”</div>
@@ -184,6 +194,8 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
   }, [onClose]);
 
   const echo = note.echo;
+  const locale: Locale = t("lang.toggle") === "EN" ? "zh-Hans" : "en";
+  const noteAttribution = formatCreatorAttribution(note, locale);
 
   return (
     <div className="zp-modal-scrim" onClick={onClose}>
@@ -202,6 +214,9 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 23, fontWeight: 700, margin: 0, lineHeight: 1.32 }}>
               {note.title || t("studio.untitled")}
             </h2>
+            {noteAttribution ? (
+              <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", marginTop: 4 }}>{noteAttribution}</div>
+            ) : null}
           </div>
           <button type="button" className="zp-connect-close" onClick={onClose} aria-label="Close">
             ✕

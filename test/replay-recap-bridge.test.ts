@@ -1,0 +1,825 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { generateHTML, generateJSON } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { Window } from "happy-dom";
+import ts from "typescript";
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".tsx")) {
+      return nextLoad(url, context);
+    }
+    const source = readFileSync(fileURLToPath(url), "utf8");
+    const out = ts.transpileModule(source, {
+      fileName: fileURLToPath(url),
+      compilerOptions: {
+        jsx: ts.JsxEmit.ReactJSX,
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ESNext,
+      },
+    });
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: out.outputText,
+    };
+  },
+});
+import background from "../entrypoints/background.ts";
+import type {
+  CitySchedulableAccount,
+  PublishJob,
+  PublishWork,
+  UpsertReceiptRequest,
+} from "../src/contracts/composer.ts";
+import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
+import { automaticJob, type FillRule } from "../src/core/auto-fill.ts";
+import type { ConnectedChannelAccount } from "../src/core/channel-accounts.ts";
+import { cityArticleContent, renderMarkedInlineHtml } from "../src/core/city-article.ts";
+import {
+  parseCityStatePayload,
+  parseCreatorCredits,
+  parseDraft,
+  parseMaterial,
+  parsePosted,
+  parseWorkKind,
+} from "../src/core/city-bridge-parser.ts";
+import { cityScopeKey } from "../src/core/city-scope.ts";
+import { convertDeckToManuscript, getDeckAvailableLangs } from "../src/core/deck-article.ts";
+import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
+import { SequentialRunner } from "../src/core/runner.ts";
+import { buildServerScheduleRequest, matchSchedulableTargets } from "../src/core/server-schedule.ts";
+import { ArticleImageNode } from "../src/ui/article-image.ts";
+import {
+  formatCreatorAttribution,
+  MESSAGES,
+  resolveCreatorRoleLabel,
+  resolveDraftKindLabel,
+  resolveMaterialKindLabel,
+} from "../src/ui/i18n.ts";
+
+test("legacy pol payloads without workKind, marks, deckManuscripts, or creator still parse identically", () => {
+  const legacyDraft = parseDraft({
+    id: "legacy-draft-1",
+    format: "article",
+    edition: "manuscript",
+    title: "Legacy Session",
+    lead: "Legacy lead.",
+    plainText: "First paragraph.\n\nSecond paragraph.",
+    eventId: "ev-legacy",
+    fromRefs: ["arc:legacy-1"],
+    articleBlocks: [
+      { kind: "heading", level: 2, text: "Section One" },
+      { kind: "paragraph", text: "Plain body without inline marks." },
+    ],
+    mediaCount: 0,
+    updatedAt: 1700000000000,
+  });
+  assert.ok(legacyDraft);
+  assert.equal(legacyDraft.format, "article");
+  assert.equal(legacyDraft.edition, "manuscript");
+  assert.equal(legacyDraft.workKind, undefined);
+  assert.equal(legacyDraft.creator, undefined);
+  assert.equal(legacyDraft.creditText, undefined);
+  assert.equal(legacyDraft.deckManuscripts, undefined);
+  assert.equal(legacyDraft.articleBlocks?.[1]?.marks, undefined);
+  assert.equal(cityArticleContent(legacyDraft).bodyHtml, "<h2>Section One</h2><p>Plain body without inline marks.</p>");
+
+  for (const kind of ["deck", "audio", "image", "video", "text", "link", "file"] as const) {
+    const mat = parseMaterial({
+      id: `mat-${kind}`,
+      ref: `arc:${kind}`,
+      pool: "archive",
+      kind,
+      title: `Item ${kind}`,
+      ...(kind === "deck" ? { deckPages: 12 } : {}),
+    });
+    assert.ok(mat);
+    assert.equal(mat.kind, kind);
+    assert.equal(mat.workKind, undefined);
+    assert.equal(mat.creator, undefined);
+    assert.equal(mat.creditText, undefined);
+  }
+});
+
+test("new pol payloads parse workKind, deckManuscripts, inline marks, and creator credits without loss", async () => {
+  const bundle = parseCityStatePayload({
+    session: {
+      cityHost: "zuchiangmai.com",
+      cityDid: "did:zu:zuchiangmai",
+      viewerDid: "did:zu:alice",
+      activeEntityId: "city:zuchiangmai",
+      activeEntityKind: "city",
+      activeEntityName: "ZuChiangMai",
+      autoCredit: true,
+      expectedHandles: { x: "@zuchiangmai" },
+    },
+    materials: [
+      {
+        id: "replay-item",
+        ref: "arc:replay-1",
+        pool: "archive",
+        kind: "deck",
+        workKind: "replay",
+        title: "Circadian Alignment Replay",
+        deckPages: 18,
+        creator: [{ did: "did:plc:alice123", name: "Alice", roleName: "Speaker" }],
+        creditText: "Recorded at Main Hall",
+      },
+      {
+        id: "recap-item",
+        ref: "arc:recap-1",
+        pool: "archive",
+        kind: "text",
+        workKind: "recap",
+        title: "Circadian Alignment Recap",
+        creator: [
+          { did: "did:plc:alice123", name: "Alice", role: "Speaker" },
+          { did: "did:plc:bob456", name: "Bob", role: "Editor", handle: "bob" },
+        ],
+        creditText: "ZuChiangMai Sleep Week",
+      },
+      {
+        id: "transcript-item",
+        ref: "arc:tr-1",
+        pool: "archive",
+        kind: "text",
+        workKind: "transcript",
+        title: "Circadian Alignment Verbatim Transcript",
+      },
+    ],
+    drafts: [
+      {
+        id: "arc:replay-1",
+        origin: "archive-deck",
+        format: "article",
+        workKind: "recap",
+        title: "Circadian Alignment",
+        lead: "Fallback lead",
+        plainText: "",
+        eventId: "ev-sleep",
+        fromRefs: ["arc:replay-1"],
+        creator: [
+          { did: "did:plc:alice123", name: "Alice", roleName: "Speaker" },
+          { did: "did:plc:bob456", name: "Bob", roleName: "Editor" },
+        ],
+        creditText: "ZuChiangMai Sleep Week",
+        articleRefs: {
+          "zh-Hans": "did:plc:bob456~recap-zh",
+          en: "did:plc:bob456~recap-en",
+        },
+        deckSections: [
+          {
+            slide: 1,
+            timeMs: 0,
+            text: "Raw slide 1 speech",
+            imageCid: "cid-slide-1",
+            imageMime: "image/jpeg",
+          },
+          {
+            slide: 2,
+            timeMs: 60000,
+            text: "Raw slide 2 speech",
+            imageCid: "cid-slide-2",
+            imageMime: "image/jpeg",
+          },
+        ],
+        deckManuscripts: {
+          "zh-Hans": {
+            title: "昼夜节律与褪黑素窗口",
+            lead: "晨间光照锁定皮质醇节律峰值。",
+            workKind: "recap",
+            blocks: [
+              { kind: "image", cover: true, assetCids: ["cid-cover-photo"] },
+              { kind: "heading", level: 2, text: "核心机制" },
+              {
+                kind: "paragraph",
+                text: "起床后 30 分钟接触自然光可提前锁定节律，详见 protocol_v2 文档。",
+                marks: [
+                  [4, 9],
+                  { start: 25, end: 36, type: "code" },
+                ],
+              },
+              { kind: "image", slide: 2, caption: "第 2 页节律曲线对照" },
+            ],
+            assets: [
+              {
+                cid: "cid-cover-photo",
+                name: "stage.jpg",
+                mime: "image/jpeg",
+                size: 2048,
+                origin: "archive",
+                fromRef: "arc:photo-stage",
+                source: { kind: "url", url: "https://zuchiangmai.com/.well-known/pol-social/media/cid-cover-photo.jpg" },
+              },
+            ],
+          },
+          en: {
+            title: "Circadian Phase & Melatonin Window",
+            lead: "Morning daylight anchors the cortisol peak.",
+            workKind: "recap",
+            blocks: [
+              { kind: "heading", level: 2, text: "Core Mechanism" },
+              {
+                kind: "paragraph",
+                text: "Outdoor light within 30 minutes anchors phase; read the full study.",
+                marks: [
+                  [21, 31],
+                  [32, 39, "italic"],
+                  { start: 56, end: 66, type: "link", href: "https://zuchiangmai.com/study" },
+                ],
+              },
+            ],
+          },
+        },
+        updatedAt: 1700000500000,
+      },
+      {
+        id: "draft-original-article",
+        origin: "draft",
+        owner: "me",
+        entityId: "me:did:zu:alice",
+        format: "article",
+        workKind: "article",
+        title: "Local-First Archive Replication",
+        lead: "Why append-only logs simplify venue sync.",
+        plainText: "",
+        creator: [{ did: "did:plc:alice123", name: "Alice", role: "Author", url: "https://zuchiangmai.com/alice" }],
+        creditText: " Independent monograph ",
+        articleBlocks: [
+          { kind: "heading", level: 2, text: "Replication Invariants" },
+          {
+            kind: "paragraph",
+            text: "Signed Cid pointers keep blobs immutable; avoid unsafe click.",
+            marks: [
+              [0, 6],
+              { start: 7, end: 10, type: "code" },
+              { start: 25, end: 30, type: "italic" },
+              { start: 31, end: 40, type: "link", href: "https://zuchiangmai.com/specs" },
+              { start: 55, end: 60, type: "link", href: "javascript:alert(1)" },
+            ],
+          },
+        ],
+        updatedAt: 1700000600000,
+      },
+    ],
+  });
+
+  assert.ok(bundle);
+  assert.equal(bundle.materials[0]?.workKind, "replay");
+  assert.equal(bundle.materials[0]?.creator?.[0]?.role, "Speaker");
+  assert.equal(bundle.materials[0]?.creditText, "Recorded at Main Hall");
+  assert.equal(bundle.materials[1]?.workKind, "recap");
+  assert.equal(bundle.materials[1]?.creator?.[1]?.handle, "bob");
+  assert.equal(bundle.materials[2]?.workKind, "transcript");
+
+  const recapDraft = bundle.drafts.find((d) => d.id === "arc:replay-1");
+  assert.ok(recapDraft);
+  assert.equal(recapDraft.workKind, "recap");
+  assert.deepEqual(getDeckAvailableLangs(recapDraft), ["zh-Hans", "en"]);
+
+  const zhContent = cityArticleContent(recapDraft, "zh-Hans");
+  assert.equal(zhContent.title, "昼夜节律与褪黑素窗口");
+  assert.equal(zhContent.cover?.cid, "cid-cover-photo");
+  assert.match(zhContent.bodyHtml, /<strong>30 分钟<\/strong>/);
+  assert.match(zhContent.bodyHtml, /<code>protocol_v2<\/code>/);
+  assert.match(zhContent.bodyHtml, /data-cid="cid-slide-2"/);
+  assert.match(zhContent.bodyHtml, /data-caption="第 2 页节律曲线对照"/);
+  assert.ok(zhContent.sourceRefs.includes("did:plc:bob456~recap-zh"));
+
+  const enContent = cityArticleContent(recapDraft, "en");
+  assert.equal(enContent.title, "Circadian Phase & Melatonin Window");
+  assert.match(enContent.bodyHtml, /<strong>30 minutes<\/strong>/);
+  assert.match(enContent.bodyHtml, /<em>anchors<\/em>/);
+  assert.match(enContent.bodyHtml, /<a href="https:\/\/zuchiangmai\.com\/study">full study<\/a>/);
+
+  const converted = await convertDeckToManuscript({
+    item: bundle.materials[0]!,
+    matchedDraft: recapDraft,
+    selectedLang: "zh-Hans",
+  });
+  assert.equal(converted.title, "昼夜节律与褪黑素窗口");
+  assert.equal(converted.coverMedia?.asset.cid, "cid-cover-photo");
+  assert.match(converted.bodyHtml, /<strong>30 分钟<\/strong>/);
+  assert.match(converted.bodyHtml, /<code>protocol_v2<\/code>/);
+
+  const articleDraft = bundle.drafts.find((d) => d.id === "draft-original-article");
+  assert.ok(articleDraft);
+  assert.equal(articleDraft.workKind, "article");
+  assert.equal(articleDraft.creditText, "Independent monograph");
+  const artContent = cityArticleContent(articleDraft);
+  assert.equal(
+    artContent.bodyHtml,
+    '<h2>Replication Invariants</h2><p><strong>Signed</strong> <code>Cid</code> pointers keep <em>blobs</em> <a href="https://zuchiangmai.com/specs">immutable</a>; avoid unsafe click.</p>',
+  );
+
+  const nestedHtml = renderMarkedInlineHtml("Bold italic link\nSecond line", [
+    [0, 16],
+    { start: 5, end: 16, type: "italic" },
+    { start: 12, end: 28, type: "link", href: "https://zuchiangmai.com/doc" },
+  ]);
+  assert.equal(
+    nestedHtml,
+    '<strong>Bold </strong><strong><em>italic </em></strong><a href="https://zuchiangmai.com/doc"><strong><em>link</em></strong></a><br><a href="https://zuchiangmai.com/doc">Second line</a>',
+  );
+
+  const win = new Window({ settings: { disableJavaScriptEvaluation: true, disableIframePageLoading: true } });
+  const prevGlobals = Object.getOwnPropertyDescriptors(globalThis);
+  Object.defineProperty(globalThis, "window", { value: win, configurable: true });
+  Object.defineProperty(globalThis, "document", { value: win.document, configurable: true });
+  Object.defineProperty(globalThis, "DOMParser", { value: win.DOMParser, configurable: true });
+  Object.defineProperty(globalThis, "Node", { value: win.Node, configurable: true });
+  try {
+    const extensions = [StarterKit, ArticleImageNode];
+    const roundTripped = generateHTML(generateJSON(artContent.bodyHtml, extensions), extensions);
+    assert.match(roundTripped, /<strong>Signed<\/strong>/);
+    assert.match(roundTripped, /<code>Cid<\/code>/);
+    assert.match(roundTripped, /<em>blobs<\/em>/);
+    assert.match(roundTripped, /href="https:\/\/zuchiangmai\.com\/specs"/);
+  } finally {
+    for (const k of ["window", "document", "DOMParser", "Node"]) {
+      const d = prevGlobals[k];
+      if (d) Object.defineProperty(globalThis, k, d);
+      else Reflect.deleteProperty(globalThis, k);
+    }
+    await win.happyDOM.close();
+  }
+});
+
+test("workKind, creator, and creditText round-trip on ZUPOST_UPSERT_RECEIPT, ZUPOST_SCHEDULE_DRAFT, and standalone article auto-fill", async () => {
+  const demo = buildDemoCityBundle();
+  const session = {
+    ...demo.session,
+    cityHost: "zuchiangmai.com",
+    cityDid: "did:zu:zuchiangmai",
+    viewerDid: "did:zu:alice",
+  };
+  const credits = [
+    { did: "did:plc:alice123", name: "Alice", role: "Speaker", url: "https://zuchiangmai.com/alice" },
+    { did: "did:plc:bob456", name: "Bob", role: "Editor", handle: "bob" },
+  ] as const;
+
+  const autoArticleDraft = parseDraft({
+    id: `article-${"b".repeat(32)}-en`,
+    format: "article",
+    workKind: "article",
+    lang: "en",
+    title: "Autonomous Monograph",
+    lead: "Lead",
+    plainText: "Body",
+    owner: "me",
+    entityId: `me:${session.viewerDid}`,
+    eventId: "ev-mono",
+    fromRefs: ["arc:mono-1"],
+    creator: [{ did: "did:plc:alice123", name: "Alice", role: "Author" }],
+    creditText: "Written in Chiang Mai",
+    autoFill: {
+      bot: "writer",
+      source: "rule-1",
+      revision: "c".repeat(64),
+      received: 250,
+    },
+    articleBlocks: [{ kind: "paragraph", text: "Body", marks: [[0, 4]] }],
+    mediaCount: 0,
+    updatedAt: 250,
+  });
+  assert.ok(autoArticleDraft);
+  const fillRule: FillRule = {
+    id: "rule-id",
+    scope: cityScopeKey(session) ?? "",
+    bot: "writer",
+    source: "rule-1",
+    lang: "en",
+    after: 100,
+    target: { id: "t-med", channel: "medium", expectedHandle: "alice" },
+  };
+  const autoJob = automaticJob(session, fillRule, autoArticleDraft, 9);
+  assert.ok(autoJob);
+  assert.equal(autoJob.workKind, "article");
+  assert.equal(autoJob.creator?.[0]?.role, "Author");
+  assert.equal(autoJob.creditText, "Written in Chiang Mai");
+  assert.equal(autoJob.work.kind, "article");
+  if (autoJob.work.kind === "article") {
+    assert.equal(autoJob.work.cleanHtml, "<p><strong>Body</strong></p>");
+  }
+
+  let capturedReceiptReq: UpsertReceiptRequest | undefined;
+  const tab = { id: 7, url: "https://x.com/alice/status/9876543210", status: "complete" };
+  const runnerChrome = {
+    permissions: { contains: async () => true },
+    tabs: {
+      create: async () => tab,
+      group: async () => 1,
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+      remove: async () => {},
+      onUpdated: { addListener() {}, removeListener() {} },
+    },
+    tabGroups: { update: async () => {} },
+    cookies: { get: async () => ({ value: "cookie-ok" }) },
+    scripting: {
+      executeScript: async ({ args }: { args?: readonly unknown[] }) => {
+        if (!args?.length) return [{ result: "alice" }];
+        return [{ result: { ok: true, draftUrl: "https://x.com/compose/post", activeHandle: "alice" } }];
+      },
+    },
+  };
+  const origChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: runnerChrome });
+  try {
+    const runner = new SequentialRunner({
+      onReceipt: async (req) => {
+        capturedReceiptReq = req;
+        return { noteKey: "note-recap-1", receiptCount: 1 };
+      },
+    });
+    const job: PublishJob = {
+      jobId: "job-recap-credits",
+      origin: "extension",
+      surface: "studio",
+      cityHost: session.cityHost,
+      cityDid: session.cityDid,
+      authorDid: session.viewerDid,
+      entityId: "city:zuchiangmai",
+      owner: "city",
+      draftId: "recap-draft-1",
+      eventId: "ev-longevity",
+      sourceRefs: ["arc:recap-1"],
+      workKind: "recap",
+      creator: credits,
+      creditText: "Sleep Week Session",
+      contentCid: "cid-1",
+      targets: [{ id: "acc-x", channel: "x", expectedHandle: "alice" }],
+      work: {
+        kind: "short",
+        title: "Sleep Week Recap",
+        segments: [{ text: "Morning sunlight anchors phase.", media: [] }],
+        tags: [],
+      },
+    };
+    await runner.start(job);
+    await runner.settled();
+    await runner.confirmTargetPublished(
+      { runId: job.jobId, targetId: "acc-x" },
+      "https://x.com/alice/status/9876543210",
+    );
+    assert.ok(capturedReceiptReq);
+  } finally {
+    if (origChrome) Object.defineProperty(globalThis, "chrome", origChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
+
+  const schedulable: readonly CitySchedulableAccount[] = [
+    {
+      platform: "x",
+      id: "city-x",
+      owner: "city",
+      handle: "zuchiangmai",
+      name: "ZuChiangMai",
+      entityIds: ["city:zuchiangmai"],
+    },
+  ];
+  const selected: readonly ConnectedChannelAccount[] = [
+    {
+      id: "acc-x",
+      entityId: "city:zuchiangmai",
+      familyId: "x",
+      handle: "zuchiangmai",
+      displayName: "ZuChiangMai",
+      kind: "primary",
+      defaultChannel: "x",
+      addedAt: 1,
+    },
+  ];
+  const matched = matchSchedulableTargets(selected, schedulable, "city:zuchiangmai");
+  const schedWork: PublishWork = {
+    kind: "short",
+    title: "Sleep Week Recap",
+    tags: [],
+    segments: [{ text: "Scheduled recap thread.", media: [] }],
+  };
+  const scheduleReq = await buildServerScheduleRequest({
+    session,
+    runAt: Date.now() + 7200_000,
+    title: "Sleep Week Recap",
+    eventId: "ev-longevity",
+    sourceRefs: ["arc:recap-1"],
+    workKind: "recap",
+    creator: credits,
+    creditText: "Sleep Week Session",
+    work: schedWork,
+    overrides: {},
+    matched,
+  });
+  assert.equal(scheduleReq.workKind, "recap");
+  assert.equal(scheduleReq.creditText, "Sleep Week Session");
+  assert.equal(scheduleReq.creator?.length, 2);
+
+  assert.ok(capturedReceiptReq);
+  const storage: Record<string, unknown> = {
+    zupost_receipts_v1: [{ ...capturedReceiptReq, noteKey: "note-recap-1", pending: true }],
+  };
+  const rpcMessages: Array<{ readonly type: string; readonly payload: Record<string, unknown> }> = [];
+  let bgListener:
+    | ((request: ExtensionRequest, sender: object, done: (response: ExtensionResponse) => void) => void)
+    | undefined;
+  const dispatch = (req: ExtensionRequest) =>
+    new Promise<ExtensionResponse>((resolve) => {
+      assert.ok(bgListener);
+      bgListener(req, {}, resolve);
+    });
+  const noop = { addListener() {} };
+  const bgChrome = {
+    runtime: {
+      onMessage: {
+        addListener(cb: typeof bgListener) {
+          bgListener = cb;
+        },
+      },
+      onMessageExternal: noop,
+      onInstalled: noop,
+      async sendMessage() {},
+      getManifest: () => ({}),
+    },
+    tabs: {
+      onUpdated: noop,
+      onRemoved: noop,
+      query: async () => [{ id: 22, url: "https://zuchiangmai.com/post" }],
+      async sendMessage(_tab: number, msg: { readonly type: string; readonly payload: Record<string, unknown> }) {
+        rpcMessages.push(msg);
+        if (msg.type === "CITY_RPC_UPSERT_RECEIPT") {
+          return { ok: true, data: { noteKey: "note-recap-1", receiptCount: 1 } };
+        }
+        if (msg.type === "CITY_RPC_SCHEDULE_DRAFT") {
+          return { ok: true, data: { draftId: "sched-1", runAt: scheduleReq.runAt, sentCount: 1, errors: [] } };
+        }
+        return { ok: false };
+      },
+    },
+    storage: {
+      local: {
+        get: async () => structuredClone(storage),
+        async set(update: Record<string, unknown>) {
+          Object.assign(storage, structuredClone(update));
+        },
+      },
+    },
+  };
+
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: bgChrome });
+  try {
+    await background.main?.();
+    await dispatch({ type: "BRIDGE_SYNC_CITY", ...demo, session, posted: [] });
+    await dispatch({ type: "SCHEDULE_ON_CITY", req: scheduleReq });
+
+    const upsertWire = rpcMessages.find((m) => m.type === "CITY_RPC_UPSERT_RECEIPT")?.payload;
+    const schedWire = rpcMessages.find((m) => m.type === "CITY_RPC_SCHEDULE_DRAFT")?.payload;
+    assert.ok(upsertWire);
+    assert.ok(schedWire);
+
+    for (const wire of [upsertWire, schedWire]) {
+      assert.equal(parseWorkKind(wire.workKind), "recap");
+      assert.equal(wire.creditText, "Sleep Week Session");
+      assert.deepEqual(wire.creator, [
+        { did: "did:plc:alice123", name: "Alice", url: "https://zuchiangmai.com/alice", roleName: "Speaker" },
+        { did: "did:plc:bob456", name: "Bob", roleName: "Editor" },
+      ]);
+      const reparsedCredits = parseCreatorCredits(wire);
+      assert.equal(reparsedCredits.creditText, "Sleep Week Session");
+      assert.equal(reparsedCredits.creator?.[0]?.role, "Speaker");
+      assert.equal(reparsedCredits.creator?.[1]?.role, "Editor");
+    }
+
+    const reparsedPosted = parsePosted({
+      key: "note-recap-1",
+      at: 1000,
+      title: "Sleep Week Recap",
+      excerpt: "Morning sunlight anchors phase.",
+      workKind: upsertWire.workKind,
+      creator: upsertWire.creator,
+      creditText: upsertWire.creditText,
+      receipts: [{ platform: "x", url: "https://x.com/alice/status/9876543210" }],
+    });
+    assert.equal(reparsedPosted?.workKind, "recap");
+    assert.equal(reparsedPosted?.creator?.[0]?.role, "Speaker");
+    assert.equal(reparsedPosted?.creator?.[1]?.role, "Editor");
+    assert.equal(reparsedPosted?.creditText, "Sleep Week Session");
+  } finally {
+    if (origChrome) Object.defineProperty(globalThis, "chrome", origChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
+});
+
+test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, Article, Transcript, Text, Post vs Thread, and Speaker/Editor/Author", () => {
+  assert.equal(MESSAGES.en["studio.manuscript"], "Recap");
+  assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "整理稿");
+  assert.equal(MESSAGES.en["kind.text"], "Text");
+  assert.equal(MESSAGES["zh-Hans"]["kind.text"], "文本");
+
+  assert.equal(resolveMaterialKindLabel({ kind: "deck" }, "en"), "Replay");
+  assert.equal(resolveMaterialKindLabel({ kind: "deck" }, "zh-Hans"), "回放");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "recap" }, "en"), "Recap");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "recap" }, "zh-Hans"), "整理稿");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "article" }, "en"), "Article");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "article" }, "zh-Hans"), "文章");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "transcript" }, "en"), "Transcript");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "transcript" }, "zh-Hans"), "逐字稿");
+  assert.equal(resolveMaterialKindLabel({ kind: "text" }, "en"), "Text");
+  assert.equal(resolveMaterialKindLabel({ kind: "text" }, "zh-Hans"), "文本");
+
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "replay" }, "en"),
+    "Replay",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "replay" }, "zh-Hans"),
+    "回放",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "recap" }, "en"),
+    "Recap",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "recap" }, "zh-Hans"),
+    "整理稿",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "article" }, "en"),
+    "Article",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "article" }, "zh-Hans"),
+    "文章",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "transcript" }, "en"),
+    "Transcript",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "transcript" }, "zh-Hans"),
+    "逐字稿",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "text" }, "en"),
+    "Text",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "article", workKind: "text" }, "zh-Hans"),
+    "文本",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "short", segmentCount: 1 }, "en"),
+    "Post",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "short", segmentCount: 1 }, "zh-Hans"),
+    "帖子",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "short", segmentCount: 3 }, "en"),
+    "Thread",
+  );
+  assert.equal(
+    resolveDraftKindLabel({ format: "short", segmentCount: 3 }, "zh-Hans"),
+    "串推",
+  );
+
+  assert.equal(resolveCreatorRoleLabel("Speaker", "en"), "Speaker");
+  assert.equal(resolveCreatorRoleLabel("Speaker", "zh-Hans"), "主讲");
+  assert.equal(resolveCreatorRoleLabel("Editor", "en"), "Editor");
+  assert.equal(resolveCreatorRoleLabel("Compiler", "en"), "Editor");
+  assert.equal(resolveCreatorRoleLabel("Compiler", "zh-Hans"), "整理者");
+  assert.equal(resolveCreatorRoleLabel("Author", "en"), "Author");
+  assert.equal(resolveCreatorRoleLabel("Author", "zh-Hans"), "作者");
+
+  const recapCredits = {
+    workKind: "recap" as const,
+    creator: [
+      { name: "Alice", role: "Speaker" },
+      { name: "Bob", roleName: "Compiler" },
+    ],
+    creditText: "ZuChiangMai Main Hall",
+  };
+  assert.equal(
+    formatCreatorAttribution(recapCredits, "en"),
+    "Speaker: Alice · Editor: Bob · ZuChiangMai Main Hall",
+  );
+  assert.equal(
+    formatCreatorAttribution(recapCredits, "zh-Hans"),
+    "主讲：Alice · 整理者：Bob · ZuChiangMai Main Hall",
+  );
+  assert.equal(
+    formatCreatorAttribution({ workKind: "article", creator: [{ name: "Alice" }] }, "en"),
+    "Author: Alice",
+  );
+  assert.equal(
+    formatCreatorAttribution({ workKind: "article", creator: [{ name: "Alice" }] }, "zh-Hans"),
+    "作者：Alice",
+  );
+});
+
+test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Post vs Thread composer steps", async () => {
+  const uiWin = new Window({ url: "http://127.0.0.1:19481/studio.html?demo=1&lang=en" });
+  const domGlobals = {
+    window: uiWin,
+    document: uiWin.document,
+    navigator: uiWin.navigator,
+    location: uiWin.location,
+    localStorage: uiWin.localStorage,
+    HTMLElement: uiWin.HTMLElement,
+    HTMLInputElement: uiWin.HTMLInputElement,
+    HTMLTextAreaElement: uiWin.HTMLTextAreaElement,
+    HTMLButtonElement: uiWin.HTMLButtonElement,
+    HTMLAnchorElement: uiWin.HTMLAnchorElement,
+    Element: uiWin.Element,
+    Node: uiWin.Node,
+    Text: uiWin.Text,
+    DOMParser: uiWin.DOMParser,
+    MutationObserver: uiWin.MutationObserver,
+    Event: uiWin.Event,
+    CustomEvent: uiWin.CustomEvent,
+    MouseEvent: uiWin.MouseEvent,
+    KeyboardEvent: uiWin.KeyboardEvent,
+    ClipboardEvent: uiWin.ClipboardEvent,
+    DataTransfer: uiWin.DataTransfer,
+    getComputedStyle: uiWin.getComputedStyle.bind(uiWin),
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+  };
+  const savedDescriptors = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [k, v] of Object.entries(domGlobals)) {
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  }
+  Reflect.deleteProperty(globalThis, "chrome");
+
+  const [{ createElement }, { createRoot }, { StudioApp }] = await Promise.all([
+    import("react"),
+    import("react-dom/client"),
+    import("../src/ui/StudioApp.tsx"),
+  ]);
+  const host = globalThis.document.createElement("div");
+  globalThis.document.body.appendChild(host);
+  const root = createRoot(host);
+
+  const wait = async <T>(probe: () => T | null | undefined): Promise<T> => {
+    for (let i = 0; i < 60; i += 1) {
+      const hit = probe();
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("Timed out waiting for Studio UI state");
+  };
+
+  try {
+    root.render(createElement(StudioApp));
+
+    const cards = await wait(() => {
+      const list = Array.from(host.querySelectorAll(".zp-draft-card"));
+      return list.length >= 4 ? list : null;
+    });
+    const pills = cards.map((c) => c.querySelector(".zp-draft-kind-pill")?.textContent?.trim() ?? "");
+    assert.ok(pills.includes("Recap"), `expected Recap badge in ${JSON.stringify(pills)}`);
+    assert.ok(pills.includes("Article"), `expected Article badge in ${JSON.stringify(pills)}`);
+    assert.ok(pills.some((p) => p.startsWith("Thread · 2")), `expected Thread · 2 badge in ${JSON.stringify(pills)}`);
+
+    const recapCard = cards.find((c) => (c.textContent ?? "").includes("Demo Day 的七个现场实验"));
+    assert.ok(recapCard);
+    assert.match(recapCard.textContent ?? "", /Speaker: Alice · Editor: Bob/);
+
+    recapCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const byline = await wait(() => host.querySelector(".zp-sub-byline"));
+    assert.match(byline.textContent ?? "", /Speaker: Alice · Editor: Bob/);
+
+    const postSegBtn = Array.from(host.querySelectorAll(".zp-bar .zp-seg-btn")).find(
+      (el) => el.textContent?.trim() === "Post",
+    );
+    assert.ok(postSegBtn instanceof HTMLElement);
+    postSegBtn.click();
+
+    const singleStep = await wait(() => host.querySelector(".zp-thread-step"));
+    assert.equal(singleStep.textContent?.trim(), "Post");
+
+    const addSegBtn = host.querySelector(".zp-thread-add-row button");
+    assert.ok(addSegBtn instanceof HTMLElement);
+    addSegBtn.click();
+
+    const multiStep = await wait(() => {
+      const el = host.querySelector(".zp-thread-step");
+      return el?.textContent?.includes("Thread") ? el : null;
+    });
+    assert.equal(multiStep.textContent?.trim(), "Thread · 1/2");
+  } finally {
+    root.unmount();
+    await uiWin.happyDOM.close();
+    for (const key of [...Object.keys(domGlobals), "chrome"]) {
+      const desc = savedDescriptors[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

@@ -522,7 +522,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                           onRetryTarget(curRef, "x", { nextChannel: "x" });
                         }}
                       >
-                        {locale === "zh-Hans" ? "改用 X 连帖填充" : "Use X Thread Instead"}
+                        {locale === "zh-Hans" ? "改用 X 串推填充" : "Use X Thread Instead"}
                       </button>
                     ) : null}
                     <button

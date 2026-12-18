@@ -4,7 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { detectInitialLocale, formatMessage, MESSAGES, type MessageKey } from "../src/ui/i18n.ts";
 
-const BANNED_ZH_TERMS = ["负责人", "句柄", "赋能", "抓手", "单一事实源", "Tiptap", "Loro"];
+const BANNED_ZH_TERMS = ["负责人", "句柄", "赋能", "抓手", "单一事实源", "Tiptap", "Loro", "图文稿", "笔记"];
+const BANNED_EN_TERMS = ["Edited transcript", "Illustrated story", "Illustrated Deck", "Primary Essay", "Convert to Essay", "Notes & Files"];
 
 test("every UI key has non-empty zh-Hans and en copy with zero banned or engineer-jargon terms", () => {
   const enKeys = Object.keys(MESSAGES.en) as MessageKey[];
@@ -19,6 +20,10 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
     for (const banned of BANNED_ZH_TERMS) {
       assert.equal(zh.includes(banned), false, `banned term "${banned}" in ${key}`);
     }
+    for (const bannedEn of BANNED_EN_TERMS) {
+      assert.equal(en.includes(bannedEn), false, `banned English term "${bannedEn}" in ${key}`);
+    }
+    assert.equal(key === "kind.text" && String(en) === "Note", false, "kind.text must be Text, not Note");
   }
 });
 

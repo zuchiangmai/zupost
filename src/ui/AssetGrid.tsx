@@ -11,7 +11,12 @@ import {
   readLocalMediaObjectUrl,
   resolveMaterialPreviewUrl,
 } from "../core/pol-bridge.ts";
-import type { MessageKey } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  type Locale,
+  type MessageKey,
+  resolveMaterialKindMessageKey,
+} from "./i18n.ts";
 
 export type ArchiveAssetTab = "all" | "photos" | "decks" | "audio" | "notes";
 
@@ -30,17 +35,17 @@ export interface AssetGridProps {
   readonly onQuickConvertToArticle?: (item: CityMaterialItem) => void;
 }
 
+function inferLocaleFromTranslator(
+  t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string,
+): Locale {
+  return t("lang.toggle") === "EN" ? "zh-Hans" : "en";
+}
+
 function localizedKindLabel(
-  kind: CityMaterialItem["kind"],
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
   t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string,
 ): string {
-  if (kind === "deck") return t("kind.deck");
-  if (kind === "audio") return t("kind.audio");
-  if (kind === "video") return t("kind.video");
-  if (kind === "link") return t("kind.link");
-  if (kind === "file") return t("kind.file");
-  if (kind === "image") return t("hub.catPhotos");
-  return t("kind.text");
+  return t(resolveMaterialKindMessageKey(item));
 }
 
 export function toDateKey(ts: number | undefined): string {
@@ -156,10 +161,11 @@ function MaterialBlockTile(props: {
   }, [cityHost, docRef?.cid, docRef?.mime, item, slideImages]);
 
   const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
+  const isReplay = item.workKind ? item.workKind === "replay" : item.kind === "deck";
   const kindBadgeText =
-    item.kind === "deck" && pages
-      ? `${localizedKindLabel(item.kind, t)} · ${pages}p`
-      : localizedKindLabel(item.kind, t);
+    isReplay && pages
+      ? `${localizedKindLabel(item, t)} · ${pages}p`
+      : localizedKindLabel(item, t);
 
   const rawSnippet =
     item.inlineQuotes?.[0]?.text ||
@@ -182,7 +188,14 @@ function MaterialBlockTile(props: {
     onOpen();
   };
 
-  const metaParts = [item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
+  const locale = inferLocaleFromTranslator(t);
+  const attribution = formatCreatorAttribution(item, locale, { includeCreditText: false });
+  const metaParts = [attribution, item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
+  const canConvert =
+    item.kind === "deck" ||
+    item.workKind === "replay" ||
+    item.workKind === "recap" ||
+    item.workKind === "article";
 
   return (
     <div
@@ -270,8 +283,8 @@ function MaterialBlockTile(props: {
       <div className="zp-mat-caption">
         <div className="zp-mat-title">{title}</div>
         <div className="zp-mat-foot">
-          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(item.kind, t)}</span>
-          {!compact && item.kind === "deck" && onQuickConvert ? (
+          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(item, t)}</span>
+          {!compact && canConvert && onQuickConvert ? (
             <button
               type="button"
               className="zp-mat-quick-btn"
