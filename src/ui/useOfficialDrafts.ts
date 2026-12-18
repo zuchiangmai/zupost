@@ -47,7 +47,7 @@ export function useOfficialDrafts(
         const route = readRoute(localStorage, routeKey(session, sourceId, handle));
         if (route && (route.via === "browser" || direct.has(acc.id))) {
           rows[acc.id] = route.url ? { state: "review", handle, url: route.url }
-            : { state: route.via === "browser" && direct.has(acc.id) ? "unknown" : "review", handle };
+            : { state: direct.has(acc.id) ? "unknown" : "review", handle };
           continue;
         }
         if (!target) {
@@ -59,8 +59,8 @@ export function useOfficialDrafts(
           rows[acc.id] = { state: "review", handle, url: route.url };
           continue;
         }
-        if (entry)
-          rows[acc.id] = entry.review
+        if (entry && (!direct.has(acc.id) || entry.url || entry.review))
+          rows[acc.id] = entry.review || (direct.has(acc.id) && entry.url)
             ? { state: "review", handle, ...(entry.url ? { url: entry.url } : {}) }
             : entry.url ? { state: "created", handle, url: entry.url } : { state: "unknown", handle };
       } catch {
@@ -134,7 +134,8 @@ export function useOfficialDrafts(
             const key = routeKey(session, sourceId, handle);
             const via = direct.has(local.id) ? "browser" : "post";
             const previous = readRoute(localStorage, key);
-            if (previous && (previous.via !== via || (via === "browser" && previous.url))) {
+            const canSwitchUnconfirmed = Boolean(previous && !previous.url && previous.via !== via && via === "browser");
+            if (previous && !canSwitchUnconfirmed && (previous.via !== via || (via === "browser" && previous.url))) {
               report({ state: "review", ...(previous.url ? { url: previous.url } : {}) });
               return;
             }
@@ -158,7 +159,10 @@ export function useOfficialDrafts(
               const reserve = () => {
                 if (!stillActive()) return;
                 const latest = readRoute(localStorage, key);
-                if (latest && (latest.url || latest.via !== via || latest.runId !== previous?.runId)) {
+                const switchingUnconfirmed = Boolean(
+                  latest && !latest.url && latest.via !== via && latest.runId === previous?.runId,
+                );
+                if (latest && !switchingUnconfirmed && (latest.url || latest.via !== via || latest.runId !== previous?.runId)) {
                   report({ state: "review", ...(latest.url ? { url: latest.url } : {}) });
                   return;
                 }
@@ -168,6 +172,7 @@ export function useOfficialDrafts(
                   report({ state: "unknown" });
                   return;
                 }
+                if (switchingUnconfirmed && latest) clearUnconfirmedRoute(localStorage, key, latest.runId);
                 if (rememberRoute(localStorage, key, { via, runId: job.jobId })) approved.add(local.id);
               };
               if (navigator.locks) await navigator.locks.request(key, reserve);

@@ -560,11 +560,16 @@ export function StudioApp(): ReactNode {
     [activeEntityId, allConnectedAccounts],
   );
 
+  const hasPolXOptIn = useMemo(
+    () => connectedAccounts.some((acc) => acc.familyId === "x" && acc.xDraftVia === "post"),
+    [connectedAccounts],
+  );
+
   const deliveryAccounts = useMemo(() =>
-    citySession.xDraftApi && composerFormat === "article"
+    citySession.xDraftApi && composerFormat === "article" && hasPolXOptIn
       ? articleAccounts(connectedAccounts, schedulableAccounts, currentScope, activeEntityId)
       : connectedAccounts,
-    [citySession.xDraftApi, composerFormat, connectedAccounts, schedulableAccounts, currentScope, activeEntityId]);
+    [citySession.xDraftApi, composerFormat, hasPolXOptIn, connectedAccounts, schedulableAccounts, currentScope, activeEntityId]);
   const selectedEntity = useRef("");
   useEffect(() => {
     const entityChanged = selectedEntity.current !== activeEntityId;
@@ -653,9 +658,9 @@ export function StudioApp(): ReactNode {
   const handleUpdateConnectedAccount = useCallback(
     (
       accountId: string,
-      patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+      patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind" | "xDraftVia">>,
     ): void => {
-      if ("handle" in patch || "defaultChannel" in patch || "subtarget" in patch || "kind" in patch)
+      if ("handle" in patch || "defaultChannel" in patch || "subtarget" in patch || "kind" in patch || "xDraftVia" in patch)
         revokeFill(accountId);
       setAllConnectedAccounts((prev) => {
         const next = updateConnectedAccount(prev, accountId, patch);

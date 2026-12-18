@@ -39,7 +39,7 @@ export interface ChannelsModalProps {
   readonly onAddAccount: (account: ConnectedChannelAccount) => void;
   readonly onUpdateAccount: (
     accountId: string,
-    patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+    patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind" | "xDraftVia">>,
   ) => void;
   readonly onRemoveAccount: (accountId: string) => void;
   readonly onRefreshSessions: () => void;
@@ -110,6 +110,7 @@ function discoveredFor(familyId: string, accounts: readonly BrowserDiscoveredAcc
 
 type AccountDraft = Pick<ConnectedChannelAccount, "displayName" | "defaultChannel" | "handle"> & {
   readonly subtarget: string;
+  readonly xDraftVia: "browser" | "post";
 };
 
 function accountDraft(familyId: string, account?: ConnectedChannelAccount): AccountDraft {
@@ -121,6 +122,7 @@ function accountDraft(familyId: string, account?: ConnectedChannelAccount): Acco
     subtarget: familyId === "substack"
       ? formatSubstackDomainDisplay(target) || target
       : familyId === "linkedin" ? target || "organization" : target,
+    xDraftVia: account?.xDraftVia === "post" ? "post" : "browser",
   };
 }
 
@@ -376,6 +378,19 @@ export function ChannelsModal(props: ChannelsModalProps): ReactNode {
               {family.formats.map((opt) => (
                 <option key={opt.channel} value={opt.channel}>{formatOptionLabel(opt, locale)}</option>
               ))}
+            </select>
+          </label>
+        ) : null}
+        {family.id === "x" && values.defaultChannel === "x-article" ? (
+          <label className="zp-chset-field">
+            <span>{t("ch.fieldXDraftVia")}</span>
+            <select
+              className="zp-chset-select"
+              value={values.xDraftVia}
+              onChange={(ev) => update({ ...values, xDraftVia: ev.target.value === "post" ? "post" : "browser" })}
+            >
+              <option value="browser">{t("dist.xDirect")}</option>
+              <option value="post">{t("dist.xApi")}</option>
             </select>
           </label>
         ) : null}

@@ -7,7 +7,7 @@ import { directArticleIds, articleAccounts, isPolDraftRow, resolveArticleAccount
 
 const scope = "city/viewer";
 const entity = "city:main";
-const local = (handle: string): ConnectedChannelAccount => ({
+const local = (handle: string, xDraftVia?: "browser" | "post"): ConnectedChannelAccount => ({
   id: "x::" + handle,
   entityId: entity,
   handle,
@@ -15,6 +15,7 @@ const local = (handle: string): ConnectedChannelAccount => ({
   defaultChannel: "x-article",
   kind: "manual",
   displayName: handle,
+  ...(xDraftVia ? { xDraftVia } : {}),
   addedAt: 1,
 });
 const accounts: CitySchedulableAccount[] = [
@@ -31,9 +32,9 @@ const accounts: CitySchedulableAccount[] = [
   },
 ];
 test("extra Post rows require a fresh, scoped selection and do not alter the manual account list", () => {
-  const manual = [local("north"), local("east")];
+  const manual = [local("north", "post"), local("east", "post")];
   const rows = articleAccounts(manual, accounts, scope, entity);
-  assert.deepEqual(manual, [local("north"), local("east")]);
+  assert.deepEqual(manual, [local("north", "post"), local("east", "post")]);
   assert.equal(rows.length, 3);
   const [north, east, west] = rows;
   assert.ok(north && east && west);
@@ -42,7 +43,7 @@ test("extra Post rows require a fresh, scoped selection and do not alter the man
     rows.map((a) => isPolDraftRow(a.id)),
     [false, true, true],
   );
-  assert.equal(resolveArticleAccount(accounts, scope, entity, local("east").id, "east"), undefined);
+  assert.equal(resolveArticleAccount(accounts, scope, entity, local("east", "post").id, "east"), undefined);
   assert.equal(resolveArticleAccount(accounts, scope, entity, north.id, "North")?.account, "12");
   assert.equal(resolveArticleAccount(accounts, scope, entity, east.id, "East")?.account, "13");
   assert.deepEqual(resolveArticleAccount(accounts, scope, entity, west.id, "West"), {
@@ -80,12 +81,17 @@ test("an explicit row cannot be reused after a change of viewer, account, entity
   assert.deepEqual(articleAccounts([], [{ ...target, holder: "" }], scope, entity), []);
 });
 
-test("browser-only delegated accounts stay direct alongside Post accounts, never as a fallback for an ambiguous Post account", () => {
-  const direct = {...local("South"), kind: "delegated" as const};
-  const rows = articleAccounts([local("North"), direct], accounts, scope, entity);
-  assert.deepEqual([...directArticleIds(rows, accounts)], [direct.id]);
-  assert.deepEqual([...directArticleIds(rows, [...accounts, accounts[0]!])], [direct.id]);
-  assert.deepEqual([...directArticleIds(rows, [])], ["x::North",direct.id]);
-  assert.equal(directArticleIds([{...direct,handle:""}],[]).size,0);
-  assert.equal(directArticleIds([direct,{...direct,id:"other"}],[]).size,0);
+test("all local X accounts default to direct browser mode unless opted into Post", () => {
+  const direct = { ...local("South"), kind: "delegated" as const };
+  const defaultLocal = [local("North"), local("East"), direct];
+  const defaultRows = articleAccounts(defaultLocal, accounts, scope, entity);
+  assert.deepEqual(defaultRows.slice(0, 3), defaultLocal);
+  assert.deepEqual([...directArticleIds(defaultRows, accounts)], ["x::North", "x::East", direct.id]);
+
+  const optInRows = articleAccounts([local("North", "post"), direct], accounts, scope, entity);
+  assert.deepEqual([...directArticleIds(optInRows, accounts)], [direct.id]);
+  assert.deepEqual([...directArticleIds(optInRows, [...accounts, accounts[0]!])], [direct.id]);
+  assert.deepEqual([...directArticleIds(optInRows, [])], [direct.id]);
+  assert.equal(directArticleIds([{ ...direct, handle: "" }], []).size, 0);
+  assert.equal(directArticleIds([direct, { ...direct, id: "other" }], []).size, 0);
 });

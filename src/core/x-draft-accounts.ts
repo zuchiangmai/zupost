@@ -48,7 +48,7 @@ export function articleAccounts(
     const index = rows.findIndex(
       (a) => a.defaultChannel === "x-article" && normalizeHandle(a.handle).toLowerCase() === handle.toLowerCase(),
     );
-    if (index >= 0 && account.entityIds.includes(entity)) continue;
+    if (index >= 0 && (rows[index]?.xDraftVia !== "post" || account.entityIds.includes(entity))) continue;
     const row: ConnectedChannelAccount = {
       id: bindingId(scope, entity, account),
       familyId: "x",
@@ -94,11 +94,11 @@ export function directArticleIds(
   const direct = new Set<string>();
   const articles = rows.filter((r) => r.familyId === "x" && r.defaultChannel === "x-article");
   const key = (handle?: string) => normalizeHandle(handle).toLowerCase();
+  void authorized;
   for (const row of articles) {
-    if (isPolDraftRow(row.id) || !X_HANDLE.test(row.handle)) continue;
+    if (isPolDraftRow(row.id) || row.xDraftVia === "post" || !X_HANDLE.test(row.handle)) continue;
     const handle = key(row.handle);
     if (articles.filter((a) => key(a.handle) === handle).length !== 1) continue;
-    if (authorized.some((a) => a.platform === "x" && key(a.handle) === handle)) continue;
     direct.add(row.id);
   }
   return direct;

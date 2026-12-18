@@ -815,15 +815,15 @@ test("Studio saves only the selected edition via Post, retains per-account recei
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   }
   try {
-    saveConnectedAccounts(accounts.slice(0,2).map(({ handle }, i) => ({
+    saveConnectedAccounts(accounts.slice(0, 2).map(({ handle }, i) => ({
       id: "x::" + handle.toLowerCase(), familyId: "x", defaultChannel: "x-article",
-      kind: "multi", handle, displayName: handle, entityId, addedAt: i + 1,
+      kind: "multi", handle, displayName: handle, entityId, ...(i === 1 ? { xDraftVia: "post" as const } : {}), addedAt: i + 1,
     })));
     const { StudioApp } = await import("../src/ui/StudioApp.tsx");
     const { createRoot } = await import("react-dom/client");
     const host = document.body.appendChild(document.createElement("div"));
     const statuses = () => Array.from(host.querySelectorAll(".zp-ch-status"), (el) => el.textContent);
-    const manual = localStorage.getItem("zupost_connected_accounts_v1");
+    let manual = localStorage.getItem("zupost_connected_accounts_v1");
     const assertUnselected = async () => {
       const rows = Array.from(host.querySelectorAll<HTMLDivElement>(".zp-ch-row"));
       for (const row of rows.slice(1)) {
@@ -870,6 +870,11 @@ test("Studio saves only the selected edition via Post, retains per-account recei
     } finally {
       disconnected.unmount();
       authorized = accounts;
+      saveConnectedAccounts(accounts.slice(0, 2).map(({ handle }, i) => ({
+        id: "x::" + handle.toLowerCase(), familyId: "x", defaultChannel: "x-article",
+        kind: "multi", handle, displayName: handle, entityId, xDraftVia: "post" as const, addedAt: i + 1,
+      })));
+      manual = localStorage.getItem("zupost_connected_accounts_v1");
     }
     for (const cycle of [0, 1, 2]) {
       const root = createRoot(host);
@@ -1079,6 +1084,118 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
     await uiWin.happyDOM.close();
     for (const key of [...Object.keys(domGlobals), "chrome"]) {
       const desc = savedDescriptors[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("Studio defaults all X accounts to direct browser mode even when Post has matching X handles and recovers unconfirmed Post routes", async () => {
+  const ui = new Window({ url: "chrome-extension://zupost/studio.html?draft=deck&article=en" });
+  const { saveConnectedAccounts } = await import("../src/core/channel-accounts.ts");
+  const { parseDraft } = await import("../src/core/city-bridge-parser.ts");
+  const { routeKey } = await import("../src/core/x-draft-route.ts");
+  const city = buildDemoCityBundle();
+  const session = { ...city.session, cityDid: "did:zu:city", viewerDid: "did:zu:editor", xDraftApi: true };
+  const entityId = session.activeEntityId;
+  const authorized = [
+    { id: "account-1", name: "North", handle: "North", owner: "me" as const, platform: "x" as const, entityIds: ["me:editor"] },
+    { id: "account-2", name: "West", handle: "West", owner: "city" as const, platform: "x" as const, entityIds: [entityId] },
+  ];
+  const asset = (cid: string) => ({
+    cid, name: cid, mime: "image/png", origin: "archive", size: 70,
+    source: { kind: "url", url: "data:image/png;base64," + TINY_PNG },
+  });
+  const en = {
+    title: "Default Direct", lead: "Lead", assets: [],
+    blocks: [{ kind: "paragraph", text: "Direct body" }],
+  };
+  const draft = parseDraft({
+    id: "deck", title: "Deck", format: "article", origin: "archive-deck", plainText: "Old", updatedAt: 1,
+    assets: [asset("cover")], articleLangs: ["en"], deckManuscripts: { en },
+  });
+  assert.ok(draft);
+  const material = { ref: "deck", id: "deck", kind: "deck" as const, pool: "archive" as const, title: "Deck", deckPages: 1, at: 1 };
+  const directJobs: Extract<ExtensionRequest, { type: "START_DELIVERY" }>["job"][] = [];
+  const postRequests: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>["req"][] = [];
+  const runtime = {
+    id: "zupost",
+    onMessage: { addListener() {}, removeListener() {} },
+    sendMessage(message: ExtensionRequest, cb?: (response: ExtensionResponse) => void) {
+      let response: ExtensionResponse = { ok: true, runs: [] };
+      if (message.type === "GET_CACHED_CITY") {
+        response = { ...city, ok: true, connected: true, session, drafts: [draft], materials: [material], schedulableAccounts: authorized };
+      } else if (message.type === "PROBE_SESSIONS") {
+        response = { ok: true, sessions: [{ channel: "x-article", signedIn: true, activeHandle: "North", permissionGranted: true }] };
+      } else if (message.type === "START_DELIVERY") {
+        directJobs.push(message.job);
+        response = { ok: true, runs: [] };
+      } else if (message.type === "SAVE_X_DRAFT") {
+        postRequests.push(message.req);
+        response = { ok: false, error: "Unexpected Post call" };
+      }
+      return cb ? cb(response) : Promise.resolve(response);
+    },
+  };
+  const keys = [
+    "window", "document", "navigator", "location", "localStorage", "HTMLElement", "HTMLInputElement",
+    "HTMLTextAreaElement", "HTMLButtonElement", "HTMLAnchorElement", "Element", "Node", "Text", "DOMParser",
+    "MutationObserver", "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
+  ] as const;
+  const globals = {
+    ...Object.fromEntries(keys.map((key) => [key, ui[key]])),
+    chrome: { runtime },
+    getComputedStyle: ui.getComputedStyle.bind(ui),
+    requestAnimationFrame: ui.requestAnimationFrame.bind(ui),
+    cancelAnimationFrame: ui.cancelAnimationFrame.bind(ui),
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  try {
+    saveConnectedAccounts([
+      { id: "x::north", familyId: "x", defaultChannel: "x-article", kind: "primary", handle: "North", displayName: "North", entityId, addedAt: 1 },
+      { id: "x::south", familyId: "x", defaultChannel: "x-article", kind: "delegated", handle: "South", displayName: "South", entityId, addedAt: 2 },
+    ]);
+    const legacyKey = routeKey(session, JSON.stringify(["deck", "en"]), "North");
+    localStorage.setItem(legacyKey, JSON.stringify({ via: "post", runId: "legacy-post-job" }));
+    const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+    const { createRoot } = await import("react-dom/client");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      root.render(createElement(StudioApp));
+      await waitUntil(() => host.querySelector(".ProseMirror") ? true : null);
+      host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+      await waitUntil(() => host.querySelectorAll(".zp-ch-row").length === 2 ? true : null);
+      const statuses = Array.from(host.querySelectorAll(".zp-ch-status"), (el) => el.textContent ?? "");
+      assert.equal(statuses.length, 2);
+      assert.match(statuses[0] ?? "", /Check whether X saved/);
+      assert.match(statuses[1] ?? "", /Save directly in X/);
+      for (const btn of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) btn.click();
+      const cta = await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+      cta.click();
+      await waitUntil(() => directJobs.length === 1 && !cta.disabled ? true : null);
+      assert.equal(postRequests.length, 0);
+      assert.deepEqual(directJobs[0]?.targets.map((target) => target.expectedHandle), ["South"]);
+      const northRow = host.querySelectorAll(".zp-ch-row")[0];
+      const resumeBtn = Array.from(northRow?.querySelectorAll("button") ?? []).find((btn) =>
+        btn.textContent?.includes("Resume missing"),
+      );
+      assert.ok(resumeBtn && !resumeBtn.disabled);
+      resumeBtn.click();
+      await waitUntil(() => directJobs.length === 2 ? true : null);
+      assert.equal(postRequests.length, 0);
+      assert.deepEqual(directJobs[1]?.targets.map((target) => target.expectedHandle), ["North"]);
+      assert.equal(JSON.parse(localStorage.getItem(legacyKey) ?? "{}").via, "browser");
+    } finally {
+      root.unmount();
+    }
+  } finally {
+    await ui.happyDOM.close();
+    for (const key of Object.keys(globals)) {
+      const desc = saved[key];
       if (desc) Object.defineProperty(globalThis, key, desc);
       else Reflect.deleteProperty(globalThis, key);
     }
