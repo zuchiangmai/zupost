@@ -3,7 +3,13 @@ import type {
   CityDeckSection,
   CityDraftSummary,
   CityMaterialItem,
+  CityWorkKind,
 } from "../contracts/composer.ts";
+import {
+  cityArticleContent,
+  previewBodyHtml,
+  resolveDraftManuscript,
+} from "./city-article.ts";
 import {
   acquireCachedDeckSlides,
   type OpenedDeckSlides,
@@ -145,40 +151,176 @@ function deriveLeadFromChapters(
   return explicit.slice(0, 420);
 }
 
+export function hasStructuredManuscriptData(draft?: CityDraftSummary): boolean {
+  if (!draft || draft.workKind === "replay") return false;
+  if (draft.articleBlocks && draft.articleBlocks.length > 0) return true;
+  if (
+    draft.deckManuscripts &&
+    Object.values(draft.deckManuscripts).some((ms) => ms.blocks.length > 0)
+  ) {
+    return true;
+  }
+  if (
+    draft.deckArticles &&
+    Object.values(draft.deckArticles).some((secs) => secs.length > 0)
+  ) {
+    return true;
+  }
+  if (draft.deckSections && draft.deckSections.length > 0) return true;
+  return false;
+}
+
+export function resolveImportableWorkKind(
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
+  matchedDraft?: CityDraftSummary,
+): "recap" | "article" | undefined {
+  if (item.workKind === "replay") return undefined;
+  if (!hasStructuredManuscriptData(matchedDraft)) return undefined;
+  if (item.workKind === "article" || matchedDraft?.workKind === "article") {
+    return "article";
+  }
+  if (
+    item.workKind === "recap" ||
+    matchedDraft?.workKind === "recap" ||
+    (item.kind === "deck" && item.workKind === undefined)
+  ) {
+    return "recap";
+  }
+  return undefined;
+}
+
+export function resolveEffectiveMaterialWorkKind(
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
+  matchedDraft?: CityDraftSummary,
+): CityWorkKind | undefined {
+  const importKind = resolveImportableWorkKind(item, matchedDraft);
+  if (importKind) return importKind;
+  if (item.workKind === "recap" || item.workKind === "article") {
+    return item.kind === "text" ? "text" : undefined;
+  }
+  return item.workKind;
+}
+
 export function findMatchingCityDraftForDeck(
   item: CityMaterialItem,
   cityDrafts: readonly CityDraftSummary[],
 ): CityDraftSummary | undefined {
-  if (item.kind !== "deck") return undefined;
-  const candidates = cityDrafts.filter((d) => (!d.eventId || !item.eventId || d.eventId === item.eventId) &&
-    !d.edition && d.origin !== "draft");
-  const exact = candidates.find((d) => d.id === item.ref || d.id === item.id);
+  if (item.workKind === "replay") return undefined;
+  const isImportableWork =
+    item.workKind === "recap" ||
+    item.workKind === "article" ||
+    (item.kind === "deck" && item.workKind === undefined);
+  if (!isImportableWork) return undefined;
+
+  const bareRef = item.ref.replace(/^deck:/, "");
+  const bareId = item.id.replace(/^deck:/, "");
+  const scopeCandidates = cityDrafts.filter(
+    (d) =>
+      hasStructuredManuscriptData(d) &&
+      (!d.eventId || !item.eventId || d.eventId === item.eventId) &&
+      !d.edition,
+  );
+  const archiveCandidates = scopeCandidates.filter((d) => d.origin !== "draft");
+
+  const matchExact = (list: readonly CityDraftSummary[]): CityDraftSummary | undefined =>
+    list.find(
+      (d) =>
+        d.id === item.ref ||
+        d.id === item.id ||
+        (bareRef !== item.ref && d.id === bareRef) ||
+        (bareId !== item.id && d.id === bareId),
+    );
+
+  const exact =
+    matchExact(archiveCandidates) ??
+    (item.workKind === "recap" || item.workKind === "article" ? matchExact(scopeCandidates) : undefined);
   if (exact) return exact;
-  const linked = candidates.filter((d) =>
-    (d.deckSections?.length || d.origin === "archive-deck") &&
-    (d.fromRefs?.includes(item.ref) || d.fromRefs?.includes(item.id)));
+
+  const linked = archiveCandidates.filter((d) => {
+    const refs = d.fromRefs ?? [];
+    return (
+      refs.includes(item.ref) ||
+      refs.includes(item.id) ||
+      (bareRef !== item.ref && refs.includes(bareRef)) ||
+      (bareId !== item.id && refs.includes(bareId))
+    );
+  });
   return linked.length === 1 ? linked[0] : undefined;
+}
+
+function isDocMime(mime: string): boolean {
+  const low = mime.toLowerCase();
+  return low.includes("pdf") || low.includes("presentation") || low.includes("powerpoint") || low.endsWith("pptx");
+}
+
+function decodeDataUrlBytes(url: string): Uint8Array | undefined {
+  const commaIdx = url.indexOf(",");
+  if (commaIdx === -1) return undefined;
+  const header = url.slice(0, commaIdx);
+  const body = url.slice(commaIdx + 1);
+  if (/;base64$/i.test(header)) {
+    const bin = atob(body);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+  return new TextEncoder().encode(decodeURIComponent(body));
+}
+
+export function resolveDeckSlideAsset(
+  item: CityMaterialItem,
+  matchedDraft?: CityDraftSummary,
+): AssetRef | undefined {
+  if (item.docAsset && isDocMime(item.docAsset.mime)) {
+    return item.docAsset;
+  }
+  if (item.asset && isDocMime(item.asset.mime)) {
+    return item.asset;
+  }
+  return matchedDraft?.assets?.find((a) => isDocMime(a.mime));
 }
 
 export function resolveDeckSlideFileRef(
   item: CityMaterialItem,
   matchedDraft?: CityDraftSummary,
 ): { readonly cid: string; readonly mime: string } | undefined {
-  const isDocMime = (m: string): boolean => {
-    const low = m.toLowerCase();
-    return low.includes("pdf") || low.includes("presentation") || low.includes("powerpoint") || low.endsWith("pptx");
-  };
-  if (item.docAsset && isDocMime(item.docAsset.mime)) {
-    return { cid: item.docAsset.cid, mime: item.docAsset.mime };
+  const hit = resolveDeckSlideAsset(item, matchedDraft);
+  return hit ? { cid: hit.cid, mime: hit.mime } : undefined;
+}
+
+export async function loadDeckDocumentBytes(
+  item: CityMaterialItem,
+  matchedDraft: CityDraftSummary | undefined,
+  docRef: { readonly cid: string; readonly mime: string },
+  cityHost: string,
+): Promise<Uint8Array | undefined> {
+  const docAsset = resolveDeckSlideAsset(item, matchedDraft);
+  if (docAsset && docAsset.cid === docRef.cid) {
+    if (docAsset.source.kind === "inline") {
+      return docAsset.source.bytes;
+    }
+    if (docAsset.source.kind === "url" && docAsset.source.url.startsWith("data:")) {
+      const decoded = decodeDataUrlBytes(docAsset.source.url);
+      if (decoded && decoded.byteLength > 0) return decoded;
+    }
   }
-  if (item.asset && isDocMime(item.asset.mime)) {
-    return { cid: item.asset.cid, mime: item.asset.mime };
+  return fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost);
+}
+
+export function collectExplicitBlockAssetCids(matchedDraft?: CityDraftSummary): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (!matchedDraft) return out;
+  for (const b of matchedDraft.articleBlocks ?? []) {
+    for (const cid of b.assetCids ?? []) out.add(cid);
   }
-  const draftDoc = matchedDraft?.assets?.find((a) => isDocMime(a.mime));
-  if (draftDoc) {
-    return { cid: draftDoc.cid, mime: draftDoc.mime };
+  for (const ms of Object.values(matchedDraft.deckManuscripts ?? {})) {
+    for (const b of ms.blocks) {
+      for (const cid of b.assetCids ?? []) out.add(cid);
+    }
   }
-  return undefined;
+  return out;
 }
 
 export function collectDeckSlideImageMap(
@@ -186,9 +328,17 @@ export function collectDeckSlideImageMap(
   matchedDraft?: CityDraftSummary,
 ): ReadonlyMap<number, AssetRef> {
   const docRef = resolveDeckSlideFileRef(item, matchedDraft);
+  const explicitCids = collectExplicitBlockAssetCids(matchedDraft);
+  const hasStructuredBlocks = Boolean(
+    matchedDraft?.articleBlocks?.length ||
+      (matchedDraft?.deckManuscripts && Object.keys(matchedDraft.deckManuscripts).length > 0),
+  );
   const map = new Map<number, AssetRef>();
   const imageAssets = (matchedDraft?.assets ?? []).filter(
-    (a) => a.mime.toLowerCase().startsWith("image/") && a.cid !== docRef?.cid,
+    (a) =>
+      a.mime.toLowerCase().startsWith("image/") &&
+      a.cid !== docRef?.cid &&
+      !explicitCids.has(a.cid),
   );
   for (let idx = 0; idx < imageAssets.length; idx += 1) {
     const asset = imageAssets[idx];
@@ -217,10 +367,20 @@ export function collectDeckSlideImageMap(
       });
     }
   }
-  if (!map.has(1)) {
-    if (item.asset && item.asset.mime.toLowerCase().startsWith("image/") && item.asset.cid !== docRef?.cid) {
+  if (!map.has(1) && !(docRef && hasStructuredBlocks)) {
+    if (
+      item.asset &&
+      item.asset.mime.toLowerCase().startsWith("image/") &&
+      item.asset.cid !== docRef?.cid &&
+      !explicitCids.has(item.asset.cid)
+    ) {
       map.set(1, item.asset);
-    } else if (item.thumbCid && item.thumbCid !== docRef?.cid && (!item.thumbMime || item.thumbMime.startsWith("image/"))) {
+    } else if (
+      item.thumbCid &&
+      item.thumbCid !== docRef?.cid &&
+      !explicitCids.has(item.thumbCid) &&
+      (!item.thumbMime || item.thumbMime.startsWith("image/"))
+    ) {
       map.set(1, {
         cid: item.thumbCid,
         name: `${item.title || "cover"}.jpg`,
@@ -240,8 +400,20 @@ export function collectDeckSlideImageMap(
 
 export function getDeckAvailableLangs(matchedDraft?: CityDraftSummary): readonly string[] {
   const articles = matchedDraft?.deckArticles;
-  if (!articles) return [];
-  const keys = Object.keys(articles).filter((k) => (articles[k]?.length ?? 0) > 0);
+  const manuscripts = matchedDraft?.deckManuscripts;
+  if (!articles && !manuscripts) return [];
+  const keySet = new Set<string>();
+  if (articles) {
+    for (const k of Object.keys(articles)) {
+      if ((articles[k]?.length ?? 0) > 0) keySet.add(k);
+    }
+  }
+  if (manuscripts) {
+    for (const k of Object.keys(manuscripts)) {
+      if ((manuscripts[k]?.blocks.length ?? 0) > 0) keySet.add(k);
+    }
+  }
+  const keys = [...keySet];
   if (keys.length === 0) return [];
   const rank = (k: string): number => {
     const low = k.toLowerCase();
@@ -399,6 +571,10 @@ export function buildResolvedDeckChapters(input: {
         ...(sec.imageMime ? { imageMime: sec.imageMime } : {}),
       };
     });
+  }
+
+  if (item.kind !== "deck" && item.workKind !== "replay") {
+    return [];
   }
 
   const fullPlain = (matchedDraft?.plainText ?? "").trim();
@@ -581,6 +757,133 @@ export async function convertDeckToManuscript(input: {
   const docRef = resolveDeckSlideFileRef(item, matchedDraft);
   let activeDeck = input.openedDeck ?? (docRef ? peekCachedDeckSlides(docRef.cid) : undefined);
   const slideImages = collectDeckSlideImageMap(item, matchedDraft);
+  const msHit = matchedDraft ? resolveDraftManuscript(matchedDraft, selectedLang) : undefined;
+  const structuredBlocks =
+    msHit && msHit.manuscript.blocks.length > 0
+      ? msHit.manuscript.blocks
+      : matchedDraft?.articleBlocks && matchedDraft.articleBlocks.length > 0
+        ? matchedDraft.articleBlocks
+        : undefined;
+  if (matchedDraft && structuredBlocks && structuredBlocks.length > 0) {
+    const msTitle = cleanMaterialTitle(
+      msHit?.manuscript.title || matchedDraft.title || item.title,
+      untitledFallback,
+    );
+    const neededSlides = [
+      ...new Set(
+        structuredBlocks
+          .filter((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length)
+          .map((b) => b.slide!)
+          .filter((s) => s >= 1),
+      ),
+    ];
+    if (neededSlides.some((p) => !slideImages.has(p)) && !activeDeck && docRef) {
+      activeDeck = await withTimeout(
+        acquireCachedDeckSlides(docRef.cid, docRef.mime, () =>
+          loadDeckDocumentBytes(item, matchedDraft, docRef, cityHost),
+        ),
+        18000,
+        undefined,
+      );
+    }
+    const extraAssets: AssetRef[] = [];
+    const extraSections: CityDeckSection[] = [];
+    const previewByCid = new Map<string, string>();
+    for (const page of neededSlides) {
+      const existing = slideImages.get(page);
+      if (existing && !activeDeck) {
+        extraAssets.push(existing);
+        extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
+        const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+        if (url) previewByCid.set(existing.cid, url);
+      } else if (activeDeck) {
+        const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
+        if (rendered) {
+          const cid = `deck-slide-${item.id}-p${page}`;
+          const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
+          const asset: AssetRef = {
+            cid,
+            name: `${msTitle} - P${page}.jpg`,
+            mime: "image/jpeg",
+            size: rendered.bytes.byteLength,
+            width: rendered.width,
+            height: rendered.height,
+            origin: "local",
+            fromRef: item.ref,
+            source: { kind: "url", url: localMediaCacheUrl(cid) },
+          };
+          extraAssets.push(asset);
+          extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: cid, imageMime: "image/jpeg" });
+          previewByCid.set(cid, previewUrl);
+        } else if (existing) {
+          extraAssets.push(existing);
+          extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
+          const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+          if (url) previewByCid.set(existing.cid, url);
+        }
+      } else if (existing) {
+        extraAssets.push(existing);
+        extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
+        const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
+        if (url) previewByCid.set(existing.cid, url);
+      }
+    }
+    const mergedDraft: CityDraftSummary = {
+      ...matchedDraft,
+      assets: [...(matchedDraft.assets ?? []), ...extraAssets],
+      deckSections: [...(matchedDraft.deckSections ?? []), ...extraSections],
+    };
+    const content = cityArticleContent(mergedDraft, msHit?.langKey ?? selectedLang);
+    const resolveAssetPreview = async (asset: AssetRef): Promise<string> => {
+      const known = previewByCid.get(asset.cid);
+      if (known) return known;
+      if (asset.source.kind === "url") {
+        if (asset.source.url.startsWith("data:") || asset.source.url.startsWith("blob:")) {
+          return asset.source.url;
+        }
+        if (asset.source.url.startsWith("https://zupost.local/")) {
+          const loc = await readLocalMediaObjectUrl(asset.cid);
+          if (loc) return loc;
+        }
+        const thumb = await withTimeout(fetchCityThumbnail(asset.cid, asset.mime, 960), 180, null);
+        if (thumb) return thumb;
+        return normalizeCityAssetUrl(asset.source.url, cityHost);
+      }
+      return normalizeCityAssetUrl(`/.well-known/pol-social/media/${encodeURIComponent(asset.cid)}.jpg`, cityHost);
+    };
+    const attachedMedia: ConvertedDeckMedia[] = [];
+    for (let idx = 0; idx < content.assets.length; idx += 1) {
+      const asset = content.assets[idx]!;
+      const previewUrl = await resolveAssetPreview(asset);
+      attachedMedia.push({ page: idx + 1, asset, previewUrl });
+    }
+    const coverEntry = content.cover
+      ? attachedMedia.find((m) => m.asset.cid === content.cover?.cid) ?? {
+          page: 1,
+          asset: content.cover,
+          previewUrl: await resolveAssetPreview(content.cover),
+        }
+      : null;
+    const hydratedBody = previewBodyHtml(content.bodyHtml, attachedMedia);
+    const plainLines = structuredBlocks
+      .map((b) => (b.text ?? "").trim())
+      .filter(Boolean);
+    const plainText = plainLines.join("\n\n") || matchedDraft.plainText.trim() || msTitle;
+    const msLead = (msHit?.manuscript.lead || matchedDraft.lead || "").trim();
+    const shortSegments = plainLines.slice(0, 8).map((line, i) =>
+      (i === 0 && !line.startsWith(msTitle) ? `${msTitle}\n\n${line}` : line).slice(0, 265),
+    );
+    return {
+      title: msTitle,
+      lead: msLead,
+      bodyHtml: `${hydratedBody}<p></p>`,
+      plainText,
+      shortSegments: shortSegments.length > 0 ? shortSegments : [msTitle],
+      coverMedia: coverEntry,
+      attachedMedia,
+      sourceRefs: [...new Set([item.ref, ...content.sourceRefs])],
+    };
+  }
   const resolvedSections = resolveDeckSectionsForLang(matchedDraft, selectedLang);
   const distinctResolvedSlides = new Set(resolvedSections.map((s) => s.slide));
   const hasMultiSlideChapters =
@@ -590,7 +893,7 @@ export async function convertDeckToManuscript(input: {
   if (needsRawDocumentParse && docRef) {
     activeDeck = await withTimeout(
       acquireCachedDeckSlides(docRef.cid, docRef.mime, () =>
-        fetchCityBlobBytes(docRef.cid, docRef.mime, cityHost),
+        loadDeckDocumentBytes(item, matchedDraft, docRef, cityHost),
       ),
       18000,
       undefined,

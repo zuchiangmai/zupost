@@ -78,8 +78,9 @@ export const ArticleImageNode = Node.create({
   },
   renderHTML({ HTMLAttributes }) {
     const attributes = mergeAttributes({ class: "zp-inline-slide-img" }, HTMLAttributes);
-    const caption = HTMLAttributes["data-caption"];
-    return typeof caption === "string" && caption
+    const rawCaption = HTMLAttributes["data-caption"];
+    const caption = typeof rawCaption === "string" ? rawCaption.trim() : "";
+    return caption
       ? ["figure", { "data-zupost-image": "" }, ["img", attributes], ["figcaption", caption]]
       : ["img", attributes];
   },

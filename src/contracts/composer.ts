@@ -37,6 +37,33 @@ export type MaterialPool = "archive" | "private";
 
 export type MaterialCategory = "image" | "deck" | "audio" | "video" | "text" | "link" | "file";
 
+export type CityWorkKind = "replay" | "recap" | "article" | "transcript" | "text";
+
+export type CityInlineMarkType = "bold" | "italic" | "code" | "link";
+
+export interface CityArticleTextMark {
+  readonly start: number;
+  readonly end: number;
+  readonly type: CityInlineMarkType;
+  readonly href?: string;
+}
+
+export type CityArticleMarkInput =
+  | readonly [number, number]
+  | readonly [number, number, CityInlineMarkType]
+  | readonly [number, number, "link", string]
+  | CityArticleTextMark;
+
+export interface CityCreatorCredit {
+  readonly did?: string;
+  readonly name?: string;
+  readonly type?: "Person" | "Organization";
+  readonly role?: string;
+  readonly roleName?: string;
+  readonly url?: string;
+  readonly handle?: string;
+}
+
 export interface CityEntityOption {
   readonly id: string;
   readonly kind: "city" | "delegated" | "me";
@@ -67,6 +94,7 @@ export interface CityArticleBlock {
   readonly kind: "heading" | "paragraph" | "quote" | "image" | "divider";
   readonly cover?: boolean;
   readonly text?: string;
+  readonly marks?: readonly CityArticleMarkInput[];
   readonly level?: number;
   readonly caption?: string;
   readonly cite?: string;
@@ -75,6 +103,18 @@ export interface CityArticleBlock {
   readonly width?: "column" | "wide";
   readonly assetCids?: readonly string[];
 }
+
+export interface CityManuscript {
+  readonly title: string;
+  readonly lead: string;
+  readonly blocks: readonly CityArticleBlock[];
+  readonly assets?: readonly AssetRef[];
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
+}
+
+export type CityDraftDetail = CityManuscript;
 
 export interface CityDraftSummary {
   readonly autoFill?: {
@@ -85,6 +125,9 @@ export interface CityDraftSummary {
   };
   readonly id: string;
   readonly format: "article" | "short";
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly title: string;
   readonly lead: string;
   readonly plainText: string;
@@ -95,7 +138,9 @@ export interface CityDraftSummary {
   readonly fromRefs?: readonly string[];
   readonly deckSections?: readonly CityDeckSection[];
   readonly deckArticles?: Readonly<Record<string, readonly CityDeckSection[]>>;
+  readonly deckManuscripts?: Readonly<Record<string, CityManuscript>>;
   readonly articleLangs?: readonly string[];
+  readonly articleRefs?: Readonly<Record<string, string>>;
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
   readonly edition?: "story" | "manuscript";
@@ -136,6 +181,9 @@ export interface CityPostedNote {
   readonly at: number;
   readonly title: string;
   readonly excerpt: string;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly entityId?: string;
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
@@ -197,6 +245,9 @@ export interface ServerScheduleRequest {
   readonly title?: string;
   readonly eventId?: string;
   readonly fromRefs?: readonly string[];
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly channel?: string;
   readonly targets: readonly ServerScheduleTargetInput[];
   readonly segments: readonly ServerScheduleSegmentInput[];
@@ -250,6 +301,9 @@ export interface CityMaterialItem {
   readonly ref: string;
   readonly pool: MaterialPool;
   readonly kind: MaterialCategory;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly title: string;
   readonly eventId?: string;
   readonly eventTitle?: string;
@@ -399,6 +453,9 @@ export interface PublishJob {
   readonly noteKey?: string;
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly contentCid: string;
   readonly loroFrontiers?: readonly LoroFrontierRef[];
   readonly canonicalSourceChannel?: ChannelId;
@@ -470,6 +527,9 @@ export interface UpsertReceiptRequest {
   readonly owner: "me" | "city" | "delegated";
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly archiveDraftWhenComplete: boolean;
   readonly publishedAt: number;
 }

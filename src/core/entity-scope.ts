@@ -43,9 +43,11 @@ export function isArchiveSynthesizedDraft(
   draft: CityDraftSummary,
   materials: readonly CityMaterialItem[],
 ): boolean {
+  if (draft.workKind === "replay") return true;
   if (draft.origin === "archive-deck") return true;
   if (draft.origin === "draft") return false;
   if (draft.deckSections && draft.deckSections.length > 0) return true;
+  if (draft.deckManuscripts && Object.keys(draft.deckManuscripts).length > 0) return true;
   return materials.some((m) => m.ref === draft.id || m.id === draft.id);
 }
 
@@ -56,7 +58,7 @@ export function filterRealCityDraftsForEntity(input: {
   readonly allEntities: readonly CityEntityOption[];
 }): readonly CityDraftSummary[] {
   const { drafts, materials, activeEntity, allEntities } = input;
-  const realDrafts = drafts.filter((d) => !isArchiveSynthesizedDraft(d, materials));
+  const realDrafts = drafts.filter((d) => d.workKind !== "replay" && !isArchiveSynthesizedDraft(d, materials));
   if (!activeEntity) return realDrafts;
 
   return realDrafts.filter((draft) => {

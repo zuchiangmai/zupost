@@ -6,9 +6,11 @@ import type {
   AssetSource,
   ChannelId,
   ChannelOverride,
+  CityCreatorCredit,
   CityDeckSection,
   CityDraftSummary,
   CityIdentitySession,
+  CityWorkKind,
   ExtensionSurface,
   PublishJob,
   PublishWork,
@@ -16,7 +18,7 @@ import type {
   ShortSegment,
   VideoWork,
 } from "../contracts/composer.ts";
-import { cityArticleContent } from "./city-article.ts";
+import { cityArticleContent, hasStructuredCityArticle } from "./city-article.ts";
 import {
   type AnchoredFigurePlacement,
   buildAnchoredArticleHtml,
@@ -49,6 +51,9 @@ export interface HydratedVenueComposer {
   readonly pair: VenueDraftPair;
   readonly draftId: string;
   readonly eventId?: string;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly title: string;
   readonly lead: string;
   readonly cleanHtml: string;
@@ -217,6 +222,7 @@ function deduplicateAssets(assets: readonly AssetRef[], excluded?: ReadonlySet<s
 }
 
 export function isIllustratedDeckDraft(draft: CityDraftSummary): boolean {
+  if (draft.workKind === "replay") return false;
   return draft.edition === "story" || draft.origin === "archive-deck" || Boolean(draft.deckSections?.length);
 }
 
@@ -243,10 +249,11 @@ function areCompanionDrafts(a: CityDraftSummary, b: CityDraftSummary): boolean {
 }
 
 export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): readonly VenueDraftPair[] {
-  if (drafts.length === 0) return [];
+  const eligible = drafts.filter((d) => d.workKind !== "replay");
+  if (eligible.length === 0) return [];
   const byId = new Map<string, CityDraftSummary>();
   const reverse = new Map<string, CityDraftSummary | null>();
-  for (const d of drafts) {
+  for (const d of eligible) {
     byId.set(d.id, d);
     if (d.pairedDraftId) reverse.set(d.pairedDraftId, reverse.has(d.pairedDraftId) ? null : d);
   }
@@ -254,7 +261,7 @@ export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): reado
   const visited = new Set<string>();
   const pairs: VenueDraftPair[] = [];
 
-  for (const draft of drafts) {
+  for (const draft of eligible) {
     if (visited.has(draft.id)) continue;
 
     const candidate = draft.pairedDraftId ? byId.get(draft.pairedDraftId) : reverse.get(draft.id);
@@ -316,11 +323,12 @@ export function resolveVenueDraftPair(
   targetDraftId?: string,
   targetEventId?: string,
 ): VenueDraftPair | null {
-  const pairs = groupVenueDraftPairs(drafts);
+  const eligible = drafts.filter((d) => d.workKind !== "replay");
+  const pairs = groupVenueDraftPairs(eligible);
   if (pairs.length === 0) return null;
 
   if (targetDraftId) {
-    const cleanTarget = targetDraftId.startsWith("city:") && !drafts.some((d) => d.id === targetDraftId)
+    const cleanTarget = targetDraftId.startsWith("city:") && !eligible.some((d) => d.id === targetDraftId)
       ? targetDraftId.slice(5) : targetDraftId;
     const hit = pairs.find(
       (p) =>
@@ -564,7 +572,7 @@ export function injectCanonicalLinkIntoTail(
   if (!canonicalUrl || segments.length === 0) return segments;
   const trimmedUrl = canonicalUrl.trim();
   if (!trimmedUrl) return segments;
-  const tailLine = `\n\nRead full essay: ${trimmedUrl}`;
+  const tailLine = `\n\nRead full article: ${trimmedUrl}`;
   const last = segments.at(-1);
   if (!last) return segments;
   if (last.text.includes(trimmedUrl)) return segments;
@@ -577,7 +585,7 @@ export function injectCanonicalLinkIntoTail(
   return [
     ...segments,
     {
-      text: `Read the full illustrated essay with all charts: ${trimmedUrl}`,
+      text: `Read the full article: ${trimmedUrl}`,
       media: [],
     },
   ];
@@ -957,7 +965,7 @@ export function buildCarouselPayload(
 
   const caption =
     opts.override?.appendCanonicalFrom && opts.canonicalUrl
-      ? `${baseCaption}\n\nFull essay: ${opts.canonicalUrl}`
+      ? `${baseCaption}\n\nFull article: ${opts.canonicalUrl}`
       : baseCaption;
 
   const deckPdf =
@@ -1123,14 +1131,16 @@ export function resolveDeliveryForChannel(
 }
 
 export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueComposer {
-  const structured = pair.primary.articleBlocks?.length ? cityArticleContent(pair.primary) : undefined;
+  const structured = hasStructuredCityArticle(pair.primary)
+    ? cityArticleContent(pair.primary, pair.primary.lang)
+    : undefined;
   const independent = Boolean(structured || pair.primary.edition);
   const articleSource = independent ? pair.primary : pair.articleDraft ?? pair.primary;
   const deckSource = independent ? undefined : pair.deckDraft ?? (pair.primary.deckSections ? pair.primary : undefined);
   const deckSections = deckSource?.deckSections ?? [];
 
-  const title = (articleSource.title || deckSource?.title || "").trim();
-  const lead = (articleSource.lead || deckSource?.lead || "").trim();
+  const title = (structured?.title || articleSource.title || deckSource?.title || "").trim();
+  const lead = (structured?.lead || articleSource.lead || deckSource?.lead || "").trim();
 
   const plainText =
     (independent || pair.articleDraft) && articleSource.plainText.trim().length > 0
@@ -1214,10 +1224,17 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     ? (pair.deckDraft?.id ?? pair.primary.id)
     : (pair.articleDraft?.id ?? pair.primary.id);
 
+  const workKind = articleSource.workKind ?? deckSource?.workKind;
+  const creator = articleSource.creator ?? deckSource?.creator;
+  const creditText = articleSource.creditText ?? deckSource?.creditText;
+
   return {
     pair,
     draftId,
     ...(pair.eventId ? { eventId: pair.eventId } : {}),
+    ...(workKind ? { workKind } : {}),
+    ...(creator?.length ? { creator } : {}),
+    ...(creditText ? { creditText } : {}),
     title,
     lead,
     cleanHtml,
@@ -1297,6 +1314,9 @@ export function buildVenuePublishJob(input: {
     draftId: hydrated.draftId,
     ...(hydrated.eventId ? { eventId: hydrated.eventId } : {}),
     sourceRefs: hydrated.sourceRefs,
+    ...(hydrated.workKind ? { workKind: hydrated.workKind } : {}),
+    ...(hydrated.creator?.length ? { creator: hydrated.creator } : {}),
+    ...(hydrated.creditText ? { creditText: hydrated.creditText } : {}),
     contentCid: `cid-${hydrated.draftId}-${hydrated.title.length}-${hydrated.plainText.length}-${hydrated.curatedAssets.length}`,
     ...(relayCanonical && canonicalSource ? { canonicalSourceChannel: canonicalSource } : {}),
     targets: targets.map((channel) => {

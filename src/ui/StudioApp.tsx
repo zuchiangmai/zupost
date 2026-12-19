@@ -8,6 +8,7 @@ import type {
   AssetRef,
   ChannelId,
   ChannelOverride,
+  CityCreatorCredit,
   CityDeckSection,
   CityDraftSummary,
   CityEntityOption,
@@ -16,6 +17,7 @@ import type {
   CityMaterialItem,
   CityPostedNote,
   CitySchedulableAccount,
+  CityWorkKind,
   DeliveryTarget,
   PublishJob,
   PublishWork,
@@ -26,6 +28,7 @@ import {
   canReopenCityEdit,
   cityArticleContent,
   cityDraftSource,
+  hasStructuredCityArticle,
   persistableBodyHtml,
   previewBodyHtml,
   type CityDraftSource,
@@ -54,6 +57,8 @@ import {
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
   formatDeckLangLabel,
+  resolveDeckSlideFileRef,
+  resolveImportableWorkKind,
 } from "../core/deck-article.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import {
@@ -89,13 +94,22 @@ import {
 import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/recap-media.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { buildServerScheduleRequest, matchSchedulableTargets } from "../core/server-schedule.ts";
-import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
+import {
+  AssetGrid,
+  type CanonicalArchiveAssetTab,
+  matchesArchiveAssetTab,
+  parseArchiveAssetTab,
+} from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
 import { ChannelsModal } from "./ChannelsSettingsView.tsx";
 import { type AttachedMediaItem, DistributeStudio } from "./DistributeStudio.tsx";
 import { writeRichClipboard } from "../core/rich-clipboard.ts";
-import { useLocale } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  resolveDraftWorkKind,
+  useLocale,
+} from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 import { TiptapLoroEditor } from "./TiptapLoroEditor.tsx";
 import { type HubTab, type LocalDraftListItem, WorkspaceHub } from "./WorkspaceHub.tsx";
@@ -107,6 +121,9 @@ type ComposerFormat = "article" | "short" | "carousel" | "video";
 
 interface LocalDraftRecord {
   readonly citySource?: CityDraftSource;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly coverCid?: string | null;
   readonly media?: readonly AssetRef[];
   readonly id: string;
@@ -191,14 +208,8 @@ export function StudioApp(): ReactNode {
   const initialDraftQuery = initialQuery.get("draft") ?? undefined;
   const initialTabQuery = initialQuery.get("tab") ?? undefined;
   const initialCatQuery = initialQuery.get("cat");
-  const initialAssetCategory: ArchiveAssetTab | undefined =
-    initialCatQuery === "all" ||
-    initialCatQuery === "photos" ||
-    initialCatQuery === "decks" ||
-    initialCatQuery === "audio" ||
-    initialCatQuery === "notes"
-      ? initialCatQuery
-      : undefined;
+  const initialAssetCategory: CanonicalArchiveAssetTab | undefined =
+    parseArchiveAssetTab(initialCatQuery);
   const initialOpenId = initialQuery.get("open") ?? undefined;
   const initialConvertId = initialQuery.get("convert") ?? undefined;
   const initialPanelQuery = initialQuery.get("panel");
@@ -218,7 +229,7 @@ export function StudioApp(): ReactNode {
     if (initialPanelQuery === "media") return "media";
     return null;
   });
-  const [drawerAssetTab, setDrawerAssetTab] = useState<ArchiveAssetTab>("all");
+  const [drawerAssetTab, setDrawerAssetTab] = useState<CanonicalArchiveAssetTab>("all");
   const [drawerQuery, setDrawerQuery] = useState("");
   const [drawerEventFilter, setDrawerEventFilter] = useState<string>("all");
   const [drawerDatePreset, setDrawerDatePreset] = useState<DatePreset>("all");
@@ -268,6 +279,9 @@ export function StudioApp(): ReactNode {
   const [activeDraftId, setActiveDraftId] = useState<string>(initialDraft.id);
   const [activeDraftEntityId, setActiveDraftEntityId] = useState<string | undefined>(initialDraft.entityId);
   const [activeSource, setActiveSource] = useState<CityDraftSource>();
+  const [activeWorkKind, setActiveWorkKind] = useState<CityWorkKind | undefined>(initialDraft.workKind);
+  const [activeCreator, setActiveCreator] = useState<readonly CityCreatorCredit[] | undefined>(initialDraft.creator);
+  const [activeCreditText, setActiveCreditText] = useState<string | undefined>(initialDraft.creditText);
   const activeCityDraftId = activeSource?.draftId;
   const activePair = useMemo(() => activeCityDraftId && activeSource?.scope === currentScope
     ? resolveVenueDraftPair(cityDrafts, activeCityDraftId) : null, [activeCityDraftId, activeSource, cityDrafts, currentScope]);
@@ -464,6 +478,9 @@ export function StudioApp(): ReactNode {
     const record: LocalDraftRecord = {
       id: activeDraftId,
       ...(activeSource ? { citySource: activeSource } : {}),
+      ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
+      ...(activeCreator?.length ? { creator: activeCreator } : {}),
+      ...(activeCreditText ? { creditText: activeCreditText } : {}),
       ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
@@ -486,11 +503,14 @@ export function StudioApp(): ReactNode {
       return next;
     });
   }, [
+    activeCreator,
+    activeCreditText,
     activeDraftEntityId,
     activeDraftId,
     activeEntityId,
     activeEventId,
     activeSource,
+    activeWorkKind,
     attachedMedia,
     currentScope,
     bodyHtml,
@@ -710,6 +730,9 @@ export function StudioApp(): ReactNode {
       if (rec.citySource && rec.citySource.scope !== currentScope) return;
       const generation = ++draftGeneration.current;
       setActiveSource(rec.citySource);
+      setActiveWorkKind(rec.workKind ?? rec.citySource?.workKind);
+      setActiveCreator(rec.creator ?? rec.citySource?.creator);
+      setActiveCreditText(rec.creditText ?? rec.citySource?.creditText);
       if (rec.entityId) setActiveEntityId(rec.entityId);
       setClosedRunId("");
       setOverrides({});
@@ -809,7 +832,7 @@ export function StudioApp(): ReactNode {
           return next;
         });
       }
-      showToast(item.kind === "deck" ? t("studio.deckLoaded") : t("studio.chapterClipped"));
+      showToast(t("studio.chapterClipped"));
     },
     [activeSegmentIdx, citySession.cityHost, composerFormat, showToast, t],
   );
@@ -852,9 +875,30 @@ export function StudioApp(): ReactNode {
       targetFormat: "article" | "short" = "article",
       requestedDraft?: CityDraftSummary,
     ): Promise<void> => {
-      const matchedDraft = requestedDraft ?? findMatchingCityDraftForDeck(item, cityDrafts);
+      const matchedDraft =
+        requestedDraft && requestedDraft.workKind !== "replay"
+          ? requestedDraft
+          : findMatchingCityDraftForDeck(item, cityDrafts);
+      const importKind = resolveImportableWorkKind(item, matchedDraft);
+      if (!importKind) {
+        return;
+      }
 
-      if (item.kind === "deck" || (matchedDraft?.deckSections && matchedDraft.deckSections.length > 0)) {
+      const toastKey =
+        targetFormat === "short"
+          ? "studio.recapToThreadLoaded"
+          : importKind === "article"
+            ? "studio.articleLoaded"
+            : "studio.recapLoaded";
+
+      const useStructuredOrDeckHydration = Boolean(
+        (matchedDraft && hasStructuredCityArticle(matchedDraft)) ||
+          (matchedDraft?.deckSections && matchedDraft.deckSections.length > 0) ||
+          (matchedDraft?.deckArticles && Object.keys(matchedDraft.deckArticles).length > 0) ||
+          resolveDeckSlideFileRef(item, matchedDraft),
+      );
+
+      if (useStructuredOrDeckHydration) {
         const generation = ++draftGeneration.current;
         const converted = await convertDeckToManuscript({
           item,
@@ -873,10 +917,15 @@ export function StudioApp(): ReactNode {
         if (generation !== draftGeneration.current) return;
         const source = requestedDraft && cityDraftSource(requestedDraft, citySession);
         const resolvedEventId = item.eventId ?? matchedDraft?.eventId;
+        const resolvedCreator = requestedDraft?.creator ?? matchedDraft?.creator ?? item.creator;
+        const resolvedCreditText = requestedDraft?.creditText ?? matchedDraft?.creditText ?? item.creditText;
         const fresh: LocalDraftRecord = {
           id: `draft-${Date.now()}`,
           entityId: requestedDraft?.entityId ?? activeEntityId,
           ...(source ? { citySource: source } : {}),
+          workKind: importKind,
+          ...(resolvedCreator?.length ? { creator: resolvedCreator } : {}),
+          ...(resolvedCreditText ? { creditText: resolvedCreditText } : {}),
           ...(resolvedEventId ? { eventId: resolvedEventId } : {}),
           format: targetFormat,
           title: converted.title,
@@ -885,6 +934,8 @@ export function StudioApp(): ReactNode {
           plainText: converted.plainText,
           shortSegments: converted.shortSegments,
           sourceRefs: [...new Set([...converted.sourceRefs, ...(matchedDraft?.fromRefs ?? [])])],
+          coverCid: converted.coverMedia?.asset.cid ?? null,
+          media: converted.attachedMedia.map((m) => m.asset),
           ...(converted.coverMedia?.asset.fromRef ? { coverRef: converted.coverMedia.asset.fromRef } : {}),
           updatedAt: Date.now(),
         };
@@ -907,7 +958,7 @@ export function StudioApp(): ReactNode {
         setLightbox(null);
         openDraftRecord(fresh, true);
         const opened = draftGeneration.current;
-        showToast(t(targetFormat === "short" ? "studio.deckToThreadLoaded" : "studio.deckLoaded"));
+        showToast(t(toastKey));
         for (const m of converted.attachedMedia) {
           if (m.previewUrl.startsWith("http://") || m.previewUrl.startsWith("https://")) {
             void fetchCityThumbnail(m.asset.cid, m.asset.mime, 1280).then((blobUrl) => {
@@ -926,45 +977,23 @@ export function StudioApp(): ReactNode {
       }
 
       const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
-      const sections: string[] = [];
-      const plainParts: string[] = [];
-      if (item.inlineQuotes && item.inlineQuotes.length > 0) {
-        for (const q of item.inlineQuotes) {
-          const cite = [q.speaker, q.timeLabel].filter(Boolean).join(" · ");
-          sections.push(
-            `<blockquote><p>${escapeHtml(q.text)}${cite ? ` — ${escapeHtml(cite)}` : ""}</p></blockquote>`,
-          );
-          plainParts.push(q.text);
-        }
-      }
-      const sourceProse = matchedDraft?.plainText || item.excerpt || "";
-      if (sourceProse) {
-        const chunks = sourceProse
-          .split(/\n{2,}|[；;]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        for (const chunk of chunks) {
-          const colonIdx = chunk.search(/[:：]/);
-          if (colonIdx > 0 && colonIdx <= 14) {
-            const heading = chunk.slice(0, colonIdx).trim();
-            const rest = chunk.slice(colonIdx + 1).trim();
-            sections.push(`<h2>${escapeHtml(heading)}</h2><p>${escapeHtml(rest)}</p>`);
-          } else {
-            sections.push(`<p>${escapeHtml(chunk)}</p>`);
-          }
-          plainParts.push(chunk);
-        }
-      }
-      if (sections.length === 0) {
-        sections.push(`<p>${escapeHtml(cleanTitle)}</p>`);
-        plainParts.push(cleanTitle);
-      }
-      const html = `${sections.join("")}<p></p>`;
-      const plain = plainParts.join("\n\n");
+      const sourceProse = (matchedDraft?.plainText || item.excerpt || "").trim();
+      const plain = sourceProse || cleanTitle;
+      const { cleanHtml } = manuscriptToCleanHtml(plain, cleanTitle);
+      const html = cleanHtml ? `${cleanHtml}<p></p>` : `${plainToHtml(plain)}<p></p>`;
+      const plainParts = plain
+        .split(/\n{2,}/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const fallbackEventId = item.eventId ?? matchedDraft?.eventId;
+      const fallbackCreator = matchedDraft?.creator ?? item.creator;
+      const fallbackCreditText = matchedDraft?.creditText ?? item.creditText;
       const fresh: LocalDraftRecord = {
         id: `draft-${Date.now()}`,
         entityId: activeEntityId,
+        workKind: importKind,
+        ...(fallbackCreator?.length ? { creator: fallbackCreator } : {}),
+        ...(fallbackCreditText ? { creditText: fallbackCreditText } : {}),
         ...(fallbackEventId ? { eventId: fallbackEventId } : {}),
         format: targetFormat,
         title: cleanTitle,
@@ -972,7 +1001,7 @@ export function StudioApp(): ReactNode {
         bodyHtml: html,
         plainText: plain,
         shortSegments: plainParts.length > 0 ? plainParts.slice(0, 6) : [plain],
-        sourceRefs: [item.ref, ...(matchedDraft?.fromRefs ?? [])],
+        sourceRefs: [...new Set([item.ref, ...(matchedDraft?.fromRefs ?? [])])],
         updatedAt: Date.now(),
       };
       setLocalDrafts((prev) => {
@@ -989,13 +1018,16 @@ export function StudioApp(): ReactNode {
       if (item.asset && item.kind === "image") {
         await attachMaterialAsset(item, true);
       }
-      showToast(t("studio.deckLoaded"));
+      showToast(t(toastKey));
     },
     [activeEntityId, attachMaterialAsset, cityDrafts, citySession, openDraftRecord, showToast, t],
   );
 
   const handleOpenCityDraft = useCallback(
     (draft: CityDraftSummary): void => {
+      if (draft.workKind === "replay") {
+        return;
+      }
       const source = cityDraftSource(draft, citySession);
       if ((draft.edition || draft.lang) && !source) {
         showToast(t("studio.sourceUnavailable"));
@@ -1005,7 +1037,13 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
-      const content = draft.articleBlocks?.length ? cityArticleContent(draft) : undefined;
+      const content = hasStructuredCityArticle(draft) ? cityArticleContent(draft, draft.lang) : undefined;
+      const inferredDraftWorkKind =
+        draft.workKind ??
+        (() => {
+          const rk = resolveDraftWorkKind(draft);
+          return rk === "post" || rk === "thread" ? undefined : rk;
+        })();
       const saved = visibleDrafts.find((rec) => canReopenCityEdit(rec.citySource, draft, citySession));
       if (saved) {
         if (!saved.coverCid && content?.cover) {
@@ -1030,15 +1068,30 @@ export function StudioApp(): ReactNode {
         openDraftRecord(saved);
         return;
       }
-      if (!content && (draft.deckSections?.length || draft.origin === "archive-deck")) {
-        const matches = materials.filter((item) => item.kind === "deck" &&
-          (item.ref === draft.id || item.id === draft.id || draft.fromRefs?.includes(item.ref) || draft.fromRefs?.includes(item.id)));
-        const item: CityMaterialItem = matches.find((m) => m.ref === draft.id || m.id === draft.id) ??
+      const needsDocSlideRender = Boolean(
+        (draft.articleBlocks ?? []).some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length) ||
+          Object.values(draft.deckManuscripts ?? {}).some((ms) =>
+            ms.blocks.some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length),
+          ),
+      );
+      if ((!content && (draft.deckSections?.length || draft.origin === "archive-deck")) || needsDocSlideRender) {
+        const matches = materials.filter(
+          (item) =>
+            item.workKind !== "replay" &&
+            (item.workKind === "recap" || item.workKind === "article" || item.kind === "deck") &&
+            (item.ref === draft.id ||
+              item.id === draft.id ||
+              draft.fromRefs?.includes(item.ref) ||
+              draft.fromRefs?.includes(item.id)),
+        );
+        const item: CityMaterialItem =
+          matches.find((m) => m.ref === draft.id || m.id === draft.id) ??
           (matches.length === 1 ? matches[0] : undefined) ?? {
             id: draft.id,
             ref: draft.id,
             pool: "archive",
-            kind: "deck",
+            kind: "text",
+            workKind: draft.workKind === "article" ? "article" : "recap",
             title: draft.title,
             ...(draft.eventId ? { eventId: draft.eventId } : {}),
             excerpt: draft.lead,
@@ -1053,14 +1106,23 @@ export function StudioApp(): ReactNode {
       openDraftRecord({
         id: source ? "city-edit-" + crypto.randomUUID() : draft.id,
         ...(source ? { citySource: source } : {}),
+        ...(inferredDraftWorkKind ? { workKind: inferredDraftWorkKind } : {}),
+        ...(draft.creator?.length ? { creator: draft.creator } : {}),
+        ...(draft.creditText ? { creditText: draft.creditText } : {}),
         ...(targetEntityId ? { entityId: targetEntityId } : {}),
         ...(draft.eventId ? { eventId: draft.eventId } : {}),
         format: draft.format,
-        title: draft.title,
-        lead: draft.lead,
+        title: content?.title || draft.title,
+        lead: content?.lead || draft.lead,
         bodyHtml: content?.bodyHtml || plainToHtml(draft.plainText),
         plainText: draft.plainText,
-        shortSegments: [draft.plainText],
+        shortSegments:
+          draft.format === "short"
+            ? draft.plainText
+                .split(/\n{2,}/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [draft.plainText],
         sourceRefs: content?.sourceRefs ?? [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
         ...(content ? { media: content.assets, coverCid: content.cover?.cid ?? null } : {}),
         updatedAt: draft.updatedAt,
@@ -1075,7 +1137,11 @@ export function StudioApp(): ReactNode {
     if (!target || cityDrafts.length === 0) return;
     const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
     if (!pair) {
-      if (!target.draftId && target.eventId && cityDrafts.some((draft) => draft.eventId === target.eventId)) {
+      if (
+        !target.draftId &&
+        target.eventId &&
+        cityDrafts.some((draft) => draft.workKind !== "replay" && draft.eventId === target.eventId)
+      ) {
         pendingHandoffRef.current = null;
         setScreen("hub");
         setHubTab("drafts");
@@ -1182,16 +1248,41 @@ export function StudioApp(): ReactNode {
 
   const handleInsertRenderedSlide = useCallback(
     (asset: AssetRef, previewUrl: string, item: CityMaterialItem): void => {
-      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       const entry: AttachedMediaItem = { asset, previewUrl };
+      const imgHtml = `<img src="${escapeHtml(previewUrl)}" alt="${escapeHtml(asset.name)}" data-cid="${escapeHtml(asset.cid)}" /><p></p>`;
+      if (screen !== "editor") {
+        const fresh: LocalDraftRecord = {
+          ...makeBlankDraft(undefined, activeEntityId),
+          ...(item.eventId ? { eventId: item.eventId } : {}),
+          title: cleanMaterialTitle(item.title, ""),
+          bodyHtml: persistableBodyHtml(imgHtml),
+          sourceRefs: [item.ref],
+          coverCid: asset.cid,
+          media: [asset],
+          ...(asset.fromRef ? { coverRef: asset.fromRef } : {}),
+        };
+        setLocalDrafts((prev) => {
+          const next = [fresh, ...prev];
+          saveLocalDrafts(next);
+          return next;
+        });
+        setCoverMedia(entry);
+        setAttachedMedia([entry]);
+        setVideoMedia(null);
+        setOverrides({});
+        setLightbox(null);
+        openDraftRecord({ ...fresh, bodyHtml: imgHtml }, true);
+        showToast(t("studio.photoAdded"));
+        return;
+      }
+      setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       setAttachedMedia((prev) =>
         prev.some((m) => m.asset.cid === asset.cid) ? prev : [...prev, entry],
       );
       if (!coverMedia) {
         setCoverMedia(entry);
       }
-      if (screen === "editor" && composerFormat === "article") {
-        const imgHtml = `<img src="${escapeHtml(previewUrl)}" alt="${escapeHtml(asset.name)}" data-cid="${escapeHtml(asset.cid)}" /><p></p>`;
+      if (composerFormat === "article") {
         if (editorRef.current) {
           editorRef.current.chain().focus().insertContent(imgHtml).run();
         } else {
@@ -1200,7 +1291,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.photoAdded"));
     },
-    [composerFormat, coverMedia, screen, showToast, t],
+    [activeEntityId, composerFormat, coverMedia, openDraftRecord, screen, showToast, t],
   );
 
   const handleWriteWithItems = useCallback(
@@ -1503,6 +1594,9 @@ export function StudioApp(): ReactNode {
         draftId: activeCityDraftId ?? activeDraftId,
         ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
+        ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
+        ...(activeCreator?.length ? { creator: activeCreator } : {}),
+        ...(activeCreditText ? { creditText: activeCreditText } : {}),
         contentCid: `draft-${activeCityDraftId ?? activeDraftId}-${Date.now()}`,
         ...(canonical ? { canonicalSourceChannel: canonical } : {}),
         targets,
@@ -1522,8 +1616,11 @@ export function StudioApp(): ReactNode {
     },
     [
       activeCityDraftId,
+      activeCreator,
+      activeCreditText,
       cityDrafts,
       activeSource,
+      activeWorkKind,
       activeEntity,
       activeDraftEntityId,
       currentScope,
@@ -1568,6 +1665,9 @@ export function StudioApp(): ReactNode {
           ...(title.trim() ? { title: title.trim() } : {}),
           ...(activeEventId ? { eventId: activeEventId } : {}),
           ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
+          ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
+          ...(activeCreator?.length ? { creator: activeCreator } : {}),
+          ...(activeCreditText ? { creditText: activeCreditText } : {}),
           work: currentWork,
           overrides,
           matched: matchedSchedulable,
@@ -1589,7 +1689,10 @@ export function StudioApp(): ReactNode {
       }
     },
     [
+      activeCreator,
+      activeCreditText,
       activeEventId,
+      activeWorkKind,
       citySession,
       currentWork,
       matchedSchedulable,
@@ -1710,16 +1813,11 @@ export function StudioApp(): ReactNode {
   const drawerCategoryMaterials = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
     return materials.filter((item) => {
-      if (drawerAssetTab === "photos" && item.kind !== "image") return false;
-      if (drawerAssetTab === "decks" && item.kind !== "deck") return false;
-      if (drawerAssetTab === "audio" && item.kind !== "audio" && item.kind !== "video") return false;
-      if (drawerAssetTab === "notes" && item.kind !== "text" && item.kind !== "link" && item.kind !== "file") {
-        return false;
-      }
+      if (!matchesArchiveAssetTab(item, drawerAssetTab, cityDrafts)) return false;
       if (!q) return true;
       return `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase().includes(q);
     });
-  }, [drawerAssetTab, drawerQuery, materials]);
+  }, [cityDrafts, drawerAssetTab, drawerQuery, materials]);
 
   const drawerMaterials = useMemo(() => {
     return [...drawerCategoryMaterials]
@@ -1738,25 +1836,58 @@ export function StudioApp(): ReactNode {
 
   const localDraftItems: readonly LocalDraftListItem[] = useMemo(
     () =>
-      visibleDrafts.map((d) => ({
-        id: d.id,
-        ...(d.citySource ? { sourceDraftId: d.citySource.draftId, sourceRevision: d.citySource.revision } : {}),
-        ...(d.citySource?.edition ? { edition: d.citySource.edition } : {}),
-        ...(d.citySource?.lang ? { lang: d.citySource.lang } : {}),
-        ...(d.entityId ? { entityId: d.entityId } : {}),
-        ...(d.eventId ? { eventId: d.eventId } : {}),
-        format: d.format,
-        title: d.title,
-        lead: d.lead,
-        plainText: d.plainText,
-        segmentCount: d.shortSegments.filter((s) => s.trim().length > 0).length || 1,
-        fromRefs: d.sourceRefs,
-        updatedAt: d.updatedAt,
-      })),
+      visibleDrafts.map((d) => {
+        const wk = d.workKind ?? d.citySource?.workKind;
+        const cr = d.creator ?? d.citySource?.creator;
+        const ct = d.creditText ?? d.citySource?.creditText;
+        return {
+          id: d.id,
+          ...(d.citySource ? { sourceDraftId: d.citySource.draftId, sourceRevision: d.citySource.revision } : {}),
+          ...(d.citySource?.edition ? { edition: d.citySource.edition } : {}),
+          ...(d.citySource?.lang ? { lang: d.citySource.lang } : {}),
+          ...(wk ? { workKind: wk } : {}),
+          ...(cr && cr.length > 0 ? { creator: cr } : {}),
+          ...(ct ? { creditText: ct } : {}),
+          ...(d.entityId ? { entityId: d.entityId } : {}),
+          ...(d.eventId ? { eventId: d.eventId } : {}),
+          format: d.format,
+          title: d.title,
+          lead: d.lead,
+          plainText: d.plainText,
+          segmentCount: d.shortSegments.filter((s) => s.trim().length > 0).length || 1,
+          fromRefs: d.sourceRefs,
+          updatedAt: d.updatedAt,
+        };
+      }),
     [visibleDrafts],
   );
 
   const readMinutes = Math.max(1, Math.round(plainText.trim().length / 360));
+  const activeAttribution = useMemo(
+    () =>
+      formatCreatorAttribution(
+        {
+          ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
+          ...(activeCreator ? { creator: activeCreator } : {}),
+          ...(activeCreditText ? { creditText: activeCreditText } : {}),
+        },
+        locale,
+        { includeCreditText: false },
+      ),
+    [activeCreator, activeCreditText, activeWorkKind, locale],
+  );
+  const fullAttribution = useMemo(
+    () =>
+      formatCreatorAttribution(
+        {
+          ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
+          ...(activeCreator ? { creator: activeCreator } : {}),
+          ...(activeCreditText ? { creditText: activeCreditText } : {}),
+        },
+        locale,
+      ),
+    [activeCreator, activeCreditText, activeWorkKind, locale],
+  );
 
   return (
     <div>
@@ -1971,7 +2102,7 @@ export function StudioApp(): ReactNode {
               <div className="zp-seg" role="group">
                 {(
                   [
-                    ["article", t("studio.typeArticle")],
+                    ["article", activeWorkKind === "recap" ? t("kind.recap") : t("studio.typeArticle")],
                     ["short", t("studio.typeShort")],
                   ] as const
                 ).map(([fmt, label]) => (
@@ -2226,6 +2357,9 @@ export function StudioApp(): ReactNode {
                       <div className="zp-sub-author">
                         <span className="zp-av sm">{activeEntityName.slice(0, 2).toUpperCase() || "ZC"}</span>
                         <span className="zp-sub-author-name">{activeEntityName}</span>
+                        {activeAttribution ? (
+                          <span className="zp-sub-author-meta">· {activeAttribution}</span>
+                        ) : null}
                         <span className="zp-sub-author-meta">· {t("studio.readMinutes", { min: readMinutes })}</span>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -2312,7 +2446,9 @@ export function StudioApp(): ReactNode {
                                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                                   <span className="zp-thread-author">{activeEntityName}</span>
                                   <span className="zp-thread-step">
-                                    {idx + 1}/{shortSegments.length}
+                                    {shortSegments.length > 1
+                                      ? `${t("kind.thread")} · ${idx + 1}/${shortSegments.length}`
+                                      : t("kind.post")}
                                   </span>
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -2475,6 +2611,20 @@ export function StudioApp(): ReactNode {
                     </button>
                     <button
                       type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "recaps" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("recaps")}
+                    >
+                      {t("hub.catRecaps")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${drawerAssetTab === "articles" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("articles")}
+                    >
+                      {t("hub.catArticles")}
+                    </button>
+                    <button
+                      type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "photos" ? "on" : ""}`}
                       onClick={() => setDrawerAssetTab("photos")}
                     >
@@ -2482,8 +2632,8 @@ export function StudioApp(): ReactNode {
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${drawerAssetTab === "decks" ? "on" : ""}`}
-                      onClick={() => setDrawerAssetTab("decks")}
+                      className={`zp-uline-tab ${drawerAssetTab === "replays" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("replays")}
                     >
                       {t("hub.catDecks")}
                     </button>
@@ -2496,8 +2646,8 @@ export function StudioApp(): ReactNode {
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${drawerAssetTab === "notes" ? "on" : ""}`}
-                      onClick={() => setDrawerAssetTab("notes")}
+                      className={`zp-uline-tab ${drawerAssetTab === "text" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("text")}
                     >
                       {t("kind.text")}
                     </button>
@@ -2619,6 +2769,15 @@ export function StudioApp(): ReactNode {
                     </div>
                   </div>
                 </div>
+
+                {fullAttribution ? (
+                  <div className="zp-pset-section">
+                    <div className="zp-pset-label">{t("studio.settingsCreditsHead")}</div>
+                    <div style={{ fontSize: 13, lineHeight: 1.55, color: "var(--zp-ink-2)" }}>
+                      {fullAttribution}
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="zp-pset-section">
                   <div className="zp-pset-label">{t("studio.settingsEventHead")}</div>
