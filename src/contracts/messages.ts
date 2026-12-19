@@ -77,11 +77,23 @@ export type ExtensionRequest =
     }
   | { readonly type: "SKIP_TARGET"; readonly ref: DeliveryTargetRef }
   | { readonly type: "FOCUS_TARGET_TAB"; readonly ref: DeliveryTargetRef }
+  | { readonly type: "INSPECT_TARGET_TAB"; readonly ref: DeliveryTargetRef }
   | { readonly type: "CONFIRM_TARGET_PUBLISHED"; readonly ref: DeliveryTargetRef; readonly publishedUrl?: string }
   | { readonly type: "PAUSE_DELIVERY"; readonly runId: string }
   | { readonly type: "END_DELIVERY"; readonly runId: string }
   | { readonly type: "OPEN_CHANNEL_URL"; readonly url: string }
   | { readonly type: "GET_DELIVERIES" }
+  | {
+      readonly type: "OPEN_SIDEPANEL";
+      readonly articleLang?: string;
+      readonly eventId?: string;
+      readonly draftId?: string;
+      readonly draft?: CityDraftSummary;
+      readonly drafts?: readonly CityDraftSummary[];
+      readonly bundle?: CityBridgeBundle;
+      readonly clipText?: string;
+      readonly newDraft?: boolean;
+    }
   | {
       readonly type: "OPEN_STUDIO";
       readonly articleLang?: string;

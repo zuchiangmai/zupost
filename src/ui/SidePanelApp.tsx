@@ -1,10 +1,16 @@
-import { type ReactNode, useEffect, useState } from "react";
-import type { CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import type { CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
+import {
+  type ConnectedChannelAccount,
+  filterConnectedAccountsForEntity,
+  loadConnectedAccounts,
+} from "../core/channel-accounts.ts";
 import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import { FAMILY_SWITCH_URLS } from "../core/channel-settings.ts";
+import { buildSidePanelQuickJob } from "../core/draft-inspector.ts";
 import {
   articleSaveWait,
   currentTarget,
@@ -15,6 +21,7 @@ import {
   workTitle,
 } from "../core/delivery-run.ts";
 import {
+  consumeStudioHandoff,
   EMPTY_CITY_SESSION,
   fetchCityBridgeState,
   openChannelBrowserTab,
@@ -24,6 +31,7 @@ import {
   sendExtensionRequest,
   subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
+  subscribeStudioHandoffUpdates,
 } from "../core/pol-bridge.ts";
 import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
@@ -38,6 +46,13 @@ export function SidePanelApp(): ReactNode {
   const [pickedTarget, setPickedTarget] = useState<DeliveryTargetRef>();
   const [pickedRunId, setPickedRunId] = useState<string>("");
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
+  const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
+  const [focusedDraftId, setFocusedDraftId] = useState<string>("");
+  const [accounts, setAccounts] = useState<readonly ConnectedChannelAccount[]>(() => loadConnectedAccounts());
+  const [selectedAccountIds, setSelectedAccountIds] = useState<readonly string[]>(() =>
+    loadConnectedAccounts().map((a) => a.id),
+  );
+  const [preparingQuick, setPreparingQuick] = useState(false);
   const [materialCount, setMaterialCount] = useState<number>(0);
   const [cityConnected, setCityConnected] = useState(false);
   const [copiedId, setCopiedId] = useState<string>("");
@@ -52,6 +67,12 @@ export function SidePanelApp(): ReactNode {
       setRuns(nextRuns.filter((item) => canAccessDelivery(item.job, city.bundle.session)));
     }
     setCitySession(city.bundle.session);
+    setCityDrafts(city.bundle.drafts);
+    if (city.handoff?.draftId) {
+      setFocusedDraftId(city.handoff.draftId);
+      void consumeStudioHandoff(city.handoff.handoffId);
+    }
+    setAccounts(loadConnectedAccounts());
     setMaterialCount(city.bundle.materials.length);
     setCityConnected(city.connected);
   };
@@ -61,9 +82,17 @@ export function SidePanelApp(): ReactNode {
     const unsub = subscribeCityBridgeUpdates((bundle) => {
       setRuns((prev) => prev.filter((item) => canAccessDelivery(item.job, bundle.session)));
       setCitySession(bundle.session);
+      setCityDrafts(bundle.drafts);
       setMaterialCount(bundle.materials.length);
       setCityConnected(Boolean(bundle.session.viewerDid));
       setSyncNotice("");
+    });
+    const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      if (handoff.draftId) {
+        setFocusedDraftId(handoff.draftId);
+        void consumeStudioHandoff(handoff.handoffId);
+      }
+      void refresh();
     });
     const unsubSessions = subscribeChannelSessionChanges(() => {
       void refresh();
@@ -73,6 +102,7 @@ export function SidePanelApp(): ReactNode {
     }, 2500);
     return () => {
       unsub();
+      unsubHandoff();
       unsubSessions();
       clearInterval(timer);
     };
@@ -126,6 +156,48 @@ export function SidePanelApp(): ReactNode {
         ? t("city.syncedNow", { count: res.bundle.materials.length })
         : t("city.needTab"),
     );
+  };
+
+  const entityAccounts = useMemo(
+    () => filterConnectedAccountsForEntity(accounts, citySession.activeEntityId),
+    [accounts, citySession.activeEntityId],
+  );
+  const quickDraft = useMemo(
+    () => cityDrafts.find((d) => d.id === focusedDraftId) ?? cityDrafts[0],
+    [cityDrafts, focusedDraftId],
+  );
+  const pickedQuickAccounts = useMemo(
+    () => entityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
+    [entityAccounts, selectedAccountIds],
+  );
+  const toggleQuickAccount = (id: string): void => {
+    setSelectedAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const startQuickPrepare = async (): Promise<void> => {
+    if (!quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
+    setPreparingQuick(true);
+    try {
+      const channels = [...new Set(pickedQuickAccounts.map((a) => a.defaultChannel))];
+      const granted = await requestChannelHostPermissions(channels);
+      if (!granted) {
+        setSyncNotice(t("dist.permDeclined"));
+        return;
+      }
+      const job = await buildSidePanelQuickJob({
+        drafts: cityDrafts,
+        draftId: quickDraft.id,
+        session: citySession,
+        accounts: pickedQuickAccounts,
+      });
+      if (!job) return;
+      const nextRuns = await requestDeliveries({ type: "START_DELIVERY", job });
+      if (nextRuns) {
+        setRuns(nextRuns);
+        setPickedRunId(job.jobId);
+      }
+    } finally {
+      setPreparingQuick(false);
+    }
   };
 
   const liveRuns = runs.filter((item) => !oldArticleQueue(item.job, citySession));
@@ -317,6 +389,49 @@ export function SidePanelApp(): ReactNode {
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {nextState?.state === "draft-ready" ? (
                   <>
+                    {nextState.inspection ? (
+                      <div
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 10,
+                          background: "var(--zp-bg-2, rgba(0,0,0,0.04))",
+                          fontSize: 12,
+                          color: "var(--zp-ink-2)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                          <span>
+                            {t("sp.auditSummary", {
+                              chars: nextState.inspection.domAudit.bodyChars,
+                              images: nextState.inspection.domAudit.imageCount,
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            className="zp-link-btn"
+                            style={{ minHeight: 24, padding: "0 4px", fontSize: 11.5 }}
+                            onClick={() => void update({ type: "INSPECT_TARGET_TAB", ref: refOf(next.id) })}
+                          >
+                            {t("sp.recheckTab")}
+                          </button>
+                        </div>
+                        {nextState.inspection.domAudit.warningText ? (
+                          <div role="alert" style={{ color: "var(--zp-clay, #b45309)", fontWeight: 600 }}>
+                            {nextState.inspection.domAudit.warningText}
+                          </div>
+                        ) : null}
+                        {nextState.inspection.screenshotDataUrl ? (
+                          <img
+                            src={nextState.inspection.screenshotDataUrl}
+                            alt={targetName(next)}
+                            style={{ width: "100%", borderRadius: 8, maxHeight: 150, objectFit: "cover" }}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       className="zp-cta"
@@ -490,6 +605,79 @@ export function SidePanelApp(): ReactNode {
           <button className="zp-cta" type="button" onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO" })}>
             {t("sp.openStudio")}
           </button>
+        </div>
+      ) : quickDraft ? (
+        <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 4 }}>
+            {t("sp.quickHead")}
+          </div>
+          <div style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 10 }}>
+            {quickDraft.title || t("studio.untitled")}
+          </div>
+          {cityDrafts.length > 1 ? (
+            <select
+              className="zp-pset-select"
+              style={{ width: "100%", marginBottom: 10 }}
+              value={quickDraft.id}
+              onChange={(ev) => setFocusedDraftId(ev.target.value)}
+            >
+              {cityDrafts.slice(0, 15).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.title || d.plainText.slice(0, 36) || d.id}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {entityAccounts.length === 0 ? (
+            <>
+              <div style={{ fontSize: 13, color: "var(--zp-ink-2)", marginBottom: 12 }}>
+                {t("sp.quickChannelsEmpty")}
+              </div>
+              <button
+                type="button"
+                className="zp-cta"
+                style={{ width: "100%" }}
+                onClick={() => void sendExtensionRequest({ type: "OPEN_STUDIO", draftId: quickDraft.id })}
+              >
+                {t("sp.quickSetupChannels")}
+              </button>
+            </>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {entityAccounts.map((acc) => {
+                const checked = selectedAccountIds.includes(acc.id);
+                return (
+                  <label
+                    key={acc.id}
+                    className="zp-sp-muted-row"
+                    style={{ cursor: "pointer", margin: 0, padding: "6px 8px", borderRadius: 8 }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleQuickAccount(acc.id)}
+                      />
+                      <ChannelBrandIcon familyOrChannel={acc.defaultChannel} size="sm" />
+                      <span>{acc.displayName || (acc.handle ? `@${acc.handle}` : acc.defaultChannel)}</span>
+                    </span>
+                    <span style={{ fontSize: 11.5, color: "var(--zp-ink-3)" }}>{acc.defaultChannel}</span>
+                  </label>
+                );
+              })}
+              <button
+                type="button"
+                className="zp-cta"
+                style={{ width: "100%", marginTop: 4 }}
+                disabled={pickedQuickAccounts.length === 0 || preparingQuick}
+                onClick={() => void startQuickPrepare()}
+              >
+                {preparingQuick
+                  ? t("dist.preparing")
+                  : t("sp.quickPrepare", { count: pickedQuickAccounts.length })}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>

@@ -7,8 +7,9 @@ import {
   parseOpenStudioBridgeMessage,
 } from "../src/core/city-bridge-parser.ts";
 
-import { cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
+import { cityScopeKey, canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
 import type { CityBridgeBundle } from "../src/contracts/composer.ts";
+import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
 
 export { parseDraft };
 
@@ -126,7 +127,8 @@ export default defineContentScript({
         return;
       }
 
-      if (msg.type === "ZUPOST_OPEN_STUDIO") {
+      if (msg.type === "ZUPOST_OPEN_STUDIO" || msg.type === "ZUPOST_OPEN_SIDEPANEL") {
+        const openType = msg.type === "ZUPOST_OPEN_SIDEPANEL" ? "OPEN_SIDEPANEL" : "OPEN_STUDIO";
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
@@ -149,12 +151,12 @@ export default defineContentScript({
             current = incoming;
           }
         }
-        if ((parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
+        if (openType === "OPEN_STUDIO" && (parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
         const approved = current?.drafts.find(item => item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
         safeSend({
-          type: "OPEN_STUDIO",
+          type: openType,
           ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
@@ -185,6 +187,26 @@ export default defineContentScript({
       sendResponse: (response?: unknown) => void,
     ): boolean => {
       if (!isRecord(rawMsg) || typeof rawMsg.type !== "string") return false;
+      if (rawMsg.type === "CITY_PUSH_DELIVERY_STATUS" && Array.isArray(rawMsg.runs)) {
+        if (!current?.session || !cityScopeKey(current.session)) {
+          safeRespond(sendResponse, { ok: false });
+          return false;
+        }
+        const scoped = (rawMsg.runs as readonly ActiveDeliveryRun[]).filter((run) =>
+          isRecord(run) && isRecord(run.job) && canAccessDelivery(run.job, current?.session),
+        );
+        window.postMessage(
+          {
+            channel: BRIDGE_CHANNEL,
+            direction: "from-extension",
+            type: "ZUPOST_DELIVERY_STATUS",
+            payload: { runs: scoped },
+          },
+          window.location.origin,
+        );
+        safeRespond(sendResponse, { ok: true });
+        return false;
+      }
       if (rawMsg.type === "CITY_PULL_STATE") {
         window.postMessage(
           {

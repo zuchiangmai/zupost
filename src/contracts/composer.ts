@@ -467,6 +467,24 @@ export interface DeliveryWait {
   readonly handle?: string;
 }
 
+export interface DraftDomAudit {
+  readonly titleText: string;
+  readonly bodyChars: number;
+  readonly imageCount: number;
+  readonly hasRichBlocks: boolean;
+  readonly warningText?: string;
+}
+
+export interface DraftInspectionSnapshot {
+  readonly channel: ChannelId;
+  readonly draftId: string;
+  readonly draftUrl: string;
+  readonly activeHandle?: string;
+  readonly capturedAt: number;
+  readonly screenshotDataUrl?: string;
+  readonly domAudit: DraftDomAudit;
+}
+
 export type ChannelRunState =
   | { readonly state: "queued"; readonly waitingOn?: DeliveryWait; readonly draftUrl?: string; readonly tabId?: number }
   | { readonly state: "running"; readonly uploaded: number; readonly total: number; readonly tabId?: number; readonly draftUrl?: string }
@@ -476,6 +494,7 @@ export type ChannelRunState =
       readonly tabId?: number;
       readonly activeHandle?: string;
       readonly composerDigest?: string;
+      readonly inspection?: DraftInspectionSnapshot;
     }
   | { readonly state: "published"; readonly publishedUrl: string; readonly noteKey?: string; readonly activeHandle?: string }
   | { readonly state: "skipped" }
@@ -486,6 +505,7 @@ export type ChannelRunState =
       readonly detail: string;
       readonly tabId?: number;
       readonly activeHandle?: string;
+      readonly inspection?: DraftInspectionSnapshot;
     };
 
 export interface UpsertReceiptRequest {
