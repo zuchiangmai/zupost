@@ -1,0 +1,200 @@
+import type {
+  ChannelId,
+  CityDraftSummary,
+  CityIdentitySession,
+  DeliveryTarget,
+  DraftDomAudit,
+  DraftInspectionSnapshot,
+  PublishJob,
+} from "../contracts/composer.ts";
+import type { ConnectedChannelAccount } from "./channel-accounts.ts";
+import { hasStructuredCityArticle } from "./city-article.ts";
+import { buildVenuePublishJob, hydrateVenueDraftPair, resolveVenueDraftPair } from "./format-engine.ts";
+import { prepareSlideImages } from "./recap-media.ts";
+
+export function probeFilledComposerMainWorld(): DraftDomAudit {
+  const norm = (s: string | null | undefined): string => (s ?? "").replace(/\s+/g, " ").trim();
+  const readInputVal = (node: Element | null | undefined): string => {
+    if (!node) return "";
+    if ("value" in node && typeof node.value === "string") return norm(node.value);
+    return norm(node.textContent);
+  };
+
+  let titleText = "";
+  const titleCandidates = document.querySelectorAll(
+    "textarea#post-title, textarea[placeholder*='Title' i], textarea[placeholder*='标题'], textarea[name='Article Title'], input[placeholder*='Title' i], h3[data-testid='editorTitleParagraph'], h1[contenteditable='true']",
+  );
+  for (const node of titleCandidates) {
+    const val = readInputVal(node);
+    if (val) {
+      titleText = val;
+      break;
+    }
+  }
+  if (!titleText) {
+    const redditTitle =
+      document.querySelector('post-composer-title[name="title"]')?.shadowRoot?.querySelector("textarea") ??
+      document.querySelector("faceplate-textarea-input")?.shadowRoot?.querySelector('textarea[id="innerTextArea"]');
+    titleText = readInputVal(redditTitle);
+  }
+
+  const outlet = document.querySelector("div#interop-outlet");
+  const roots: Array<Document | ShadowRoot> =
+    outlet && outlet.shadowRoot ? [outlet.shadowRoot, document] : [document];
+
+  let bodyChars = 0;
+  let hasRichBlocks = false;
+  const seenEditors = new Set<Element>();
+
+  for (const root of roots) {
+    const editors = root.querySelectorAll(
+      '[data-testid^="tweetTextarea_"][contenteditable="true"], .x-article-editor[contenteditable="true"], [data-lexical-editor="true"][contenteditable="true"], .ProseMirror[contenteditable="true"], .ql-editor[contenteditable="true"], .public-DraftEditor-content[contenteditable="true"], div[contenteditable="true"], [role="dialog"] textarea',
+    );
+    for (const el of editors) {
+      if (seenEditors.has(el)) continue;
+      if (Array.from(seenEditors).some((prev) => prev.contains(el) || el.contains(prev))) continue;
+      if (el.matches("h1, h3[data-testid='editorTitleParagraph']")) continue;
+      seenEditors.add(el);
+      const txt =
+        el.tagName.toLowerCase() === "textarea" && "value" in el && typeof el.value === "string"
+          ? norm(el.value)
+          : norm((el as HTMLElement).innerText || el.textContent);
+      bodyChars += txt.length;
+      if (el.querySelector("h1, h2, h3, blockquote, strong, b, ul, ol, a")) {
+        hasRichBlocks = true;
+      }
+    }
+  }
+
+  const visualNodes = document.querySelectorAll(
+    'article img, main [data-lexical-decorator="true"] img, main figure img, .ProseMirror img, .DraftEditor-root img, [role="dialog"] [data-testid="attachments"] img, [role="dialog"] img[src^="blob:"], [role="dialog"] img[src^="data:"]',
+  );
+  const uniqueSrcs = new Set<string>();
+  for (const img of visualNodes) {
+    if (img.closest('[data-testid="SideNav_AccountSwitcher_Button"], nav, header')) continue;
+    const src = img.getAttribute("src") || ("src" in img && typeof img.src === "string" ? img.src : "");
+    if (src) uniqueSrcs.add(src);
+  }
+  if (outlet && outlet.shadowRoot) {
+    for (const img of outlet.shadowRoot.querySelectorAll("img")) {
+      const src = img.getAttribute("src") || ("src" in img && typeof img.src === "string" ? img.src : "");
+      if (src) uniqueSrcs.add(src);
+    }
+  }
+
+  let warningText = "";
+  for (const alertEl of document.querySelectorAll('[role="alert"], [data-testid="paywallScrim"], [data-testid="countdown-circle"]')) {
+    const txt = norm(alertEl.textContent);
+    if (txt && (/^-\d+$/.test(txt) || /limit|error|exceed|premium|failed|超|错误|上限/i.test(txt))) {
+      warningText = txt.slice(0, 200);
+      break;
+    }
+  }
+
+  return {
+    titleText: titleText.slice(0, 240),
+    bodyChars,
+    imageCount: uniqueSrcs.size,
+    hasRichBlocks,
+    ...(warningText ? { warningText } : {}),
+  };
+}
+
+export async function captureTabInspection(input: {
+  readonly tabId: number;
+  readonly channel: ChannelId;
+  readonly draftId: string;
+  readonly draftUrl: string;
+  readonly activeHandle?: string;
+  readonly downscaleDataUrl?: (dataUrl: string) => Promise<string | undefined>;
+}): Promise<DraftInspectionSnapshot | undefined> {
+  let domAudit: DraftDomAudit = {
+    titleText: "",
+    bodyChars: 0,
+    imageCount: 0,
+    hasRichBlocks: false,
+  };
+
+  if (chrome.scripting?.executeScript) {
+    const frames = await chrome.scripting
+      .executeScript({
+        target: { tabId: input.tabId },
+        world: "MAIN",
+        func: probeFilledComposerMainWorld,
+      })
+      .catch(() => undefined);
+    const hit = frames?.[0]?.result;
+    if (hit && typeof hit.bodyChars === "number") {
+      domAudit = hit;
+    }
+  }
+
+  let screenshotDataUrl: string | undefined;
+  if (chrome.tabs?.get && chrome.tabs?.captureVisibleTab) {
+    const tab = await chrome.tabs.get(input.tabId).catch(() => undefined);
+    if (tab?.active && tab.windowId !== undefined) {
+      const rawUrl = await chrome.tabs
+        .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 })
+        .catch(() => undefined);
+      if (typeof rawUrl === "string" && rawUrl.startsWith("data:image/")) {
+        screenshotDataUrl = input.downscaleDataUrl
+          ? ((await input.downscaleDataUrl(rawUrl).catch(() => undefined)) ?? rawUrl)
+          : rawUrl;
+      }
+    }
+  }
+
+  return {
+    channel: input.channel,
+    draftId: input.draftId,
+    draftUrl: input.draftUrl,
+    ...(input.activeHandle ? { activeHandle: input.activeHandle } : {}),
+    capturedAt: Date.now(),
+    ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+    domAudit,
+  };
+}
+
+export async function buildSidePanelQuickJob(input: {
+  readonly drafts: readonly CityDraftSummary[];
+  readonly draftId: string;
+  readonly session: CityIdentitySession;
+  readonly accounts: readonly ConnectedChannelAccount[];
+}): Promise<PublishJob | null> {
+  const fallback = input.drafts.find((d) => d.workKind !== "replay");
+  const pair =
+    resolveVenueDraftPair(input.drafts, input.draftId) ??
+    (fallback ? resolveVenueDraftPair(input.drafts, fallback.id) : null);
+  if (!pair || input.accounts.length === 0) return null;
+
+  const hydrated = hydrateVenueDraftPair(pair);
+  const channels = [...new Set(input.accounts.map((acc) => acc.defaultChannel))];
+  const substackAcc = input.accounts.find((acc) => acc.familyId === "substack" && acc.subtarget);
+  const redditAcc = input.accounts.find((acc) => acc.familyId === "reddit" && acc.subtarget);
+
+  const baseJob = buildVenuePublishJob({
+    hydrated,
+    targets: channels,
+    session: input.session,
+    surface: "side-panel",
+    ...(substackAcc?.subtarget ? { substackPub: substackAcc.subtarget } : {}),
+    ...(redditAcc?.subtarget ? { redditSub: redditAcc.subtarget } : {}),
+  });
+
+  const targets: DeliveryTarget[] = input.accounts.map((acc) => ({
+    id: acc.id,
+    channel: acc.defaultChannel,
+    ...(acc.handle ? { expectedHandle: acc.handle } : {}),
+    ...(acc.subtarget ? { destinationSubtarget: acc.subtarget } : {}),
+  }));
+  const hasDirectXArticle = targets.some((t) => t.channel === "x-article");
+
+  const withTargets: PublishJob = {
+    ...baseJob,
+    work: pair.primary.format === "short" && !hasStructuredCityArticle(pair.primary) ? hydrated.deckShortWork : hydrated.articleWork,
+    targets,
+    ...(hasDirectXArticle ? { directXArticles: true } : {}),
+  };
+
+  return typeof Image === "function" ? prepareSlideImages(withTargets) : withTargets;
+}

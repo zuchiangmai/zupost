@@ -43,6 +43,7 @@ import {
 } from "../src/core/receipt-ledger.ts";
 import { oldArticleQueue } from "../src/core/x-draft-history.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
+import { captureTabInspection } from "../src/core/draft-inspector.ts";
 
 const STORAGE_DELIVERIES_KEY = "zupost_deliveries_v1";
 const STORAGE_CITY_KEY = "zupost_city_cache_v1";
@@ -409,6 +410,30 @@ function studioSender(sender?: chrome.runtime.MessageSender): boolean {
     sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("studio.html");
 }
 
+function extensionUiSender(sender?: chrome.runtime.MessageSender): boolean {
+  if (!sender?.id || sender.id !== chrome.runtime.id || sender.frameId !== 0) return false;
+  const page = sender.url?.split(/[?#]/)[0];
+  return page === chrome.runtime.getURL("studio.html") || page === chrome.runtime.getURL("sidepanel.html");
+}
+
+async function downscaleScreenshotDataUrl(dataUrl: string): Promise<string | undefined> {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return dataUrl;
+  const b64 = dataUrl.slice(comma + 1);
+  const rawBytes = base64ToBytes(b64);
+  const scaled = await downscaleImageBytes(rawBytes, "image/jpeg", 960);
+  return `data:${scaled.mime};base64,${bytesToBase64(scaled.bytes)}`;
+}
+
+async function broadcastRunsToCityTabs(runs: readonly ActiveDeliveryRun[]): Promise<void> {
+  if (!chrome.tabs?.query || !chrome.tabs?.sendMessage) return;
+  const tabs = await findCityTabs();
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    void chrome.tabs.sendMessage(tab.id, { type: "CITY_PUSH_DELIVERY_STATUS", runs }).catch(() => {});
+  }
+}
+
 async function saveXDraftOnCityTab(
   request: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>,
   sender?: chrome.runtime.MessageSender,
@@ -726,6 +751,14 @@ export default defineBackground(() => {
     saveRuns: async (runs) => {
       await chrome.storage.session?.set?.({ [STORAGE_DELIVERIES_KEY]: runs });
     },
+    captureInspection: async (input) =>
+      captureTabInspection({
+        ...input,
+        downscaleDataUrl: downscaleScreenshotDataUrl,
+      }),
+    onRunsChanged: (runs) => {
+      void broadcastRunsToCityTabs(runs).catch(() => {});
+    },
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
       if (localBytes) return localBytes;
@@ -812,7 +845,12 @@ export default defineBackground(() => {
   }
 
   async function handleRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
-    if (req.type === "BRIDGE_SYNC_CITY" || req.type === "OPEN_STUDIO" || req.type === "CONSUME_STUDIO_HANDOFF") {
+    if (
+      req.type === "BRIDGE_SYNC_CITY" ||
+      req.type === "OPEN_STUDIO" ||
+      req.type === "OPEN_SIDEPANEL" ||
+      req.type === "CONSUME_STUDIO_HANDOFF"
+    ) {
       const operation = writes.then(() => executeRequest(req, sender));
       writes = operation.then(() => {}, () => {});
       return operation;
@@ -831,6 +869,7 @@ export default defineBackground(() => {
       req.type === "CONFIRM_TARGET_PUBLISHED" ||
       req.type === "SKIP_TARGET" ||
       req.type === "FOCUS_TARGET_TAB" ||
+      req.type === "INSPECT_TARGET_TAB" ||
       req.type === "PAUSE_DELIVERY" ||
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
@@ -838,7 +877,7 @@ export default defineBackground(() => {
       if (req.type === "START_DELIVERY" && req.job.automatic) {
         return { ok: false, error: "Automatic delivery requires a verified city draft." };
       }
-      if (req.type === "START_DELIVERY" && req.job.directXArticles !== undefined && !studioSender(sender)) {
+      if (req.type === "START_DELIVERY" && req.job.directXArticles !== undefined && !extensionUiSender(sender)) {
         return { ok: false, error: "Select your browser accounts in ZuPost Studio." };
       }
       if (req.type === "GET_DELIVERIES") return { ok: true, runs: await runner.getRuns() };
@@ -897,6 +936,8 @@ export default defineBackground(() => {
         return { ok: true, runs: await runner.skipTarget(req.ref) };
       case "FOCUS_TARGET_TAB":
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "INSPECT_TARGET_TAB":
+        return { ok: true, runs: await runner.inspectTargetTab(req.ref) };
       case "CONFIRM_TARGET_PUBLISHED":
         return { ok: true, runs: await runner.confirmTargetPublished(req.ref, req.publishedUrl) };
       case "PAUSE_DELIVERY":
@@ -907,12 +948,27 @@ export default defineBackground(() => {
         const created = await chrome.tabs.create({ url: req.url, active: true });
         return { ok: true, openedTabId: created.id ?? -1 };
       }
+      case "OPEN_SIDEPANEL":
       case "OPEN_STUDIO": {
+        const isSidePanelOnly = req.type === "OPEN_SIDEPANEL";
+        if (isSidePanelOnly) {
+          const senderWinId = sender?.tab?.windowId;
+          if (senderWinId !== undefined) {
+            chrome.sidePanel?.open?.({ windowId: senderWinId }).catch(() => {});
+          } else {
+            const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+            const winId = activeTabs[0]?.windowId;
+            if (winId !== undefined) {
+              chrome.sidePanel?.open?.({ windowId: winId }).catch(() => {});
+            }
+          }
+        }
         const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
         if ((req.draftId || req.draft || req.drafts?.length || req.eventId) && !scope) {
           return { ok: false, error: "Reconnect the city account and open this draft again." };
         }
         await runOpenStudioHandoff(req, {
+          openStudioTab: !isSidePanelOnly,
           defaultSession: EMPTY_CITY_SESSION,
           studioBaseUrl: chrome.runtime.getURL("studio.html"),
           nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,

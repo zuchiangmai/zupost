@@ -424,6 +424,12 @@ export const MESSAGES = {
     "sp.endRun": "结束这次分发",
     "sp.copied": "已复制",
     "sp.emptyQueue": "打开工作台写稿并勾选平台，分发时会在这里单步引导。",
+    "sp.quickHead": "待准备草稿",
+    "sp.quickPrepare": "依次填好 {count} 个草稿",
+    "sp.quickChannelsEmpty": "先在工作台添加至少一个发布渠道。",
+    "sp.quickSetupChannels": "添加发布渠道",
+    "sp.auditSummary": "核对通过 · {chars} 字 · {images} 图",
+    "sp.recheckTab": "重新截图核对",
   },
   en: {
     "app.name": "ZuPost",
@@ -839,6 +845,12 @@ export const MESSAGES = {
     "sp.endRun": "End Delivery",
     "sp.copied": "Copied",
     "sp.emptyQueue": "Open Studio to write and choose channels. Step-by-step progress appears here.",
+    "sp.quickHead": "Ready to Prepare",
+    "sp.quickPrepare": "Prepare {count} Drafts",
+    "sp.quickChannelsEmpty": "Connect at least one channel in Studio first.",
+    "sp.quickSetupChannels": "Add Channels",
+    "sp.auditSummary": "Verified · {chars} chars · {images} images",
+    "sp.recheckTab": "Recheck Screenshot",
   },
 } as const;
 

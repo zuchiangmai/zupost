@@ -1054,6 +1054,7 @@ export interface StudioTabSummary {
 }
 
 export interface OpenStudioCoordinatorDeps {
+  readonly openStudioTab?: boolean;
   readonly defaultSession: CityIdentitySession;
   readonly studioBaseUrl: string;
   readonly nextHandoffId: () => string;
@@ -1127,6 +1128,10 @@ export async function runOpenStudioHandoff(
     ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
     ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
   });
+
+  if (deps.openStudioTab === false) {
+    return { fullUrl, handoff };
+  }
 
   const existingTabs = await deps.queryStudioTabs(`${deps.studioBaseUrl}*`);
   const hit = existingTabs.find((t) => t.id !== undefined);

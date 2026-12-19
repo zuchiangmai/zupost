@@ -4,6 +4,7 @@ import type {
   ChannelRunState,
   ComposerAdapter,
   DeliveryTarget,
+  DraftInspectionSnapshot,
   PublishJob,
   UpsertReceiptRequest,
 } from "../contracts/composer.ts";
@@ -255,6 +256,14 @@ export interface RunnerBridgeCallbacks {
   readonly readOriginalImage?: (tab: number, cid: string) => Promise<Uint8Array>;
   readonly stillCurrent?: (job: PublishJob) => Promise<boolean>;
   readonly canRun?: (job: PublishJob) => Promise<boolean>;
+  readonly captureInspection?: (input: {
+    readonly tabId: number;
+    readonly channel: ChannelId;
+    readonly draftId: string;
+    readonly draftUrl: string;
+    readonly activeHandle?: string;
+  }) => Promise<DraftInspectionSnapshot | undefined>;
+  readonly onRunsChanged?: (runs: readonly ActiveDeliveryRun[]) => void;
   readonly onReceipt: (
     req: UpsertReceiptRequest,
   ) => Promise<{ readonly noteKey: string; readonly receiptCount: number }>;
@@ -266,6 +275,8 @@ export interface RunnerBridgeCallbacks {
 export class SequentialRunner {
   private readonly readOriginalImage: RunnerBridgeCallbacks["readOriginalImage"];
   private readonly stillCurrent: RunnerBridgeCallbacks["stillCurrent"];
+  private readonly captureInspection: RunnerBridgeCallbacks["captureInspection"];
+  private readonly onRunsChanged: RunnerBridgeCallbacks["onRunsChanged"];
   private runs: readonly ActiveDeliveryRun[] = [];
   private pumping: Promise<void> | null = null;
   private activeTask: { ref: DeliveryTargetRef; controller: AbortController } | undefined;
@@ -282,6 +293,8 @@ export class SequentialRunner {
   constructor(callbacks: RunnerBridgeCallbacks) {
     this.readOriginalImage = callbacks.readOriginalImage;
     this.stillCurrent = callbacks.stillCurrent;
+    this.captureInspection = callbacks.captureInspection;
+    this.onRunsChanged = callbacks.onRunsChanged;
     this.onReceipt = callbacks.onReceipt;
     this.canRun = callbacks.canRun;
     this.readBlobBytes = callbacks.readBlobBytes;
@@ -740,6 +753,26 @@ export class SequentialRunner {
     return this.runs;
   }
 
+  async inspectTargetTab(ref: DeliveryTargetRef): Promise<readonly ActiveDeliveryRun[]> {
+    await this.focusTargetTab(ref);
+    const found = this.locate(ref);
+    if (!found || found.state?.state !== "draft-ready" || found.state.tabId === undefined || !this.captureInspection) {
+      return this.runs;
+    }
+    const inspection = await this.captureInspection({
+      tabId: found.state.tabId,
+      channel: found.target.channel,
+      draftId: found.run.job.draftId,
+      draftUrl: found.state.draftUrl,
+      ...(found.state.activeHandle ? { activeHandle: found.state.activeHandle } : {}),
+    }).catch(() => undefined);
+    const latest = this.locate(ref);
+    if (inspection && latest?.state?.state === "draft-ready") {
+      this.commit(patchTarget(this.runs, ref, { ...latest.state, inspection }));
+    }
+    return this.runs;
+  }
+
   async handleTabActivated(tabId: number): Promise<void> {
     await this.ready;
     const ref = findTargetByTab(this.runs, tabId);
@@ -855,6 +888,7 @@ export class SequentialRunner {
     if (this.saveRuns) {
       this.saving = this.saving.then(() => this.saveRuns?.(snapshot)).then(() => true, () => false);
     }
+    this.onRunsChanged?.(snapshot);
   }
 
   private locate(ref: DeliveryTargetRef):
@@ -1276,13 +1310,25 @@ export class SequentialRunner {
       const composerDigest = post ? await readXPostEditor(filling, res.draftUrl, expected ?? actual ?? "") : undefined;
       if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
       if (post && !composerDigest) throw new AdapterStopError("X did not keep this draft.", "dom-changed");
+      const finalDraftUrl = articleUrl ?? res.draftUrl;
+      const inspection = this.captureInspection
+        ? await this.captureInspection({
+            tabId: filling,
+            channel: target.channel,
+            draftId: job.draftId,
+            draftUrl: finalDraftUrl,
+            ...(res.activeHandle ? { activeHandle: res.activeHandle } : {}),
+          }).catch(() => undefined)
+        : undefined;
+      if (signal.aborted || this.locate(ref)?.state?.state !== "running") return;
       this.commit(
         patchTarget(this.runs, ref, {
           state: "draft-ready",
           ...(composerDigest ? { composerDigest } : {}),
-          draftUrl: articleUrl ?? res.draftUrl,
+          draftUrl: finalDraftUrl,
           tabId: filling,
           ...(res.activeHandle ? { activeHandle: res.activeHandle } : {}),
+          ...(inspection ? { inspection } : {}),
         }),
       );
     } catch (err) {
