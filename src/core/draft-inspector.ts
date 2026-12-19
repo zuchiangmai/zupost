@@ -8,6 +8,7 @@ import type {
   PublishJob,
 } from "../contracts/composer.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
+import { hasStructuredCityArticle } from "./city-article.ts";
 import { buildVenuePublishJob, hydrateVenueDraftPair, resolveVenueDraftPair } from "./format-engine.ts";
 import { prepareSlideImages } from "./recap-media.ts";
 
@@ -160,9 +161,10 @@ export async function buildSidePanelQuickJob(input: {
   readonly session: CityIdentitySession;
   readonly accounts: readonly ConnectedChannelAccount[];
 }): Promise<PublishJob | null> {
+  const fallback = input.drafts.find((d) => d.workKind !== "replay");
   const pair =
     resolveVenueDraftPair(input.drafts, input.draftId) ??
-    (input.drafts[0] ? resolveVenueDraftPair(input.drafts, input.drafts[0].id) : null);
+    (fallback ? resolveVenueDraftPair(input.drafts, fallback.id) : null);
   if (!pair || input.accounts.length === 0) return null;
 
   const hydrated = hydrateVenueDraftPair(pair);
@@ -189,7 +191,7 @@ export async function buildSidePanelQuickJob(input: {
 
   const withTargets: PublishJob = {
     ...baseJob,
-    work: pair.primary.format === "short" && !pair.primary.articleBlocks?.length ? hydrated.deckShortWork : hydrated.articleWork,
+    work: pair.primary.format === "short" && !hasStructuredCityArticle(pair.primary) ? hydrated.deckShortWork : hydrated.articleWork,
     targets,
     ...(hasDirectXArticle ? { directXArticles: true } : {}),
   };

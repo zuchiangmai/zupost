@@ -162,9 +162,13 @@ export function SidePanelApp(): ReactNode {
     () => filterConnectedAccountsForEntity(accounts, citySession.activeEntityId),
     [accounts, citySession.activeEntityId],
   );
+  const importableDrafts = useMemo(
+    () => cityDrafts.filter((d) => d.workKind !== "replay"),
+    [cityDrafts],
+  );
   const quickDraft = useMemo(
-    () => cityDrafts.find((d) => d.id === focusedDraftId) ?? cityDrafts[0],
-    [cityDrafts, focusedDraftId],
+    () => importableDrafts.find((d) => d.id === focusedDraftId) ?? importableDrafts[0],
+    [focusedDraftId, importableDrafts],
   );
   const pickedQuickAccounts = useMemo(
     () => entityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
@@ -614,14 +618,14 @@ export function SidePanelApp(): ReactNode {
           <div style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 10 }}>
             {quickDraft.title || t("studio.untitled")}
           </div>
-          {cityDrafts.length > 1 ? (
+          {importableDrafts.length > 1 ? (
             <select
               className="zp-pset-select"
               style={{ width: "100%", marginBottom: 10 }}
               value={quickDraft.id}
               onChange={(ev) => setFocusedDraftId(ev.target.value)}
             >
-              {cityDrafts.slice(0, 15).map((d) => (
+              {importableDrafts.slice(0, 15).map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.title || d.plainText.slice(0, 36) || d.id}
                 </option>
