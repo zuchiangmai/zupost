@@ -25,7 +25,11 @@ import {
 import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
-import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
+import {
+  type ArchiveAssetTab,
+  AssetGrid,
+  matchesArchiveAssetTab,
+} from "./AssetGrid.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { ChannelsModal } from "./ChannelsSettingsView.tsx";
@@ -511,21 +515,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
   const materialsForCategory = useMemo(() => {
     return materials.filter((item) => {
-      if (assetTab === "photos" && item.kind !== "image") return false;
-      if (assetTab === "decks" && (item.workKind ? item.workKind !== "replay" : item.kind !== "deck")) return false;
-      if (assetTab === "audio" && item.kind !== "audio" && item.kind !== "video") return false;
-      if (
-        assetTab === "notes" &&
-        item.kind !== "text" &&
-        item.kind !== "link" &&
-        item.kind !== "file" &&
-        item.workKind !== "recap" &&
-        item.workKind !== "article" &&
-        item.workKind !== "transcript" &&
-        item.workKind !== "text"
-      ) {
-        return false;
-      }
+      if (!matchesArchiveAssetTab(item, assetTab)) return false;
       if (q) {
         const hay = `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -956,6 +946,20 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                       onClick={() => setAssetTab("all")}
                     >
                       {t("hub.catAll")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${assetTab === "recaps" ? "on" : ""}`}
+                      onClick={() => setAssetTab("recaps")}
+                    >
+                      {t("hub.catRecaps")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`zp-uline-tab ${assetTab === "articles" ? "on" : ""}`}
+                      onClick={() => setAssetTab("articles")}
+                    >
+                      {t("hub.catArticles")}
                     </button>
                     <button
                       type="button"

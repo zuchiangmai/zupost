@@ -803,11 +803,16 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
     assert.ok(assetsNavBtn instanceof HTMLElement);
     assetsNavBtn.click();
 
-    const deckConvertBtn = await waitUntil(() => {
-      const btn = host.querySelector(".zp-mat-tile.kind-deck .zp-mat-quick-btn");
+    const recapImportBtn = await waitUntil(() => {
+      const btn = host.querySelector(".zp-mat-tile.work-recap .zp-mat-quick-btn");
       return btn instanceof HTMLElement ? btn : null;
     });
-    deckConvertBtn.click();
+    assert.equal(
+      host.querySelector(".zp-mat-tile.work-replay .zp-mat-quick-btn"),
+      null,
+      "Replay card never exposes a quick-convert-to-article button",
+    );
+    recapImportBtn.click();
 
     const deckEditor = await waitUntil(() => {
       const pm = host.querySelector(".ProseMirror");

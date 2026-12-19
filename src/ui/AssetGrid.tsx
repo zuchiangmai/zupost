@@ -4,6 +4,7 @@ import {
   collectDeckSlideImageMap,
   findMatchingCityDraftForDeck,
   resolveDeckSlideFileRef,
+  resolveImportableWorkKind,
   resolveSlideVisualUrl,
 } from "../core/deck-article.ts";
 import { cleanMaterialTitle } from "../core/material-usage.ts";
@@ -18,7 +19,39 @@ import {
   resolveMaterialKindMessageKey,
 } from "./i18n.ts";
 
-export type ArchiveAssetTab = "all" | "photos" | "decks" | "audio" | "notes";
+export type ArchiveAssetTab =
+  | "all"
+  | "recaps"
+  | "articles"
+  | "photos"
+  | "decks"
+  | "audio"
+  | "notes";
+
+export function matchesArchiveAssetTab(
+  item: CityMaterialItem,
+  tab: ArchiveAssetTab,
+): boolean {
+  if (tab === "all") return true;
+  if (tab === "recaps") return item.workKind === "recap";
+  if (tab === "articles") return item.workKind === "article";
+  if (tab === "photos") return item.kind === "image";
+  if (tab === "decks") return item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  if (tab === "audio") return item.kind === "audio" || item.kind === "video";
+  if (tab === "notes") {
+    if (item.workKind === "recap" || item.workKind === "article" || item.workKind === "replay") {
+      return false;
+    }
+    return (
+      item.kind === "text" ||
+      item.kind === "link" ||
+      item.kind === "file" ||
+      item.workKind === "transcript" ||
+      item.workKind === "text"
+    );
+  }
+  return true;
+}
 
 export interface AssetGridProps {
   readonly items: readonly CityMaterialItem[];
@@ -118,14 +151,17 @@ function MaterialBlockTile(props: {
 
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
+  const importWorkKind = resolveImportableWorkKind(item, matchedDraft);
+  const hasRichVisuals =
+    item.kind === "deck" || item.workKind === "recap" || item.workKind === "article";
 
   const slideImages = useMemo(
-    () => (item.kind === "deck" ? collectDeckSlideImageMap(item, matchedDraft) : new Map()),
-    [item, matchedDraft],
+    () => (hasRichVisuals ? collectDeckSlideImageMap(item, matchedDraft) : new Map()),
+    [hasRichVisuals, item, matchedDraft],
   );
   const docRef = useMemo(
-    () => (item.kind === "deck" ? resolveDeckSlideFileRef(item, matchedDraft) : undefined),
-    [item, matchedDraft],
+    () => (hasRichVisuals ? resolveDeckSlideFileRef(item, matchedDraft) : undefined),
+    [hasRichVisuals, item, matchedDraft],
   );
 
   useEffect(() => {
@@ -135,7 +171,7 @@ function MaterialBlockTile(props: {
       void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
         if (active && url) setThumb(url);
       });
-    } else if (item.kind === "deck") {
+    } else if (hasRichVisuals) {
       if (slideImages.size > 0) {
         void resolveSlideVisualUrl(1, slideImages, cityHost, 420).then((url) => {
           if (active && url) setThumb(url);
@@ -144,11 +180,18 @@ function MaterialBlockTile(props: {
         void resolveMaterialPreviewUrl(item, 420, cityHost).then((url) => {
           if (active && url) setThumb(url);
         });
-      } else if (docRef?.cid) {
-        const cacheCid = `deck-thumb-${docRef.cid}-p1`;
-        void readLocalMediaObjectUrl(cacheCid).then((url) => {
-          if (active && url) setThumb(url);
-        });
+      } else {
+        const draftImg = (matchedDraft?.assets ?? []).find((a) =>
+          a.mime.toLowerCase().startsWith("image/"),
+        );
+        if (draftImg && draftImg.source.kind === "url") {
+          setThumb(draftImg.source.url);
+        } else if (docRef?.cid) {
+          const cacheCid = `deck-thumb-${docRef.cid}-p1`;
+          void readLocalMediaObjectUrl(cacheCid).then((url) => {
+            if (active && url) setThumb(url);
+          });
+        }
       }
     } else if (item.thumbCid) {
       void resolveMaterialPreviewUrl(item, 360, cityHost).then((url) => {
@@ -158,7 +201,7 @@ function MaterialBlockTile(props: {
     return () => {
       active = false;
     };
-  }, [cityHost, docRef?.cid, docRef?.mime, item, slideImages]);
+  }, [cityHost, docRef?.cid, docRef?.mime, hasRichVisuals, item, matchedDraft?.assets, slideImages]);
 
   const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
   const isReplay = item.workKind ? item.workKind === "replay" : item.kind === "deck";
@@ -181,7 +224,7 @@ function MaterialBlockTile(props: {
   );
 
   const handleTileClick = (): void => {
-    if (editorInsertMode && item.kind !== "deck" && onDirectInsert) {
+    if (editorInsertMode && item.kind !== "deck" && !importWorkKind && onDirectInsert) {
       onDirectInsert();
       return;
     }
@@ -191,15 +234,11 @@ function MaterialBlockTile(props: {
   const locale = inferLocaleFromTranslator(t);
   const attribution = formatCreatorAttribution(item, locale, { includeCreditText: false });
   const metaParts = [attribution, item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
-  const canConvert =
-    item.kind === "deck" ||
-    item.workKind === "replay" ||
-    item.workKind === "recap" ||
-    item.workKind === "article";
+  const workClass = item.workKind ? ` work-${item.workKind}` : "";
 
   return (
     <div
-      className={`zp-mat-tile kind-${item.kind} ${pickNumber > 0 ? "picked" : ""} ${compact ? "compact" : ""}`}
+      className={`zp-mat-tile kind-${item.kind}${workClass} ${pickNumber > 0 ? "picked" : ""} ${compact ? "compact" : ""}`}
       role="button"
       tabIndex={0}
       onClick={handleTileClick}
@@ -248,7 +287,7 @@ function MaterialBlockTile(props: {
           </div>
         )}
 
-        <span className={`zp-mat-type-pill kind-${item.kind}`}>{kindBadgeText}</span>
+        <span className={`zp-mat-type-pill kind-${item.kind}${workClass}`}>{kindBadgeText}</span>
 
         {editorInsertMode ? (
           <button
@@ -284,7 +323,7 @@ function MaterialBlockTile(props: {
         <div className="zp-mat-title">{title}</div>
         <div className="zp-mat-foot">
           <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(item, t)}</span>
-          {!compact && canConvert && onQuickConvert ? (
+          {!compact && importWorkKind && onQuickConvert ? (
             <button
               type="button"
               className="zp-mat-quick-btn"
@@ -293,7 +332,7 @@ function MaterialBlockTile(props: {
                 onQuickConvert();
               }}
             >
-              {t("modal.toArticle")}
+              {t(importWorkKind === "article" ? "modal.importArticle" : "modal.importRecap")}
             </button>
           ) : null}
         </div>

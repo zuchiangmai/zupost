@@ -49,8 +49,15 @@ import {
   parseWorkKind,
 } from "../src/core/city-bridge-parser.ts";
 import { cityScopeKey } from "../src/core/city-scope.ts";
-import { convertDeckToManuscript, getDeckAvailableLangs } from "../src/core/deck-article.ts";
+import {
+  convertDeckToManuscript,
+  findMatchingCityDraftForDeck,
+  getDeckAvailableLangs,
+  resolveImportableWorkKind,
+} from "../src/core/deck-article.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
+import { filterRealCityDraftsForEntity } from "../src/core/entity-scope.ts";
+import { resolveVenueDraftPair } from "../src/core/format-engine.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 import { buildServerScheduleRequest, matchSchedulableTargets } from "../src/core/server-schedule.ts";
 import { ArticleImageNode } from "../src/ui/article-image.ts";
@@ -297,8 +304,15 @@ test("new pol payloads parse workKind, deckManuscripts, inline marks, and creato
   assert.match(enContent.bodyHtml, /<em>anchors<\/em>/);
   assert.match(enContent.bodyHtml, /<a href="https:\/\/zuchiangmai\.com\/study">full study<\/a>/);
 
+  assert.equal(
+    findMatchingCityDraftForDeck(bundle.materials[0]!, bundle.drafts),
+    undefined,
+    "Replay items must never match an article CityDraftSummary",
+  );
+  assert.equal(resolveImportableWorkKind(bundle.materials[0]!, recapDraft), undefined);
+
   const converted = await convertDeckToManuscript({
-    item: bundle.materials[0]!,
+    item: bundle.materials[1]!,
     matchedDraft: recapDraft,
     selectedLang: "zh-Hans",
   });
@@ -306,6 +320,111 @@ test("new pol payloads parse workKind, deckManuscripts, inline marks, and creato
   assert.equal(converted.coverMedia?.asset.cid, "cid-cover-photo");
   assert.match(converted.bodyHtml, /<strong>30 分钟<\/strong>/);
   assert.match(converted.bodyHtml, /<code>protocol_v2<\/code>/);
+
+  const recapWithDocSlides = parseMaterial({
+    id: "recap-doc-item",
+    ref: "deck:recap-doc-1",
+    pool: "archive",
+    kind: "text",
+    workKind: "recap",
+    title: "Glucose Curve Recap",
+    docAsset: {
+      cid: "cid-recap-doc-pdf",
+      name: "glucose.pdf",
+      mime: "application/pdf",
+      size: 2048,
+      source: { kind: "url", url: "/.well-known/pol-social/media/cid-recap-doc-pdf.pdf" },
+    },
+  });
+  assert.ok(recapWithDocSlides);
+  const recapDocDraft = parseDraft({
+    id: "recap-doc-1",
+    origin: "archive-deck",
+    format: "article",
+    workKind: "recap",
+    title: "Glucose Curve Recap",
+    lead: "Post-meal slope analysis.",
+    plainText: "",
+    fromRefs: ["recap-doc-1"],
+    assets: [
+      {
+        cid: "cid-room-uncaptioned",
+        name: "room.jpg",
+        mime: "image/jpeg",
+        size: 1024,
+        source: { kind: "url", url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+      },
+    ],
+    articleBlocks: [
+      { kind: "heading", level: 2, text: "Slope Findings" },
+      { kind: "paragraph", text: "Fiber first flattens post-meal spikes." },
+      { kind: "image", assetCids: ["cid-room-uncaptioned"] },
+      { kind: "image", slide: 2, caption: "Slide 2 Comparison" },
+    ],
+    updatedAt: 1700000700000,
+  });
+  assert.ok(recapDocDraft);
+  assert.equal(
+    findMatchingCityDraftForDeck(recapWithDocSlides, [recapDocDraft])?.id,
+    "recap-doc-1",
+    "findMatchingCityDraftForDeck supports legacy deck: prefix fallback for Recap items",
+  );
+  const renderedSlidePages: number[] = [];
+  const docSlideConverted = await convertDeckToManuscript({
+    item: recapWithDocSlides,
+    matchedDraft: recapDocDraft,
+    openedDeck: {
+      count: 4,
+      ratio: 9 / 16,
+      slideTexts: new Map(),
+      async drawToCanvas() {},
+      async renderSlideJpeg(page) {
+        renderedSlidePages.push(page);
+        return { bytes: new Uint8Array([255, 216, page, 217]), width: 1280, height: 720 };
+      },
+      close() {},
+    },
+  });
+  assert.deepEqual(renderedSlidePages, [2]);
+  assert.match(docSlideConverted.bodyHtml, /data-cid="cid-room-uncaptioned"/);
+  assert.doesNotMatch(docSlideConverted.bodyHtml, /data-cid="cid-room-uncaptioned"[^>]*data-caption=/);
+  assert.match(docSlideConverted.bodyHtml, /data-cid="deck-slide-recap-doc-item-p2"/);
+  assert.match(docSlideConverted.bodyHtml, /data-caption="Slide 2 Comparison"/);
+
+  const replayPseudoDraft = parseDraft({
+    id: "replay-pseudo-1",
+    format: "article",
+    workKind: "replay",
+    title: "Raw Replay",
+    lead: "",
+    plainText: "Raw transcript",
+    entityId: "city:zuchiangmai",
+    eventId: "ev-sleep",
+    updatedAt: 1700000800000,
+  });
+  assert.ok(replayPseudoDraft);
+  assert.equal(resolveVenueDraftPair([replayPseudoDraft], "replay-pseudo-1"), null);
+  assert.deepEqual(
+    filterRealCityDraftsForEntity({
+      drafts: [replayPseudoDraft],
+      materials: [],
+      activeEntity: {
+        id: "city:zuchiangmai",
+        kind: "city",
+        name: "ZuChiangMai",
+        expectedHandles: {},
+      },
+      allEntities: [
+        {
+          id: "city:zuchiangmai",
+          kind: "city",
+          name: "ZuChiangMai",
+          expectedHandles: {},
+        },
+      ],
+    }),
+    [],
+  );
 
   const articleDraft = bundle.drafts.find((d) => d.id === "draft-original-article");
   assert.ok(articleDraft);
@@ -616,6 +735,8 @@ test("workKind, creator, and creditText round-trip on ZUPOST_UPSERT_RECEIPT, ZUP
 });
 
 test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, Article, Transcript, Text, Post vs Thread, and Speaker/Editor/Author", () => {
+  assert.equal(MESSAGES.en["studio.story"], "Recap");
+  assert.equal(MESSAGES["zh-Hans"]["studio.story"], "整理稿");
   assert.equal(MESSAGES.en["studio.manuscript"], "Recap");
   assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "整理稿");
   assert.equal(MESSAGES.en["kind.text"], "Text");
@@ -813,6 +934,164 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       return el?.textContent?.includes("Thread") ? el : null;
     });
     assert.equal(multiStep.textContent?.trim(), "Thread · 1/2");
+
+    const backHubBtn = host.querySelector(".zp-bar .zp-ghost");
+    assert.ok(backHubBtn instanceof HTMLElement);
+    backHubBtn.click();
+
+    const assetsNavBtn = await wait(() => {
+      const navItems = Array.from(host.querySelectorAll(".zp-nav-item"));
+      return navItems[2] instanceof HTMLElement ? navItems[2] : null;
+    });
+    assetsNavBtn.click();
+
+    const tabButtons = await wait(() => {
+      const btns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
+      return btns.length >= 7 ? btns : null;
+    });
+    const tabLabels = tabButtons.map((b) => b.textContent?.trim() ?? "");
+    assert.deepEqual(tabLabels, [
+      "All",
+      "Recaps",
+      "Articles",
+      "Photos",
+      "Replays",
+      "Audio & Video",
+      "Text & Files",
+    ]);
+
+    const replayTileInAll = await wait(() => host.querySelector(".zp-mat-tile.work-replay"));
+    assert.equal(
+      replayTileInAll.querySelector(".zp-mat-quick-btn"),
+      null,
+      "Replay cards must have zero Convert/Import Article button",
+    );
+    replayTileInAll.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const replayModal = await wait(() => host.querySelector(".zp-replay-viewer-modal"));
+    const replayModalButtons = Array.from(replayModal.querySelectorAll("button")).map(
+      (b) => b.textContent?.trim() ?? "",
+    );
+    assert.equal(
+      replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入整理稿|导入文章/i.test(txt)),
+      false,
+      `Replay lightbox must have zero article import buttons, got ${JSON.stringify(replayModalButtons)}`,
+    );
+    assert.match(replayModal.textContent ?? "", /Dr\. Lin · 02:15/);
+    const closeReplayBtn = replayModal.querySelector('button[aria-label="Close"]');
+    assert.ok(closeReplayBtn instanceof HTMLElement);
+    closeReplayBtn.click();
+    await wait(() => (!host.querySelector(".zp-modal-scrim") ? true : null));
+
+    const textTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Text & Files");
+    assert.ok(textTabBtn instanceof HTMLElement);
+    textTabBtn.click();
+
+    const plainTextTiles = await wait(() => {
+      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
+      return tiles.length === 1 ? tiles : null;
+    });
+    assert.equal(plainTextTiles[0]?.classList.contains("work-recap"), false);
+    assert.equal(plainTextTiles[0]?.classList.contains("work-article"), false);
+    assert.equal(plainTextTiles[0]?.querySelector(".zp-mat-quick-btn"), null);
+
+    const articlesTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Articles");
+    assert.ok(articlesTabBtn instanceof HTMLElement);
+    articlesTabBtn.click();
+
+    const articleTile = await wait(() => {
+      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
+      return tiles.length === 1 && tiles[0]?.classList.contains("work-article") ? tiles[0] : null;
+    });
+    assert.equal(articleTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Article");
+    articleTile.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const articleReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
+    assert.match(articleReaderModal.textContent ?? "", /为什么单点数值会制造假警报/);
+    assert.match(articleReaderModal.textContent ?? "", /Author: Alice/);
+    const uncaptionedFig = articleReaderModal.querySelector("figure.zp-reader-figure");
+    assert.ok(uncaptionedFig, "Uncaptioned room photo renders inside figure");
+    assert.equal(
+      uncaptionedFig.querySelector("img")?.getAttribute("data-cid"),
+      "cid-p7",
+    );
+    assert.equal(
+      uncaptionedFig.querySelector("figcaption"),
+      null,
+      "Uncaptioned room photo must omit <figcaption>",
+    );
+    assert.equal(
+      articleReaderModal.querySelector(".zp-modal-actions .zp-cta")?.textContent?.trim(),
+      "Import Article",
+    );
+    const closeArticleBtn = articleReaderModal.querySelector('button[aria-label="Close"]');
+    assert.ok(closeArticleBtn instanceof HTMLElement);
+    closeArticleBtn.click();
+    await wait(() => (!host.querySelector(".zp-modal-scrim") ? true : null));
+
+    const recapsTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Recaps");
+    assert.ok(recapsTabBtn instanceof HTMLElement);
+    recapsTabBtn.click();
+
+    const recapTile = await wait(() => {
+      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
+      return tiles.length === 1 && tiles[0]?.classList.contains("work-recap") ? tiles[0] : null;
+    });
+    assert.equal(recapTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Recap");
+    recapTile.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const recapReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
+    assert.match(recapReaderModal.textContent ?? "", /Speaker: Dr\. Lin · Editor: Alice/);
+    assert.match(recapReaderModal.textContent ?? "", /Two-Hour Recovery Slope Comparison/);
+    const importRecapCta = recapReaderModal.querySelector(".zp-modal-actions .zp-cta");
+    assert.ok(importRecapCta instanceof HTMLElement);
+    assert.equal(importRecapCta.textContent?.trim(), "Import Recap");
+    importRecapCta.click();
+
+    const enToast = await wait(() => host.querySelector(".zp-toast"));
+    assert.equal(enToast.textContent?.trim(), "Imported Recap.");
+
+    const langToggleBtn = Array.from(host.querySelectorAll(".zp-bar .zp-ghost")).find(
+      (b) => b.textContent?.trim() === "中文",
+    );
+    assert.ok(langToggleBtn instanceof HTMLElement);
+    langToggleBtn.click();
+
+    const backHubZh = await wait(() => {
+      const btn = host.querySelector(".zp-bar .zp-ghost");
+      return btn?.textContent?.includes("工作台") && btn instanceof HTMLElement ? btn : null;
+    });
+    backHubZh.click();
+
+    const assetsNavZh = await wait(() => {
+      const navItems = Array.from(host.querySelectorAll(".zp-nav-item"));
+      return navItems[2] instanceof HTMLElement ? navItems[2] : null;
+    });
+    assetsNavZh.click();
+
+    const zhTabs = await wait(() => {
+      const btns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
+      return btns[1]?.textContent?.trim() === "整理稿" ? btns : null;
+    });
+    assert.deepEqual(
+      zhTabs.map((b) => b.textContent?.trim() ?? ""),
+      ["全部", "整理稿", "文章", "照片", "回放", "录音与视频", "文本与文件"],
+    );
+    const zhRecapsTab = zhTabs[1];
+    assert.ok(zhRecapsTab instanceof HTMLElement);
+    zhRecapsTab.click();
+
+    const zhQuickImport = await wait(() => {
+      const btn = host.querySelector(".zp-mat-tile.work-recap .zp-mat-quick-btn");
+      return btn instanceof HTMLElement && btn.textContent?.trim() === "导入整理稿" ? btn : null;
+    });
+    zhQuickImport.click();
+
+    const zhToast = await wait(() => {
+      const el = host.querySelector(".zp-toast");
+      return el?.textContent?.trim() === "已导入整理稿。" ? el : null;
+    });
+    assert.equal(zhToast.textContent?.trim(), "已导入整理稿。");
   } finally {
     root.unmount();
     await uiWin.happyDOM.close();

@@ -222,6 +222,7 @@ function deduplicateAssets(assets: readonly AssetRef[], excluded?: ReadonlySet<s
 }
 
 export function isIllustratedDeckDraft(draft: CityDraftSummary): boolean {
+  if (draft.workKind === "replay") return false;
   return draft.edition === "story" || draft.origin === "archive-deck" || Boolean(draft.deckSections?.length);
 }
 
@@ -248,10 +249,11 @@ function areCompanionDrafts(a: CityDraftSummary, b: CityDraftSummary): boolean {
 }
 
 export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): readonly VenueDraftPair[] {
-  if (drafts.length === 0) return [];
+  const eligible = drafts.filter((d) => d.workKind !== "replay");
+  if (eligible.length === 0) return [];
   const byId = new Map<string, CityDraftSummary>();
   const reverse = new Map<string, CityDraftSummary | null>();
-  for (const d of drafts) {
+  for (const d of eligible) {
     byId.set(d.id, d);
     if (d.pairedDraftId) reverse.set(d.pairedDraftId, reverse.has(d.pairedDraftId) ? null : d);
   }
@@ -259,7 +261,7 @@ export function groupVenueDraftPairs(drafts: readonly CityDraftSummary[]): reado
   const visited = new Set<string>();
   const pairs: VenueDraftPair[] = [];
 
-  for (const draft of drafts) {
+  for (const draft of eligible) {
     if (visited.has(draft.id)) continue;
 
     const candidate = draft.pairedDraftId ? byId.get(draft.pairedDraftId) : reverse.get(draft.id);
@@ -321,11 +323,12 @@ export function resolveVenueDraftPair(
   targetDraftId?: string,
   targetEventId?: string,
 ): VenueDraftPair | null {
-  const pairs = groupVenueDraftPairs(drafts);
+  const eligible = drafts.filter((d) => d.workKind !== "replay");
+  const pairs = groupVenueDraftPairs(eligible);
   if (pairs.length === 0) return null;
 
   if (targetDraftId) {
-    const cleanTarget = targetDraftId.startsWith("city:") && !drafts.some((d) => d.id === targetDraftId)
+    const cleanTarget = targetDraftId.startsWith("city:") && !eligible.some((d) => d.id === targetDraftId)
       ? targetDraftId.slice(5) : targetDraftId;
     const hit = pairs.find(
       (p) =>

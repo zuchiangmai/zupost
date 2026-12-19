@@ -197,8 +197,17 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
     if (!available.has(a.cid)) available.set(a.cid, a);
   }
 
+  const blocks = activeManuscript ? activeManuscript.blocks : (draft.articleBlocks ?? []);
+  const explicitBlockAssetCids = new Set<string>();
+  for (const b of blocks) {
+    for (const cid of b.assetCids ?? []) {
+      explicitBlockAssetCids.add(cid);
+    }
+  }
   const slideByPage = new Map<number, AssetRef>();
-  const draftImageAssets = (draft.assets ?? []).filter((a) => a.mime.toLowerCase().startsWith("image/"));
+  const draftImageAssets = (draft.assets ?? []).filter(
+    (a) => a.mime.toLowerCase().startsWith("image/") && !explicitBlockAssetCids.has(a.cid),
+  );
   for (let idx = 0; idx < draftImageAssets.length; idx += 1) {
     const asset = draftImageAssets[idx];
     if (asset) slideByPage.set(idx + 1, asset);
@@ -220,10 +229,9 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
         source: { kind: "url", url: "/.well-known/pol-social/media/" + sec.imageCid + ".jpg" },
       };
     if (!available.has(asset.cid)) available.set(asset.cid, asset);
-    if (!slideByPage.has(sec.slide)) slideByPage.set(sec.slide, asset);
+    slideByPage.set(sec.slide, asset);
   }
 
-  const blocks = activeManuscript ? activeManuscript.blocks : (draft.articleBlocks ?? []);
   const html: string[] = [];
   let cover: AssetRef | undefined;
   for (const block of blocks) {
@@ -261,7 +269,7 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
             cover = asset;
             continue;
           }
-          const caption = [block.caption, citation].filter(Boolean).join(" · ");
+          const caption = [block.caption?.trim(), citation].filter(Boolean).join(" · ");
           const attrs = {
             "data-cid": cid,
             "data-caption": caption,
