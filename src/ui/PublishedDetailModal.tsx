@@ -1,5 +1,9 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
+import type { CityDraftSummary, CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
+import {
+  findMatchingCityDraftForDeck,
+  resolveEffectiveMaterialWorkKind,
+} from "../core/deck-article.ts";
 import { platformToFamilyId } from "../core/entity-scope.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
@@ -69,11 +73,12 @@ export function MaterialThumbChip(props: {
 
 function ModalMaterialRowCard(props: {
   readonly item: CityMaterialItem;
+  readonly cityDrafts: readonly CityDraftSummary[];
   readonly cityHost: string;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onClick: () => void;
 }): ReactNode {
-  const { item, cityHost, t, onClick } = props;
+  const { item, cityDrafts, cityHost, t, onClick } = props;
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(item.title, t("studio.untitled"));
 
@@ -89,16 +94,29 @@ function ModalMaterialRowCard(props: {
   }, [cityHost, item]);
 
   const locale: Locale = t("lang.toggle") === "EN" ? "zh-Hans" : "en";
-  const baseKindLabel = t(resolveMaterialKindMessageKey(item));
-  const isReplay = item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
+  const effectiveWorkKind = resolveEffectiveMaterialWorkKind(item, matchedDraft);
+  const displayKindItem = effectiveWorkKind
+    ? { kind: item.kind, workKind: effectiveWorkKind }
+    : { kind: item.kind };
+  const baseKindLabel = t(resolveMaterialKindMessageKey(displayKindItem));
+  const isReplay = effectiveWorkKind ? effectiveWorkKind === "replay" : item.kind === "deck";
   const kindLabel = isReplay && item.deckPages ? `${baseKindLabel} · ${item.deckPages}p` : baseKindLabel;
-  const itemAttribution = formatCreatorAttribution(item, locale, { includeCreditText: false });
+  const itemAttribution = formatCreatorAttribution(
+    {
+      ...(effectiveWorkKind ? { workKind: effectiveWorkKind } : {}),
+      ...(item.creator ? { creator: item.creator } : {}),
+      ...(item.creditText ? { creditText: item.creditText } : {}),
+    },
+    locale,
+    { includeCreditText: false },
+  );
   const glyphLabel =
-    item.workKind === "recap"
+    effectiveWorkKind === "recap"
       ? "RECAP"
-      : item.workKind === "article"
+      : effectiveWorkKind === "article"
         ? "ARTICLE"
-        : item.workKind === "transcript"
+        : effectiveWorkKind === "transcript"
           ? "TRANSCRIPT"
           : isReplay
             ? "REPLAY"
@@ -155,6 +173,7 @@ function ModalMaterialRowCard(props: {
 
 export interface PublishedDetailModalProps {
   readonly note: CityPostedNote;
+  readonly cityDrafts?: readonly CityDraftSummary[];
   readonly cityHost?: string;
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
@@ -176,6 +195,7 @@ function formatFullDate(ts: number): string {
 export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNode {
   const {
     note,
+    cityDrafts = [],
     cityHost = "zuchiangmai.com",
     usedMaterials,
     t,
@@ -318,6 +338,7 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
                 <ModalMaterialRowCard
                   key={item.id}
                   item={item}
+                  cityDrafts={cityDrafts}
                   cityHost={cityHost}
                   t={t}
                   onClick={() => onInspectMaterial(item, usedMaterials)}

@@ -20,6 +20,7 @@ import {
   pickDefaultDeckLang,
   type ResolvedDeckChapter,
   resolveDeckSlideFileRef,
+  resolveEffectiveMaterialWorkKind,
   resolveImportableWorkKind,
   resolveSlideVisualUrl,
 } from "../core/deck-article.ts";
@@ -204,9 +205,10 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     [cityDrafts, item],
   );
   const importWorkKind = resolveImportableWorkKind(item, matchedDraft);
+  const effectiveWorkKind = resolveEffectiveMaterialWorkKind(item, matchedDraft);
   const isStructuredReader = importWorkKind === "recap" || importWorkKind === "article";
   const isReplayViewer =
-    !isStructuredReader && (item.workKind === "replay" || item.kind === "deck");
+    !isStructuredReader && (effectiveWorkKind === "replay" || item.kind === "deck");
   const usesSlideBundle = isStructuredReader || isReplayViewer;
 
   const availableLangs = useMemo(
@@ -296,9 +298,18 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
       ? item.eventTitle || formatDate(item.at) || t("hub.catPhotos")
       : t("studio.untitled"));
   const attributionSource = useMemo(() => {
-    const resolvedWk = activeManuscript?.workKind ?? matchedDraft?.workKind ?? importWorkKind ?? item.workKind;
-    const resolvedCr = activeManuscript?.creator ?? matchedDraft?.creator ?? item.creator;
-    const resolvedCt = activeManuscript?.creditText ?? matchedDraft?.creditText ?? item.creditText;
+    const resolvedWk =
+      activeManuscript?.workKind ??
+      (isStructuredReader ? matchedDraft?.workKind : undefined) ??
+      effectiveWorkKind;
+    const resolvedCr =
+      activeManuscript?.creator ??
+      (isStructuredReader ? matchedDraft?.creator : undefined) ??
+      item.creator;
+    const resolvedCt =
+      activeManuscript?.creditText ??
+      (isStructuredReader ? matchedDraft?.creditText : undefined) ??
+      item.creditText;
     return {
       ...(resolvedWk ? { workKind: resolvedWk } : {}),
       ...(resolvedCr ? { creator: resolvedCr } : {}),
@@ -308,17 +319,17 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     activeManuscript?.creator,
     activeManuscript?.creditText,
     activeManuscript?.workKind,
-    importWorkKind,
+    effectiveWorkKind,
+    isStructuredReader,
     item.creator,
     item.creditText,
-    item.workKind,
     matchedDraft?.creator,
     matchedDraft?.creditText,
     matchedDraft?.workKind,
   ]);
   const attribution = formatCreatorAttribution(attributionSource, locale) || item.authorName || "";
   const kindLabel = resolveMaterialKindLabel(
-    importWorkKind ? { kind: item.kind, workKind: importWorkKind } : item,
+    effectiveWorkKind ? { kind: item.kind, workKind: effectiveWorkKind } : { kind: item.kind },
     locale,
   );
   const isVisual = item.kind === "image" || Boolean(item.thumbCid);
@@ -437,7 +448,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
 
   const chapters = useMemo(
     () =>
-      usesSlideBundle
+      usesSlideBundle && activeBlocks.length === 0
         ? buildResolvedDeckChapters({
             item,
             ...(matchedDraft ? { matchedDraft } : {}),
@@ -446,7 +457,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
             ...(openedDeck ? { totalPages: openedDeck.count } : {}),
           })
         : [],
-    [item, matchedDraft, openedDeck, selectedLang, usesSlideBundle],
+    [activeBlocks.length, item, matchedDraft, openedDeck, selectedLang, usesSlideBundle],
   );
 
   useEffect(() => {

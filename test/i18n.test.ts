@@ -21,6 +21,7 @@ const BANNED_ZH_TERMS = [
   "转为文章",
   "载入回放",
   "回放提炼",
+  "幻灯片",
 ];
 const BANNED_EN_TERMS = [
   "Edited transcript",
@@ -32,6 +33,7 @@ const BANNED_EN_TERMS = [
   "Convert to Article",
   "Converted replay",
   "Convert Replay",
+  "Summary",
 ];
 
 test("every UI key has non-empty zh-Hans and en copy with zero banned or engineer-jargon terms", () => {
@@ -59,6 +61,13 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
   assert.equal(MESSAGES.en["studio.articleLoaded"], "Imported Article.");
   assert.equal(MESSAGES["zh-Hans"]["studio.recapToThreadLoaded"], "已将整理稿提炼为串推。");
   assert.equal(MESSAGES.en["studio.recapToThreadLoaded"], "Distilled Recap into thread.");
+  assert.equal(MESSAGES.en["studio.settingsSummaryHead"], "Subtitle & Lead");
+  assert.equal(MESSAGES["zh-Hans"]["modal.converting"], "提取课件页中…");
+  assert.equal(MESSAGES["zh-Hans"]["modal.loadingSlides"], "正在载入课件…");
+  assert.equal(
+    MESSAGES["zh-Hans"]["studio.editorPlaceholder"],
+    "开始写作，或从右侧素材库点击插入照片、课件与金句…",
+  );
 
   for (const key of enKeys) {
     const zh = MESSAGES["zh-Hans"][key];
@@ -103,4 +112,8 @@ test("detectInitialLocale supports both Chinese and English browser environments
   const zhLocale = JSON.parse(fs.readFileSync(zhLocalePath, "utf8")) as Record<string, { message: string }>;
   assert.deepEqual(Object.keys(enLocale).sort(), Object.keys(zhLocale).sort());
   assert.ok(enLocale.appDesc?.message && zhLocale.appDesc?.message);
+  assert.equal(
+    zhLocale.appDesc?.message,
+    "连接城邦身份与档案馆素材库的多平台文章与帖子创作分发扩展。",
+  );
 });

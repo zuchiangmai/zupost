@@ -95,9 +95,10 @@ import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/rec
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
 import { buildServerScheduleRequest, matchSchedulableTargets } from "../core/server-schedule.ts";
 import {
-  type ArchiveAssetTab,
   AssetGrid,
+  type CanonicalArchiveAssetTab,
   matchesArchiveAssetTab,
+  parseArchiveAssetTab,
 } from "./AssetGrid.tsx";
 import { AssetLightbox, type PreloadedDeckContext } from "./AssetLightbox.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
@@ -207,16 +208,8 @@ export function StudioApp(): ReactNode {
   const initialDraftQuery = initialQuery.get("draft") ?? undefined;
   const initialTabQuery = initialQuery.get("tab") ?? undefined;
   const initialCatQuery = initialQuery.get("cat");
-  const initialAssetCategory: ArchiveAssetTab | undefined =
-    initialCatQuery === "all" ||
-    initialCatQuery === "recaps" ||
-    initialCatQuery === "articles" ||
-    initialCatQuery === "photos" ||
-    initialCatQuery === "decks" ||
-    initialCatQuery === "audio" ||
-    initialCatQuery === "notes"
-      ? initialCatQuery
-      : undefined;
+  const initialAssetCategory: CanonicalArchiveAssetTab | undefined =
+    parseArchiveAssetTab(initialCatQuery);
   const initialOpenId = initialQuery.get("open") ?? undefined;
   const initialConvertId = initialQuery.get("convert") ?? undefined;
   const initialPanelQuery = initialQuery.get("panel");
@@ -236,7 +229,7 @@ export function StudioApp(): ReactNode {
     if (initialPanelQuery === "media") return "media";
     return null;
   });
-  const [drawerAssetTab, setDrawerAssetTab] = useState<ArchiveAssetTab>("all");
+  const [drawerAssetTab, setDrawerAssetTab] = useState<CanonicalArchiveAssetTab>("all");
   const [drawerQuery, setDrawerQuery] = useState("");
   const [drawerEventFilter, setDrawerEventFilter] = useState<string>("all");
   const [drawerDatePreset, setDrawerDatePreset] = useState<DatePreset>("all");
@@ -1820,11 +1813,11 @@ export function StudioApp(): ReactNode {
   const drawerCategoryMaterials = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
     return materials.filter((item) => {
-      if (!matchesArchiveAssetTab(item, drawerAssetTab)) return false;
+      if (!matchesArchiveAssetTab(item, drawerAssetTab, cityDrafts)) return false;
       if (!q) return true;
       return `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase().includes(q);
     });
-  }, [drawerAssetTab, drawerQuery, materials]);
+  }, [cityDrafts, drawerAssetTab, drawerQuery, materials]);
 
   const drawerMaterials = useMemo(() => {
     return [...drawerCategoryMaterials]
@@ -2639,8 +2632,8 @@ export function StudioApp(): ReactNode {
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${drawerAssetTab === "decks" ? "on" : ""}`}
-                      onClick={() => setDrawerAssetTab("decks")}
+                      className={`zp-uline-tab ${drawerAssetTab === "replays" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("replays")}
                     >
                       {t("hub.catDecks")}
                     </button>
@@ -2653,8 +2646,8 @@ export function StudioApp(): ReactNode {
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${drawerAssetTab === "notes" ? "on" : ""}`}
-                      onClick={() => setDrawerAssetTab("notes")}
+                      className={`zp-uline-tab ${drawerAssetTab === "text" ? "on" : ""}`}
+                      onClick={() => setDrawerAssetTab("text")}
                     >
                       {t("kind.text")}
                     </button>

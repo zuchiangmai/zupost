@@ -28,7 +28,9 @@ import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import {
   type ArchiveAssetTab,
   AssetGrid,
+  type CanonicalArchiveAssetTab,
   matchesArchiveAssetTab,
+  parseArchiveAssetTab,
 } from "./AssetGrid.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
@@ -308,7 +310,27 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   } = props;
 
   const [query, setQuery] = useState("");
-  const [assetTab, setAssetTab] = useState<ArchiveAssetTab>(initialAssetCategory ?? "all");
+  const [assetTab, setAssetTab] = useState<CanonicalArchiveAssetTab>(
+    () => parseArchiveAssetTab(initialAssetCategory) ?? "all",
+  );
+  const selectAssetTab = (next: CanonicalArchiveAssetTab): void => {
+    setAssetTab(next);
+    if (typeof window !== "undefined" && typeof window.history?.replaceState === "function") {
+      try {
+        const url = new URL(window.location.href);
+        if (url.protocol.startsWith("http") || url.protocol === "chrome-extension:") {
+          if (next === "all") {
+            url.searchParams.delete("cat");
+          } else {
+            url.searchParams.set("cat", next);
+          }
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+      } catch {
+        return;
+      }
+    }
+  };
   const [eventFilter, setEventFilter] = useState(initialEventId || "all");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
@@ -515,14 +537,14 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
   const materialsForCategory = useMemo(() => {
     return materials.filter((item) => {
-      if (!matchesArchiveAssetTab(item, assetTab)) return false;
+      if (!matchesArchiveAssetTab(item, assetTab, cityDrafts)) return false;
       if (q) {
         const hay = `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [assetTab, materials, q]);
+  }, [assetTab, cityDrafts, materials, q]);
 
   const filteredMaterials = useMemo(() => {
     return [...materialsForCategory]
@@ -942,50 +964,57 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                   <div className="zp-uline-tabs">
                     <button
                       type="button"
+                      data-cat="all"
                       className={`zp-uline-tab ${assetTab === "all" ? "on" : ""}`}
-                      onClick={() => setAssetTab("all")}
+                      onClick={() => selectAssetTab("all")}
                     >
                       {t("hub.catAll")}
                     </button>
                     <button
                       type="button"
+                      data-cat="recaps"
                       className={`zp-uline-tab ${assetTab === "recaps" ? "on" : ""}`}
-                      onClick={() => setAssetTab("recaps")}
+                      onClick={() => selectAssetTab("recaps")}
                     >
                       {t("hub.catRecaps")}
                     </button>
                     <button
                       type="button"
+                      data-cat="articles"
                       className={`zp-uline-tab ${assetTab === "articles" ? "on" : ""}`}
-                      onClick={() => setAssetTab("articles")}
+                      onClick={() => selectAssetTab("articles")}
                     >
                       {t("hub.catArticles")}
                     </button>
                     <button
                       type="button"
+                      data-cat="photos"
                       className={`zp-uline-tab ${assetTab === "photos" ? "on" : ""}`}
-                      onClick={() => setAssetTab("photos")}
+                      onClick={() => selectAssetTab("photos")}
                     >
                       {t("hub.catPhotos")}
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${assetTab === "decks" ? "on" : ""}`}
-                      onClick={() => setAssetTab("decks")}
+                      data-cat="replays"
+                      className={`zp-uline-tab ${assetTab === "replays" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("replays")}
                     >
                       {t("hub.catDecks")}
                     </button>
                     <button
                       type="button"
+                      data-cat="audio"
                       className={`zp-uline-tab ${assetTab === "audio" ? "on" : ""}`}
-                      onClick={() => setAssetTab("audio")}
+                      onClick={() => selectAssetTab("audio")}
                     >
                       {t("hub.catAudio")}
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${assetTab === "notes" ? "on" : ""}`}
-                      onClick={() => setAssetTab("notes")}
+                      data-cat="text"
+                      className={`zp-uline-tab ${assetTab === "text" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("text")}
                     >
                       {t("hub.catNotes")}
                     </button>
@@ -1044,6 +1073,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
       {detailNote ? (
         <PublishedDetailModal
           note={detailNote}
+          cityDrafts={cityDrafts}
           cityHost={session.cityHost}
           usedMaterials={(detailNote.fromRefs ?? [])
             .map((ref) => materialByRef.get(ref))

@@ -3,6 +3,7 @@ import type {
   CityDeckSection,
   CityDraftSummary,
   CityMaterialItem,
+  CityWorkKind,
 } from "../contracts/composer.ts";
 import {
   cityArticleContent,
@@ -150,28 +151,54 @@ function deriveLeadFromChapters(
   return explicit.slice(0, 420);
 }
 
+export function hasStructuredManuscriptData(draft?: CityDraftSummary): boolean {
+  if (!draft || draft.workKind === "replay") return false;
+  if (draft.articleBlocks && draft.articleBlocks.length > 0) return true;
+  if (
+    draft.deckManuscripts &&
+    Object.values(draft.deckManuscripts).some((ms) => ms.blocks.length > 0)
+  ) {
+    return true;
+  }
+  if (
+    draft.deckArticles &&
+    Object.values(draft.deckArticles).some((secs) => secs.length > 0)
+  ) {
+    return true;
+  }
+  if (draft.deckSections && draft.deckSections.length > 0) return true;
+  return false;
+}
+
 export function resolveImportableWorkKind(
   item: Pick<CityMaterialItem, "kind" | "workKind">,
   matchedDraft?: CityDraftSummary,
 ): "recap" | "article" | undefined {
   if (item.workKind === "replay") return undefined;
-  if (item.workKind === "recap") return "recap";
-  if (item.workKind === "article") return "article";
+  if (!hasStructuredManuscriptData(matchedDraft)) return undefined;
+  if (item.workKind === "article" || matchedDraft?.workKind === "article") {
+    return "article";
+  }
   if (
-    item.kind === "deck" &&
-    item.workKind === undefined &&
-    matchedDraft &&
-    matchedDraft.workKind !== "replay" &&
-    (matchedDraft.workKind === "recap" ||
-      matchedDraft.workKind === "article" ||
-      Boolean(matchedDraft.articleBlocks?.length) ||
-      Boolean(matchedDraft.deckManuscripts && Object.keys(matchedDraft.deckManuscripts).length > 0) ||
-      Boolean(matchedDraft.deckArticles && Object.keys(matchedDraft.deckArticles).length > 0) ||
-      Boolean(matchedDraft.deckSections?.length))
+    item.workKind === "recap" ||
+    matchedDraft?.workKind === "recap" ||
+    (item.kind === "deck" && item.workKind === undefined)
   ) {
-    return matchedDraft.workKind === "article" ? "article" : "recap";
+    return "recap";
   }
   return undefined;
+}
+
+export function resolveEffectiveMaterialWorkKind(
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
+  matchedDraft?: CityDraftSummary,
+): CityWorkKind | undefined {
+  const importKind = resolveImportableWorkKind(item, matchedDraft);
+  if (importKind) return importKind;
+  if (item.workKind === "recap" || item.workKind === "article") {
+    return item.kind === "text" ? "text" : undefined;
+  }
+  return item.workKind;
 }
 
 export function findMatchingCityDraftForDeck(
@@ -189,7 +216,7 @@ export function findMatchingCityDraftForDeck(
   const bareId = item.id.replace(/^deck:/, "");
   const scopeCandidates = cityDrafts.filter(
     (d) =>
-      d.workKind !== "replay" &&
+      hasStructuredManuscriptData(d) &&
       (!d.eventId || !item.eventId || d.eventId === item.eventId) &&
       !d.edition,
   );
@@ -210,14 +237,6 @@ export function findMatchingCityDraftForDeck(
   if (exact) return exact;
 
   const linked = archiveCandidates.filter((d) => {
-    const hasBody = Boolean(
-      d.articleBlocks?.length ||
-        (d.deckManuscripts && Object.keys(d.deckManuscripts).length > 0) ||
-        d.deckSections?.length ||
-        (d.deckArticles && Object.keys(d.deckArticles).length > 0) ||
-        d.origin === "archive-deck",
-    );
-    if (!hasBody) return false;
     const refs = d.fromRefs ?? [];
     return (
       refs.includes(item.ref) ||
@@ -552,6 +571,10 @@ export function buildResolvedDeckChapters(input: {
         ...(sec.imageMime ? { imageMime: sec.imageMime } : {}),
       };
     });
+  }
+
+  if (item.kind !== "deck" && item.workKind !== "replay") {
+    return [];
   }
 
   const fullPlain = (matchedDraft?.plainText ?? "").trim();

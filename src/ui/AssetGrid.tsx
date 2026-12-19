@@ -4,6 +4,7 @@ import {
   collectDeckSlideImageMap,
   findMatchingCityDraftForDeck,
   resolveDeckSlideFileRef,
+  resolveEffectiveMaterialWorkKind,
   resolveImportableWorkKind,
   resolveSlideVisualUrl,
 } from "../core/deck-article.ts";
@@ -19,27 +20,58 @@ import {
   resolveMaterialKindMessageKey,
 } from "./i18n.ts";
 
-export type ArchiveAssetTab =
+export type CanonicalArchiveAssetTab =
   | "all"
   | "recaps"
   | "articles"
   | "photos"
-  | "decks"
+  | "replays"
   | "audio"
-  | "notes";
+  | "text";
+
+export type ArchiveAssetTab = CanonicalArchiveAssetTab | "decks" | "notes";
+
+export function parseArchiveAssetTab(
+  raw: string | null | undefined,
+): CanonicalArchiveAssetTab | undefined {
+  if (
+    raw === "all" ||
+    raw === "recaps" ||
+    raw === "articles" ||
+    raw === "photos" ||
+    raw === "replays" ||
+    raw === "audio" ||
+    raw === "text"
+  ) {
+    return raw;
+  }
+  if (raw === "decks") return "replays";
+  if (raw === "notes") return "text";
+  return undefined;
+}
 
 export function matchesArchiveAssetTab(
   item: CityMaterialItem,
   tab: ArchiveAssetTab,
+  cityDrafts: readonly CityDraftSummary[] = [],
 ): boolean {
   if (tab === "all") return true;
-  if (tab === "recaps") return item.workKind === "recap";
-  if (tab === "articles") return item.workKind === "article";
+  const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
+  const importWorkKind = resolveImportableWorkKind(item, matchedDraft);
+  if (tab === "recaps") return importWorkKind === "recap";
+  if (tab === "articles") return importWorkKind === "article";
   if (tab === "photos") return item.kind === "image";
-  if (tab === "decks") return item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  if (tab === "replays" || tab === "decks") {
+    return item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  }
   if (tab === "audio") return item.kind === "audio" || item.kind === "video";
-  if (tab === "notes") {
-    if (item.workKind === "recap" || item.workKind === "article" || item.workKind === "replay") {
+  if (tab === "text" || tab === "notes") {
+    if (
+      importWorkKind === "recap" ||
+      importWorkKind === "article" ||
+      item.workKind === "replay" ||
+      item.kind === "deck"
+    ) {
       return false;
     }
     return (
@@ -152,8 +184,13 @@ function MaterialBlockTile(props: {
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
   const importWorkKind = resolveImportableWorkKind(item, matchedDraft);
+  const effectiveWorkKind = resolveEffectiveMaterialWorkKind(item, matchedDraft);
+  const displayKindItem = useMemo(
+    () => (effectiveWorkKind ? { kind: item.kind, workKind: effectiveWorkKind } : { kind: item.kind }),
+    [effectiveWorkKind, item.kind],
+  );
   const hasRichVisuals =
-    item.kind === "deck" || item.workKind === "recap" || item.workKind === "article";
+    item.kind === "deck" || importWorkKind === "recap" || importWorkKind === "article";
 
   const slideImages = useMemo(
     () => (hasRichVisuals ? collectDeckSlideImageMap(item, matchedDraft) : new Map()),
@@ -204,11 +241,11 @@ function MaterialBlockTile(props: {
   }, [cityHost, docRef?.cid, docRef?.mime, hasRichVisuals, item, matchedDraft?.assets, slideImages]);
 
   const pages = item.deckPages ?? (slideImages.size > 1 ? slideImages.size : undefined);
-  const isReplay = item.workKind ? item.workKind === "replay" : item.kind === "deck";
+  const isReplay = effectiveWorkKind ? effectiveWorkKind === "replay" : item.kind === "deck";
   const kindBadgeText =
     isReplay && pages
-      ? `${localizedKindLabel(item, t)} · ${pages}p`
-      : localizedKindLabel(item, t);
+      ? `${localizedKindLabel(displayKindItem, t)} · ${pages}p`
+      : localizedKindLabel(displayKindItem, t);
 
   const rawSnippet =
     item.inlineQuotes?.[0]?.text ||
@@ -232,9 +269,17 @@ function MaterialBlockTile(props: {
   };
 
   const locale = inferLocaleFromTranslator(t);
-  const attribution = formatCreatorAttribution(item, locale, { includeCreditText: false });
+  const attribution = formatCreatorAttribution(
+    {
+      ...(effectiveWorkKind ? { workKind: effectiveWorkKind } : {}),
+      ...(item.creator ? { creator: item.creator } : {}),
+      ...(item.creditText ? { creditText: item.creditText } : {}),
+    },
+    locale,
+    { includeCreditText: false },
+  );
   const metaParts = [attribution, item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
-  const workClass = item.workKind ? ` work-${item.workKind}` : "";
+  const workClass = effectiveWorkKind ? ` work-${effectiveWorkKind}` : "";
 
   return (
     <div
@@ -322,7 +367,7 @@ function MaterialBlockTile(props: {
       <div className="zp-mat-caption">
         <div className="zp-mat-title">{title}</div>
         <div className="zp-mat-foot">
-          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(item, t)}</span>
+          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(displayKindItem, t)}</span>
           {!compact && importWorkKind && onQuickConvert ? (
             <button
               type="button"

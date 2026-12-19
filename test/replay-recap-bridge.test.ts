@@ -50,9 +50,12 @@ import {
 } from "../src/core/city-bridge-parser.ts";
 import { cityScopeKey } from "../src/core/city-scope.ts";
 import {
+  buildResolvedDeckChapters,
   convertDeckToManuscript,
   findMatchingCityDraftForDeck,
   getDeckAvailableLangs,
+  hasStructuredManuscriptData,
+  resolveEffectiveMaterialWorkKind,
   resolveImportableWorkKind,
 } from "../src/core/deck-article.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
@@ -1100,5 +1103,300 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       if (desc) Object.defineProperty(globalThis, key, desc);
       else Reflect.deleteProperty(globalThis, key);
     }
+  }
+});
+
+test("plain-text items and live/report excerpts claiming workKind recap without structured blocks fall into Text & Files and never fabricate slide chapters", async () => {
+  const plainReportItem = parseMaterial({
+    id: "live-report-1",
+    ref: "arc:live-report-1",
+    pool: "archive",
+    kind: "text",
+    workKind: "recap",
+    title: "Evening Room Field Report",
+    eventId: "ev-longevity",
+    eventTitle: "长寿圆桌交流",
+    excerpt: "First 110-char observation from live/report without structured manuscript blocks; Second clause after semicolon.",
+  });
+  assert.ok(plainReportItem);
+
+  const plainReportDraft = parseDraft({
+    id: "arc:live-report-1",
+    origin: "archive-deck",
+    format: "article",
+    workKind: "recap",
+    title: "Evening Room Field Report",
+    lead: "Short plain excerpt",
+    plainText: "First plain paragraph from legacy from reference.\n\nSecond plain paragraph with zero structured blocks.",
+    eventId: "ev-longevity",
+    fromRefs: ["arc:take-1"],
+    mediaCount: 0,
+    updatedAt: 1700000900000,
+  });
+  assert.ok(plainReportDraft);
+
+  const barePlainArticleItem = parseMaterial({
+    id: "plain-article-claim",
+    ref: "arc:plain-article-claim",
+    pool: "archive",
+    kind: "text",
+    workKind: "article",
+    title: "Unstructured Text Claiming Article",
+    excerpt: "Plain text without blocks or publication sections.",
+  });
+  assert.ok(barePlainArticleItem);
+
+  assert.equal(hasStructuredManuscriptData(plainReportDraft), false);
+  assert.equal(
+    findMatchingCityDraftForDeck(plainReportItem, [plainReportDraft]),
+    undefined,
+    "Unstructured plain-text drafts must not match as importable Recap/Article manuscripts",
+  );
+  assert.equal(resolveImportableWorkKind(plainReportItem, undefined), undefined);
+  assert.equal(resolveImportableWorkKind(plainReportItem, plainReportDraft), undefined);
+  assert.equal(resolveImportableWorkKind(barePlainArticleItem, undefined), undefined);
+  assert.equal(resolveEffectiveMaterialWorkKind(plainReportItem, plainReportDraft), "text");
+  assert.equal(resolveEffectiveMaterialWorkKind(barePlainArticleItem, undefined), "text");
+
+  assert.deepEqual(
+    buildResolvedDeckChapters({ item: plainReportItem, matchedDraft: plainReportDraft }),
+    [],
+    "Plain-text items must never synthesize Slide 1 / Deck Overview headings or 00:00 / 01:30 timestamps",
+  );
+  assert.deepEqual(
+    buildResolvedDeckChapters({ item: plainReportItem }),
+    [],
+  );
+
+  const { matchesArchiveAssetTab } = await import("../src/ui/AssetGrid.tsx");
+  assert.equal(matchesArchiveAssetTab(plainReportItem, "recaps", [plainReportDraft]), false);
+  assert.equal(matchesArchiveAssetTab(plainReportItem, "articles", [plainReportDraft]), false);
+  assert.equal(matchesArchiveAssetTab(plainReportItem, "text", [plainReportDraft]), true);
+  assert.equal(matchesArchiveAssetTab(plainReportItem, "notes", [plainReportDraft]), true);
+  assert.equal(matchesArchiveAssetTab(barePlainArticleItem, "articles", []), false);
+  assert.equal(matchesArchiveAssetTab(barePlainArticleItem, "text", []), true);
+
+  const uiWin = new Window({ url: "http://127.0.0.1:19481/studio.html?lang=en" });
+  const domGlobals = {
+    window: uiWin,
+    document: uiWin.document,
+    navigator: uiWin.navigator,
+    location: uiWin.location,
+    localStorage: uiWin.localStorage,
+    HTMLElement: uiWin.HTMLElement,
+    Element: uiWin.Element,
+    Node: uiWin.Node,
+    Text: uiWin.Text,
+    Event: uiWin.Event,
+    MouseEvent: uiWin.MouseEvent,
+    KeyboardEvent: uiWin.KeyboardEvent,
+    getComputedStyle: uiWin.getComputedStyle.bind(uiWin),
+  };
+  const savedDescriptors = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [k, v] of Object.entries(domGlobals)) {
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  }
+  Reflect.deleteProperty(globalThis, "chrome");
+
+  const [{ createElement }, { createRoot }, { AssetGrid }, { AssetLightbox }, { formatMessage }] = await Promise.all([
+    import("react"),
+    import("react-dom/client"),
+    import("../src/ui/AssetGrid.tsx"),
+    import("../src/ui/AssetLightbox.tsx"),
+    import("../src/ui/i18n.ts"),
+  ]);
+  const t = (key: Parameters<typeof formatMessage>[1], vars?: Parameters<typeof formatMessage>[2]) =>
+    formatMessage("en", key, vars);
+  const host = globalThis.document.createElement("div");
+  globalThis.document.body.appendChild(host);
+  const root = createRoot(host);
+
+  const wait = async <T>(probe: () => T | null | undefined): Promise<T> => {
+    for (let i = 0; i < 40; i += 1) {
+      const hit = probe();
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("Timed out waiting for plain-text guard UI state");
+  };
+
+  try {
+    root.render(
+      createElement("div", null, [
+        createElement(AssetGrid, {
+          key: "grid",
+          items: [plainReportItem],
+          cityDrafts: [plainReportDraft],
+          compact: false,
+          assetTab: "text",
+          pickedIds: [],
+          t,
+          onOpenLightbox: () => {},
+          onTogglePick: () => {},
+          onQuickConvertToArticle: () => {},
+        }),
+        createElement(AssetLightbox, {
+          key: "lightbox",
+          locale: "en",
+          item: plainReportItem,
+          siblings: [plainReportItem],
+          cityDrafts: [plainReportDraft],
+          picked: false,
+          mode: "hub",
+          t,
+          onNavigate: () => {},
+          onClose: () => {},
+          onTogglePick: () => {},
+          onWriteWith: () => {},
+          onConvertToArticle: () => {},
+        }),
+      ]),
+    );
+
+    const tile = await wait(() => host.querySelector(".zp-mat-tile"));
+    assert.equal(tile.classList.contains("work-recap"), false);
+    assert.equal(tile.querySelector(".zp-mat-quick-btn"), null);
+    assert.equal(tile.querySelector(".zp-mat-type-pill")?.textContent?.trim(), "Text");
+
+    assert.equal(host.querySelector(".zp-recap-reader-modal"), null);
+    const modal = await wait(() => host.querySelector(".zp-modal-card"));
+    const modalText = modal.textContent ?? "";
+    assert.equal(modalText.includes("Slide 1"), false);
+    assert.equal(modalText.includes("Deck Overview"), false);
+    assert.equal(modalText.includes("00:00"), false);
+    assert.equal(modalText.includes("01:30"), false);
+    assert.equal(modalText.includes("Import Recap"), false);
+    assert.match(modalText, /Use in Post/);
+  } finally {
+    root.unmount();
+    await uiWin.happyDOM.close();
+    for (const key of [...Object.keys(domGlobals), "chrome"]) {
+      const desc = savedDescriptors[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("canonical ?cat=replays and ?cat=text deep-links work alongside legacy ?cat=decks and ?cat=notes aliases and WorkspaceHub emits canonical slugs", async () => {
+  const { parseArchiveAssetTab } = await import("../src/ui/AssetGrid.tsx");
+  assert.equal(parseArchiveAssetTab("replays"), "replays");
+  assert.equal(parseArchiveAssetTab("decks"), "replays");
+  assert.equal(parseArchiveAssetTab("text"), "text");
+  assert.equal(parseArchiveAssetTab("notes"), "text");
+  assert.equal(parseArchiveAssetTab("recaps"), "recaps");
+  assert.equal(parseArchiveAssetTab("articles"), "articles");
+  assert.equal(parseArchiveAssetTab("photos"), "photos");
+  assert.equal(parseArchiveAssetTab("audio"), "audio");
+  assert.equal(parseArchiveAssetTab("all"), "all");
+  assert.equal(parseArchiveAssetTab("invalid"), undefined);
+  const runAtUrl = async (
+    initialUrl: string,
+    inspect: (host: HTMLElement, win: Window, wait: <T>(probe: () => T | null | undefined) => Promise<T>) => Promise<void>,
+  ): Promise<void> => {
+    const uiWin = new Window({ url: initialUrl });
+    const domGlobals = {
+      window: uiWin,
+      document: uiWin.document,
+      navigator: uiWin.navigator,
+      location: uiWin.location,
+      history: uiWin.history,
+      localStorage: uiWin.localStorage,
+      HTMLElement: uiWin.HTMLElement,
+      HTMLInputElement: uiWin.HTMLInputElement,
+      HTMLTextAreaElement: uiWin.HTMLTextAreaElement,
+      HTMLButtonElement: uiWin.HTMLButtonElement,
+      HTMLAnchorElement: uiWin.HTMLAnchorElement,
+      Element: uiWin.Element,
+      Node: uiWin.Node,
+      Text: uiWin.Text,
+      DOMParser: uiWin.DOMParser,
+      MutationObserver: uiWin.MutationObserver,
+      Event: uiWin.Event,
+      CustomEvent: uiWin.CustomEvent,
+      MouseEvent: uiWin.MouseEvent,
+      KeyboardEvent: uiWin.KeyboardEvent,
+      ClipboardEvent: uiWin.ClipboardEvent,
+      DataTransfer: uiWin.DataTransfer,
+      getComputedStyle: uiWin.getComputedStyle.bind(uiWin),
+      requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    };
+    const savedDescriptors = Object.getOwnPropertyDescriptors(globalThis);
+    for (const [k, v] of Object.entries(domGlobals)) {
+      Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+    }
+    Reflect.deleteProperty(globalThis, "chrome");
+
+    const [{ createElement }, { createRoot }, { StudioApp }] = await Promise.all([
+      import("react"),
+      import("react-dom/client"),
+      import("../src/ui/StudioApp.tsx"),
+    ]);
+    const host = globalThis.document.createElement("div");
+    globalThis.document.body.appendChild(host);
+    const root = createRoot(host);
+    const wait = async <T>(probe: () => T | null | undefined): Promise<T> => {
+      for (let i = 0; i < 60; i += 1) {
+        const hit = probe();
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for Studio state at ${initialUrl}`);
+    };
+
+    try {
+      root.render(createElement(StudioApp));
+      await inspect(host, uiWin, wait);
+    } finally {
+      root.unmount();
+      await uiWin.happyDOM.close();
+      for (const key of [...Object.keys(domGlobals), "chrome"]) {
+        const desc = savedDescriptors[key];
+        if (desc) Object.defineProperty(globalThis, key, desc);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
+  };
+
+  for (const replaySlug of ["replays", "decks"]) {
+    await runAtUrl(`http://127.0.0.1:19481/studio.html?demo=1&lang=en&cat=${replaySlug}`, async (host, _win, wait) => {
+      const activeTab = await wait(() => host.querySelector(".zp-filter-bar .zp-uline-tab.on"));
+      assert.equal(activeTab.textContent?.trim(), "Replays");
+      const tiles = await wait(() => {
+        const list = Array.from(host.querySelectorAll(".zp-mat-tile"));
+        return list.length === 1 ? list : null;
+      });
+      assert.equal(tiles[0]?.classList.contains("work-replay"), true);
+    });
+  }
+
+  for (const textSlug of ["text", "notes"]) {
+    await runAtUrl(`http://127.0.0.1:19481/studio.html?demo=1&lang=en&cat=${textSlug}`, async (host, win, wait) => {
+      const activeTab = await wait(() => host.querySelector(".zp-filter-bar .zp-uline-tab.on"));
+      assert.equal(activeTab.textContent?.trim(), "Text & Files");
+      const tiles = await wait(() => {
+        const list = Array.from(host.querySelectorAll(".zp-mat-tile"));
+        return list.length === 1 ? list : null;
+      });
+      assert.equal(tiles[0]?.classList.contains("work-text"), true);
+
+      const tabBtns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
+      const replaysBtn = tabBtns.find((b) => b.textContent?.trim() === "Replays");
+      assert.ok(replaysBtn instanceof HTMLElement);
+      assert.equal(replaysBtn.getAttribute("data-cat"), "replays");
+      replaysBtn.click();
+      await wait(() =>
+        new URLSearchParams(win.location.search).get("cat") === "replays" ? true : null,
+      );
+
+      const textBtn = tabBtns.find((b) => b.textContent?.trim() === "Text & Files");
+      assert.ok(textBtn instanceof HTMLElement);
+      assert.equal(textBtn.getAttribute("data-cat"), "text");
+      textBtn.click();
+      await wait(() =>
+        new URLSearchParams(win.location.search).get("cat") === "text" ? true : null,
+      );
+    });
   }
 });
