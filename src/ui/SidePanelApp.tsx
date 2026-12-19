@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
@@ -29,6 +29,7 @@ import {
   refreshCityBridgeState,
   requestDeliveries,
   sendExtensionRequest,
+  startQuickDelivery,
   subscribeChannelSessionChanges,
   subscribeCityBridgeUpdates,
   subscribeStudioHandoffUpdates,
@@ -97,6 +98,12 @@ export function SidePanelApp(): ReactNode {
     const unsubSessions = subscribeChannelSessionChanges(() => {
       void refresh();
     });
+    const onStorage = (): void => {
+      setAccounts(loadConnectedAccounts());
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("storage", onStorage);
+    }
     const timer = setInterval(() => {
       void refresh();
     }, 2500);
@@ -104,13 +111,20 @@ export function SidePanelApp(): ReactNode {
       unsub();
       unsubHandoff();
       unsubSessions();
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("storage", onStorage);
+      }
       clearInterval(timer);
     };
   }, []);
 
   const update = async (req: ExtensionRequest): Promise<void> => {
-    const nextRuns = await requestDeliveries(req);
-    if (nextRuns) setRuns(nextRuns);
+    const res = await sendExtensionRequest(req);
+    if (res.ok && "runs" in res) {
+      setRuns(res.runs);
+    } else if (!res.ok) {
+      setSyncNotice(res.error);
+    }
   };
 
   const copyText = async (key: string, text: string): Promise<void> => {
@@ -149,6 +163,11 @@ export function SidePanelApp(): ReactNode {
       return;
     }
     setCitySession(res.bundle.session);
+    setCityDrafts(res.bundle.drafts);
+    if (res.handoff?.draftId) {
+      setFocusedDraftId(res.handoff.draftId);
+      void consumeStudioHandoff(res.handoff.handoffId);
+    }
     setMaterialCount(res.bundle.materials.length);
     setCityConnected(res.connected);
     setSyncNotice(
@@ -166,20 +185,44 @@ export function SidePanelApp(): ReactNode {
     () => cityDrafts.filter((d) => d.workKind !== "replay"),
     [cityDrafts],
   );
-  const quickDraft = useMemo(
-    () => importableDrafts.find((d) => d.id === focusedDraftId) ?? importableDrafts[0],
-    [focusedDraftId, importableDrafts],
-  );
+  const quickDraft = useMemo(() => {
+    if (!focusedDraftId) return importableDrafts[0];
+    return importableDrafts.find(
+      (d) => d.id === focusedDraftId || (focusedDraftId.startsWith("city:") && d.id === focusedDraftId.slice(5)),
+    );
+  }, [focusedDraftId, importableDrafts]);
+  const pendingFocusedDraft = Boolean(focusedDraftId && !quickDraft);
+  const selectableDrafts = useMemo(() => {
+    const top = importableDrafts.slice(0, 15);
+    if (!quickDraft || top.some((d) => d.id === quickDraft.id)) return top;
+    return [quickDraft, ...importableDrafts.slice(0, 14)];
+  }, [importableDrafts, quickDraft]);
   const pickedQuickAccounts = useMemo(
     () => entityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
     [entityAccounts, selectedAccountIds],
   );
+  const userToggledAccounts = useRef(false);
+  const prevEntityAccountCount = useRef<number>(entityAccounts.length);
+  useEffect(() => {
+    const prevCount = prevEntityAccountCount.current;
+    prevEntityAccountCount.current = entityAccounts.length;
+    if (
+      !userToggledAccounts.current &&
+      prevCount === 0 &&
+      entityAccounts.length > 0 &&
+      (selectedAccountIds.length === 0 || pickedQuickAccounts.length === 0)
+    ) {
+      setSelectedAccountIds((prev) => [...new Set([...prev, ...entityAccounts.map((a) => a.id)])]);
+    }
+  }, [entityAccounts, pickedQuickAccounts.length, selectedAccountIds.length]);
   const toggleQuickAccount = (id: string): void => {
+    userToggledAccounts.current = true;
     setSelectedAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
   const startQuickPrepare = async (): Promise<void> => {
     if (!quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
     setPreparingQuick(true);
+    setSyncNotice("");
     try {
       const channels = [...new Set(pickedQuickAccounts.map((a) => a.defaultChannel))];
       const granted = await requestChannelHostPermissions(channels);
@@ -193,12 +236,19 @@ export function SidePanelApp(): ReactNode {
         session: citySession,
         accounts: pickedQuickAccounts,
       });
-      if (!job) return;
-      const nextRuns = await requestDeliveries({ type: "START_DELIVERY", job });
-      if (nextRuns) {
-        setRuns(nextRuns);
-        setPickedRunId(job.jobId);
+      if (!job) {
+        setSyncNotice(t("dist.prepareFailed"));
+        return;
       }
+      const res = await startQuickDelivery(job);
+      if (!res.ok) {
+        setSyncNotice(res.error);
+        return;
+      }
+      setRuns(res.runs);
+      setPickedRunId(job.jobId);
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : t("dist.prepareFailed"));
     } finally {
       setPreparingQuick(false);
     }
@@ -292,6 +342,24 @@ export function SidePanelApp(): ReactNode {
           </button>
         </div>
       )}
+
+      {cityConnected && syncNotice ? (
+        <div
+          role="status"
+          className="zp-sp-notice"
+          style={{
+            marginTop: 8,
+            padding: "8px 11px",
+            borderRadius: 10,
+            background: "var(--zp-surface)",
+            color: "var(--zp-ink-2)",
+            fontSize: 12.5,
+            lineHeight: 1.45,
+          }}
+        >
+          {syncNotice}
+        </div>
+      ) : null}
 
       {run && (openRuns.length > 0 || allDone) ? (
         <div>
@@ -610,6 +678,38 @@ export function SidePanelApp(): ReactNode {
             {t("sp.openStudio")}
           </button>
         </div>
+      ) : pendingFocusedDraft ? (
+        <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 4 }}>
+            {t("sp.quickHead")}
+          </div>
+          <div style={{ fontSize: 14.5, fontWeight: 650, color: "var(--zp-ink-2)", marginBottom: 10 }}>
+            {t("city.syncing")}
+          </div>
+          {importableDrafts.length > 0 ? (
+            <select
+              className="zp-pset-select"
+              style={{ width: "100%", marginBottom: 10 }}
+              value={focusedDraftId}
+              onChange={(ev) => setFocusedDraftId(ev.target.value)}
+            >
+              <option value={focusedDraftId}>{t("city.syncing")}</option>
+              {importableDrafts.slice(0, 15).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.title || d.plainText.slice(0, 36) || d.id}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <button
+            type="button"
+            className="zp-ghost"
+            style={{ width: "100%" }}
+            onClick={() => void handleRefreshCity()}
+          >
+            {t("city.sync")}
+          </button>
+        </div>
       ) : quickDraft ? (
         <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>
           <div style={{ fontSize: 11.5, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 4 }}>
@@ -625,7 +725,7 @@ export function SidePanelApp(): ReactNode {
               value={quickDraft.id}
               onChange={(ev) => setFocusedDraftId(ev.target.value)}
             >
-              {importableDrafts.slice(0, 15).map((d) => (
+              {selectableDrafts.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.title || d.plainText.slice(0, 36) || d.id}
                 </option>

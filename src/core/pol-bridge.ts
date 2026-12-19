@@ -5,6 +5,7 @@ import type {
   CityIdentitySession,
   CityMaterialItem,
   EditorialSuggestRequest,
+  PublishJob,
   ServerScheduleRequest,
   ServerScheduleResult,
 } from "../contracts/composer.ts";
@@ -816,6 +817,17 @@ export async function requestDeliveries(
 ): Promise<readonly ActiveDeliveryRun[] | null> {
   const res = await sendExtensionRequest(req);
   return res.ok && "runs" in res ? res.runs : null;
+}
+
+export async function startQuickDelivery(job: PublishJob): Promise<
+  | { readonly ok: true; readonly runs: readonly ActiveDeliveryRun[] }
+  | { readonly ok: false; readonly error: string }
+> {
+  const res = await sendExtensionRequest({ type: "START_DELIVERY", job });
+  if (res.ok && "runs" in res) {
+    return { ok: true, runs: res.runs };
+  }
+  return { ok: false, error: !res.ok ? res.error : "Unable to prepare drafts." };
 }
 
 export async function schedulePostOnCityServer(req: ServerScheduleRequest): Promise<

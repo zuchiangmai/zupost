@@ -21,6 +21,7 @@ async function install() {
   let external: Handler | undefined;
   const chrome = {
     runtime: {
+      id: "fixture",
       onMessage: { addListener(fn: Handler) { listener = fn; } },
       onMessageExternal: { addListener(fn: Handler) { external = fn; } },
       onInstalled: noop, async sendMessage() {}, getManifest: () => ({}),
@@ -41,10 +42,10 @@ async function install() {
   };
   Object.defineProperty(globalThis, "chrome", { configurable: true, value: chrome });
   await background.main?.();
-  const send = (req: ExtensionRequest, fromSite = false) => new Promise<ExtensionResponse>((resolve) => {
+  const send = (req: ExtensionRequest, fromSite = false, sender: object = {}) => new Promise<ExtensionResponse>((resolve) => {
     const callback = fromSite ? external : listener;
     assert.ok(callback);
-    callback(req, {}, resolve);
+    callback(req, sender, resolve);
   });
   return { send, city, otherSession };
 }
@@ -77,6 +78,58 @@ test("runner commands only return the current viewer's runs and websites cannot 
   assert.deepEqual(paused.runs.map(({ job }) => job.authorDid), [city.session.viewerDid]);
   const external = await send({ type: "END_DELIVERY", runId: city.session.viewerDid }, true);
   assert.equal(external.ok, false);
+  const current = await send({ type: "GET_DELIVERIES" });
+  assert.ok(current.ok && "runs" in current);
+  assert.equal(current.runs.length, 1);
+});
+
+test("untrusted webpage senders cannot start directXArticles deliveries with side-panel surface", async () => {
+  const { send, city } = await install();
+  await send({ type: "BRIDGE_SYNC_CITY", ...city });
+  const spoofedStart: ExtensionRequest = {
+    type: "START_DELIVERY",
+    job: {
+      jobId: "spoof-sidepanel-direct",
+      origin: "extension",
+      surface: "side-panel",
+      directXArticles: true,
+      cityHost: city.session.cityHost,
+      ...(city.session.cityDid ? { cityDid: city.session.cityDid } : {}),
+      authorDid: city.session.viewerDid,
+      entityId: city.session.activeEntityId,
+      draftId: "draft-1",
+      contentCid: "cid-1",
+      targets: [{ id: "x::alice", channel: "x-article", expectedHandle: "@alice" }],
+      work: {
+        kind: "article",
+        title: "Spoofed",
+        cleanHtml: "<p>Spoofed</p>",
+        plainText: "Spoofed",
+        figures: [],
+        links: [],
+      },
+    },
+  };
+
+  const externalAttempt = await send(spoofedStart, true, {
+    url: "https://zuchiangmai.com/post",
+    origin: "https://zuchiangmai.com",
+  });
+  assert.equal(externalAttempt.ok, false);
+
+  for (const untrustedSender of [
+    {},
+    { id: "fixture", frameId: 0, url: "https://zuchiangmai.com/post", tab: { id: 7 } },
+    { id: "fixture", frameId: 1, url: "chrome-extension://fixture/sidepanel.html" },
+    { id: "other-ext", frameId: 0, url: "chrome-extension://fixture/sidepanel.html" },
+  ]) {
+    const res = await send(spoofedStart, false, untrustedSender);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.match(res.error, /Studio/);
+    }
+  }
+
   const current = await send({ type: "GET_DELIVERIES" });
   assert.ok(current.ok && "runs" in current);
   assert.equal(current.runs.length, 1);

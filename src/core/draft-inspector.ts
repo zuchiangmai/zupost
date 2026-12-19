@@ -161,10 +161,13 @@ export async function buildSidePanelQuickJob(input: {
   readonly session: CityIdentitySession;
   readonly accounts: readonly ConnectedChannelAccount[];
 }): Promise<PublishJob | null> {
-  const fallback = input.drafts.find((d) => d.workKind !== "replay");
-  const pair =
-    resolveVenueDraftPair(input.drafts, input.draftId) ??
-    (fallback ? resolveVenueDraftPair(input.drafts, fallback.id) : null);
+  const wantedId = input.draftId.trim();
+  const fallback = !wantedId ? input.drafts.find((d) => d.workKind !== "replay") : undefined;
+  const pair = wantedId
+    ? resolveVenueDraftPair(input.drafts, wantedId)
+    : fallback
+      ? resolveVenueDraftPair(input.drafts, fallback.id)
+      : null;
   if (!pair || input.accounts.length === 0) return null;
 
   const hydrated = hydrateVenueDraftPair(pair);
