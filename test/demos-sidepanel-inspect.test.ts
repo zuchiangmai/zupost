@@ -1,8 +1,17 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { Window } from "happy-dom";
+import ts from "typescript";
 import background from "../entrypoints/background.ts";
+import { getComposerAdapter } from "../src/adapters/registry.ts";
+import type { CityDraftSummary, ComposerContext } from "../src/contracts/composer.ts";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
+import { saveConnectedAccounts } from "../src/core/channel-accounts.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import {
   buildSidePanelQuickJob,
@@ -10,6 +19,29 @@ import {
   probeFilledComposerMainWorld,
 } from "../src/core/draft-inspector.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
+import { oldArticleQueue, validDirectArticles } from "../src/core/x-draft-history.ts";
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".tsx")) {
+      return nextLoad(url, context);
+    }
+    const source = readFileSync(fileURLToPath(url), "utf8");
+    const out = ts.transpileModule(source, {
+      fileName: fileURLToPath(url),
+      compilerOptions: {
+        jsx: ts.JsxEmit.ReactJSX,
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ESNext,
+      },
+    });
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: out.outputText,
+    };
+  },
+});
 
 type Handler = (request: ExtensionRequest, sender: object, done: (response: ExtensionResponse) => void) => void;
 
@@ -258,4 +290,302 @@ test("probeFilledComposerMainWorld and SequentialRunner capture DOM audit plus v
     assert.equal(state.inspection?.domAudit.imageCount, 2);
   }
   assert.deepEqual(broadcasts, [2]);
+});
+
+test("buildSidePanelQuickJob with x-article passes validDirectArticles and succeeds in SequentialRunner", async (t: TestContext) => {
+  const city = buildDemoCityBundle();
+  const session = { ...city.session, xDraftApi: true };
+  const job = await buildSidePanelQuickJob({
+    drafts: [
+      {
+        id: "demos-x-article-1",
+        format: "article",
+        title: "Side Panel Direct X Essay",
+        lead: "Field notes",
+        plainText: "Full illustrated article body.",
+        mediaCount: 0,
+        updatedAt: 1,
+      },
+    ],
+    draftId: "demos-x-article-1",
+    session,
+    accounts: [
+      {
+        id: "x::alice",
+        familyId: "x",
+        defaultChannel: "x-article",
+        handle: "@alice",
+        displayName: "@alice",
+        kind: "primary",
+        addedAt: 1,
+      },
+    ],
+  });
+  assert.ok(job);
+  assert.equal(job.surface, "side-panel");
+  assert.equal(job.directXArticles, true);
+  assert.equal(validDirectArticles(job), true);
+  assert.equal(oldArticleQueue(job, session), false);
+
+  const adapter = getComposerAdapter("x-article");
+  assert.ok(adapter);
+  const editUrl = "https://x.com/compose/articles/edit/4242";
+  const tabs = new Map<number, string>();
+  let nextTabId = 50;
+  const tabView = (id: number) => ({
+    id,
+    windowId: 5,
+    active: true,
+    status: "complete",
+    url: tabs.get(id) ?? "https://x.com/home",
+  });
+  const prevChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      permissions: { contains: async () => true },
+      cookies: { get: async () => ({ value: "token" }) },
+      scripting: {
+        executeScript: async () => [{ result: "alice" }],
+      },
+      tabs: {
+        onUpdated: { addListener() {}, removeListener() {} },
+        onRemoved: { addListener() {}, removeListener() {} },
+        create: async ({ url }: { url: string }) => {
+          const id = nextTabId++;
+          tabs.set(id, url);
+          return tabView(id);
+        },
+        update: async (id: number, props: { url?: string }) => {
+          if (props.url) tabs.set(id, props.url);
+          return tabView(id);
+        },
+        get: async (id: number) => tabView(id),
+        remove: async (id: number) => {
+          tabs.delete(id);
+        },
+        group: async () => 1,
+        query: async () => [...tabs.keys()].map(tabView),
+      },
+      tabGroups: { update: async () => {} },
+      windows: { update: async () => {} },
+    },
+  });
+  t.after(() => {
+    if (prevChrome) Object.defineProperty(globalThis, "chrome", prevChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+  const fillMock = t.mock.method(adapter, "fillDraft", async (ctx: ComposerContext) => {
+    tabs.set(ctx.tabId, editUrl);
+    ctx.onArticleOpened?.(editUrl);
+    return { draftUrl: editUrl, activeHandle: "alice" };
+  });
+
+  const runner = new SequentialRunner({
+    onReceipt: async () => ({ noteKey: "note-x-1", receiptCount: 1 }),
+  });
+  await runner.start(job);
+  await runner.settled();
+
+  assert.equal(fillMock.mock.callCount(), 1);
+  const runs = await runner.getRuns();
+  const state = runs[0]?.states["x::alice"];
+  assert.equal(state?.state, "draft-ready");
+  if (state?.state === "draft-ready") {
+    assert.equal(state.draftUrl, editUrl);
+    assert.equal(state.activeHandle, "alice");
+  }
+});
+
+test("SidePanelApp waits for pending handoff draft, auto-selects newly connected accounts, and surfaces START_DELIVERY errors", async () => {
+  const ui = new Window({ url: "chrome-extension://zupost/sidepanel.html?lang=en" });
+  const city = buildDemoCityBundle();
+  const olderDraft: CityDraftSummary = {
+    id: "old-draft-1",
+    format: "article",
+    title: "Older Archive Note",
+    lead: "",
+    plainText: "Older body",
+    mediaCount: 0,
+    updatedAt: 1,
+  };
+  const handedOffDraft: CityDraftSummary = {
+    id: "demos-pending-99",
+    format: "article",
+    title: "Handed Off Essay",
+    lead: "",
+    plainText: "Freshly staged essay body",
+    mediaCount: 0,
+    updatedAt: 2,
+  };
+
+  type PushListener = (msg: object) => void;
+  const pushListeners = new Set<PushListener>();
+  const startedDraftIds: string[] = [];
+  let cachedDrafts: readonly CityDraftSummary[] = [olderDraft];
+  let handoffState: { readonly handoffId: string; readonly draftId: string; readonly createdAt: number } | null = {
+    handoffId: "h-pending-99",
+    draftId: handedOffDraft.id,
+    createdAt: 10,
+  };
+
+  const reply = (req: ExtensionRequest): ExtensionResponse => {
+    if (req.type === "GET_DELIVERIES") return { ok: true, runs: [] };
+    if (req.type === "GET_CACHED_CITY") {
+      return {
+        ok: true,
+        connected: true,
+        session: city.session,
+        entities: city.entities,
+        events: city.events,
+        drafts: cachedDrafts,
+        posted: [],
+        materials: [],
+        handoff: handoffState,
+      };
+    }
+    if (req.type === "CONSUME_STUDIO_HANDOFF") {
+      handoffState = null;
+      return { ok: true, handoff: null };
+    }
+    if (req.type === "START_DELIVERY") {
+      startedDraftIds.push(req.job.draftId ?? "");
+      return { ok: false, error: "Check the existing X draft before starting another delivery." };
+    }
+    return { ok: false, error: "Unexpected request" };
+  };
+
+  const domKeys = [
+    "window",
+    "document",
+    "navigator",
+    "location",
+    "localStorage",
+    "HTMLElement",
+    "HTMLInputElement",
+    "HTMLSelectElement",
+    "HTMLButtonElement",
+    "Element",
+    "Node",
+    "Text",
+    "Event",
+    "MouseEvent",
+  ] as const;
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  const nextGlobals: Record<string, unknown> = {
+    ...Object.fromEntries(domKeys.map((k) => [k, ui[k]])),
+    getComputedStyle: ui.getComputedStyle.bind(ui),
+    requestAnimationFrame: ui.requestAnimationFrame.bind(ui),
+    cancelAnimationFrame: ui.cancelAnimationFrame.bind(ui),
+    chrome: {
+      permissions: {
+        contains: async () => true,
+        request: async () => true,
+      },
+      runtime: {
+        id: "zupost",
+        onMessage: {
+          addListener(fn: PushListener) {
+            pushListeners.add(fn);
+          },
+          removeListener(fn: PushListener) {
+            pushListeners.delete(fn);
+          },
+        },
+        sendMessage(req: ExtensionRequest, cb?: (res: ExtensionResponse) => void) {
+          const res = reply(req);
+          if (cb) cb(res);
+          return Promise.resolve(res);
+        },
+      },
+    },
+  };
+  for (const [key, value] of Object.entries(nextGlobals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+
+  const waitUntil = async <T>(fn: () => T | null | undefined, timeoutMs = 3000): Promise<T> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const hit = fn();
+      if (hit !== null && hit !== undefined) return hit;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("Timed out waiting for SidePanelApp state: " + (host.textContent ?? ""));
+  };
+
+  const { SidePanelApp } = await import("../src/ui/SidePanelApp.tsx");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    root.render(createElement(SidePanelApp));
+
+    const pendingSelect = await waitUntil(() => {
+      const sel = host.querySelector("select");
+      return sel instanceof HTMLSelectElement && sel.value === handedOffDraft.id ? sel : null;
+    });
+    assert.ok(host.textContent?.includes("Syncing…"));
+    assert.equal(
+      Array.from(pendingSelect.options).some((opt) => opt.value === olderDraft.id),
+      true,
+    );
+    assert.equal(host.querySelector(".zp-sp-focus-card .zp-cta"), null);
+
+    cachedDrafts = [olderDraft, handedOffDraft];
+    for (const fn of pushListeners) {
+      fn({
+        type: "CITY_STATE_UPDATED",
+        session: city.session,
+        entities: city.entities,
+        events: city.events,
+        drafts: cachedDrafts,
+        posted: [],
+        materials: [],
+      });
+    }
+
+    await waitUntil(() => (host.textContent?.includes("Handed Off Essay") ? true : null));
+    assert.ok(host.textContent?.includes("Connect at least one channel in Studio first."));
+
+    saveConnectedAccounts([
+      {
+        id: "x::alice",
+        entityId: city.session.activeEntityId,
+        familyId: "x",
+        defaultChannel: "x-article",
+        handle: "alice",
+        displayName: "@alice",
+        kind: "primary",
+        addedAt: 1,
+      },
+    ]);
+    window.dispatchEvent(new Event("storage"));
+
+    const checkbox = await waitUntil(() => {
+      const el = host.querySelector('input[type="checkbox"]');
+      return el instanceof HTMLInputElement && el.checked ? el : null;
+    });
+    assert.equal(checkbox.checked, true);
+
+    const prepareBtn = await waitUntil(() => {
+      const btn = host.querySelector(".zp-sp-focus-card .zp-cta");
+      return btn instanceof HTMLButtonElement && !btn.disabled ? btn : null;
+    });
+    prepareBtn.click();
+
+    const notice = await waitUntil(() => {
+      const el = host.querySelector('[role="status"].zp-sp-notice');
+      return el?.textContent?.includes("Check the existing X draft") ? el.textContent : null;
+    });
+    assert.equal(notice, "Check the existing X draft before starting another delivery.");
+    assert.deepEqual(startedDraftIds, [handedOffDraft.id]);
+  } finally {
+    root.unmount();
+    await ui.happyDOM.close();
+    for (const key of [...domKeys, "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "chrome"]) {
+      const desc = saved[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });

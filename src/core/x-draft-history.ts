@@ -37,7 +37,8 @@ export function isPreviousArticle(ids: ReadonlySet<string> | null, id: string, s
 }
 
 export function validDirectArticles(job: PublishJob): boolean {
-  if (job.directXArticles !== true || job.automatic || job.origin !== "extension" || job.surface !== "studio" ||
+  if (job.directXArticles !== true || job.automatic || job.origin !== "extension" ||
+    (job.surface !== "studio" && job.surface !== "side-panel") ||
     typeof job.draftId !== "string" || !job.draftId.trim() || typeof job.jobId !== "string" || !job.jobId.trim() ||
     !Array.isArray(job.targets)) return false;
   const ids = new Set<string>();
