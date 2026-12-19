@@ -992,6 +992,9 @@ export class SequentialRunner {
       owner: job.owner ?? resolveEntityOwner(job.entityId),
       ...(job.eventId ? { eventId: job.eventId } : {}),
       ...(job.sourceRefs ? { sourceRefs: job.sourceRefs } : {}),
+      ...(job.workKind ? { workKind: job.workKind } : {}),
+      ...(job.creator?.length ? { creator: job.creator } : {}),
+      ...(job.creditText ? { creditText: job.creditText } : {}),
       archiveDraftWhenComplete: false,
       publishedAt: Date.now(),
     });

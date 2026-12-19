@@ -29,6 +29,7 @@ import {
   parseStoredSuggestion,
   parseStudioHandoff,
   runOpenStudioHandoff,
+  serializeWireCreators,
 } from "../src/core/city-bridge-parser.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
 import { automaticJob, matchesAccount, ruleKey, serializedFills, type FillRule } from "../src/core/auto-fill.ts";
@@ -325,6 +326,8 @@ async function upsertReceiptOnCityTab(
   req: UpsertReceiptRequest,
 ): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
   const tabs = await findCityTabs();
+  const wireCreator = serializeWireCreators(req.creator);
+  const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
   const payload = {
     ...(req.draftId.length <= 128 ? { draftId: req.draftId } : {}),
     cityHost: req.cityHost,
@@ -340,6 +343,9 @@ async function upsertReceiptOnCityTab(
     ...(req.eventId && req.eventId.length <= 600 ? { event: req.eventId } : {}),
     from: [...new Set([...(req.sourceRefs ?? []), ...(req.draftId.length > 128 ? [req.draftId] : [])])]
       .filter((ref) => ref.length <= 600).slice(0, 40),
+    ...(req.workKind ? { workKind: req.workKind } : {}),
+    ...(wireCreator ? { creator: wireCreator } : {}),
+    ...(cleanCreditText ? { creditText: cleanCreditText } : {}),
     archiveDraft: Boolean(req.archiveDraftWhenComplete),
   };
   for (const tab of tabs) {
@@ -527,9 +533,19 @@ async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
   | { readonly ok: true; readonly scheduled: ServerScheduleResult }
   | { readonly ok: false; readonly error: string }
 > {
+  const wireCreator = serializeWireCreators(req.creator);
+  const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
+  const { creator: _rawCreator, creditText: _rawCreditText, ...baseReq } = req;
+  void _rawCreator;
+  void _rawCreditText;
+  const payload = {
+    ...baseReq,
+    ...(wireCreator ? { creator: wireCreator } : {}),
+    ...(cleanCreditText ? { creditText: cleanCreditText } : {}),
+  };
   const resp = await callOrderedCityTabRpc(req.cityHost, {
     type: "CITY_RPC_SCHEDULE_DRAFT",
-    payload: req,
+    payload,
   });
   if (!resp) {
     return { ok: false, error: "Open zuchiangmai.com/post in a browser tab first." };

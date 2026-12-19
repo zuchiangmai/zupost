@@ -43,7 +43,7 @@ const run: ActiveDeliveryRun = {
 
 test("copying an X fallback uses the selected account's post, tags and canonical URL", () => {
   const parts = buildTargetClipboardParts(run, alice);
-  assert.equal(parts.plain, "Alice & friends\n\nRead full essay: https://example.org/full #topic");
+  assert.equal(parts.plain, "Alice & friends\n\nRead full article: https://example.org/full #topic");
   assert.match(parts.html, /Alice &amp; friends/);
   assert.match(parts.html, /kept.png/);
   assert.doesNotMatch(parts.html, /removed|Original|Legacy/);

@@ -1758,6 +1758,64 @@ a {
   grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
 }
 
+.zp-modal-card.reader-wide {
+  max-width: 820px;
+  height: min(88vh, 760px);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.zp-reader-lead {
+  margin: 0 0 8px;
+  font-size: 14.5px;
+  line-height: 1.62;
+  color: var(--zp-ink-2);
+}
+
+.zp-reader-heading {
+  margin: 10px 0 2px;
+  font-family: var(--zp-serif);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--zp-ink);
+}
+
+.zp-reader-cite {
+  font-size: 12px;
+  color: var(--zp-ink-3);
+  margin-top: 4px;
+}
+
+.zp-reader-hr {
+  border: 0;
+  border-top: 1px solid var(--zp-hair);
+  margin: 8px 0;
+}
+
+.zp-reader-figure {
+  margin: 6px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--zp-hair);
+  background: var(--zp-surface);
+}
+
+.zp-reader-img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  background: var(--zp-surface);
+}
+
+.zp-reader-figcaption {
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--zp-ink-3);
+  border-top: 1px solid var(--zp-hair);
+}
+
 .zp-deck-stage {
   background: var(--zp-surface);
   border-right: 1px solid var(--zp-hair);
@@ -4416,6 +4474,16 @@ figure[data-zupost-image] figcaption {
 .zp-mat-type-pill.kind-link,
 .zp-mat-type-pill.kind-file {
   background: #1e5b26;
+  color: #ffffff;
+}
+
+.zp-mat-type-pill.work-recap {
+  background: #1a4b6e;
+  color: #ffffff;
+}
+
+.zp-mat-type-pill.work-article {
+  background: #4e347a;
   color: #ffffff;
 }
 

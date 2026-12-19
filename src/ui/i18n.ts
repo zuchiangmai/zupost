@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import type {
+  CityCreatorCredit,
+  CityMaterialItem,
+  CityWorkKind,
+} from "../contracts/composer.ts";
 
 export type Locale = "zh-Hans" | "en";
 
@@ -52,10 +57,10 @@ export const MESSAGES = {
     "ch.addAndSignInBtn": "添加并去登录 ↗",
     "ch.openHomeBtn": "去主页 ↗",
     "ch.desc.substack": "专栏长文或 Note",
-    "ch.desc.x": "长文章、长推或连帖",
+    "ch.desc.x": "文章、帖子或串推",
     "ch.desc.linkedin": "机构主页或个人动态",
     "ch.desc.bsky": "个人或社区主页",
-    "ch.desc.threads": "短帖与串推主页",
+    "ch.desc.threads": "帖子与串推主页",
     "ch.desc.instagram": "图文集主页",
     "ch.desc.medium": "专栏或个人长文",
     "ch.desc.reddit": "社区版块讨论",
@@ -114,22 +119,22 @@ export const MESSAGES = {
     "sp.skipChannel": "跳过此账号",
     "sp.switchInX": "去切号 ↗",
     "sp.useCurrentAccount": "仍用当前号",
-    "hub.draftsSub": "只放正在写的文章与短贴，点开直接进入写作台",
+    "hub.draftsSub": "正在撰写的整理稿、文章与帖子，点开直接进入写作台",
     "hub.publishedSub": "查外链、补发新平台，可展开核对每篇实际用过的素材",
-    "hub.assetsSub": "按活动或日历日期查找城邦档案馆照片、图文稿与录音",
+    "hub.assetsSub": "按活动或日历日期查找城邦档案馆照片、回放、整理稿与录音",
     "hub.searchDrafts": "搜索草稿…",
     "hub.searchPublished": "搜索已发内容…",
     "hub.searchAssets": "按活动或关键词搜 {count} 条素材…",
     "hub.emptyDrafts": "还没有草稿，点左上角「写新内容」开始。",
     "hub.emptyPublished": "发出内容后，各平台外链与所用素材会自动汇总在这里。",
     "hub.emptyAssets": "当前筛选下暂无素材，可清除筛选查看全部。",
-    "hub.emptyAssetsDisconnected": "连接城邦后，照片、图文稿与录音会自动同步到这里。",
+    "hub.emptyAssetsDisconnected": "连接城邦后，照片、回放、整理稿与录音会自动同步到这里。",
     "hub.fromCity": "云端草稿",
     "hub.fromLocal": "本机草稿",
     "hub.refsCount": "{count} 项素材",
     "hub.noRefs": "未引用素材",
-    "hub.draftArticleBadge": "长文",
-    "hub.draftShortBadge": "短帖 / 连帖",
+    "hub.draftArticleBadge": "文章",
+    "hub.draftShortBadge": "帖子",
     "hub.platformsCount": "{count} 个平台",
     "hub.echoViewsShort": "{views} 浏览",
     "pub.echoHead": "Echo 回声数据",
@@ -149,6 +154,7 @@ export const MESSAGES = {
     "studio.settingsSocialPreview": "分享卡片预览",
     "studio.settingsEventHead": "关联活动",
     "studio.settingsEventNone": "不关联特定活动",
+    "studio.settingsCreditsHead": "署名与致谢",
     "studio.settingsRefsHead": "本篇引用素材",
     "studio.clickToInsert": "点击直接插入正文",
     "studio.previewBtn": "预览",
@@ -158,7 +164,7 @@ export const MESSAGES = {
     "hub.copyLinks": "复制外链",
     "hub.linksCopied": "已复制 {count} 条外链",
     "hub.usedStripHead": "本篇用到的素材",
-    "hub.usedStripHint": "点任意素材看原图或转为新文章",
+    "hub.usedStripHint": "点任意素材预览或引用",
     "hub.openDetail": "查看详情",
     "pub.modalKicker": "已发布内容",
     "pub.platformsHead": "已发布平台外链",
@@ -177,16 +183,29 @@ export const MESSAGES = {
     "cal.dotHint": "带蓝点日期有城邦素材",
     "cal.searchEvent": "搜索活动名或地点…",
     "cal.allEventsSub": "按时间倒序浏览",
+    "hub.catRecaps": "整理稿",
+    "hub.catArticles": "文章",
     "hub.catPhotos": "照片",
-    "hub.catDecks": "图文稿",
+    "hub.catDecks": "回放",
     "hub.catAudio": "录音与视频",
-    "hub.catNotes": "笔记与资料",
-    "kind.deck": "图文稿",
+    "hub.catNotes": "文本与文件",
+    "kind.replay": "回放",
+    "kind.recap": "整理稿",
+    "kind.article": "文章",
+    "kind.transcript": "逐字稿",
+    "kind.photo": "照片",
+    "kind.slides": "课件",
+    "kind.deck": "回放",
     "kind.audio": "录音",
     "kind.video": "视频",
-    "kind.text": "笔记",
+    "kind.text": "文本",
     "kind.link": "链接",
-    "kind.file": "文档",
+    "kind.file": "文件",
+    "kind.post": "帖子",
+    "kind.thread": "串推",
+    "role.speaker": "主讲",
+    "role.editor": "整理者",
+    "role.author": "作者",
     "hub.catAll": "全部",
     "hub.allEvents": "全部活动",
     "hub.pickedCount": "已选 {count} 项素材",
@@ -203,18 +222,23 @@ export const MESSAGES = {
     "modal.addPick": "加入待选",
     "modal.removePick": "取消勾选",
     "modal.writeNew": "用它写一篇",
-    "modal.toArticle": "转为长文章",
+    "modal.importRecap": "导入整理稿",
+    "modal.importArticle": "导入文章",
+    "modal.importing": "正在导入…",
+    "modal.insertQuote": "插入引用",
+    "modal.useInPost": "摘入帖子",
+    "modal.replayQuotesHead": "时间轴金句与摘录（{count}）",
     "modal.done": "完成",
     "modal.quoteCard": "转金句图卡",
     "modal.excerptTitle": "内容摘录",
     "modal.prevSlide": "‹ 上一页",
     "modal.nextSlide": "下一页 ›",
     "modal.insertSlide": "+ 插此页图",
-    "modal.chaptersHead": "章节与讲稿（{count}）",
+    "modal.chaptersHead": "章节与逐字稿（{count}）",
     "modal.clipChapter": "+ 摘入",
-    "modal.toThread": "转为连帖",
-    "modal.converting": "提取幻灯片中…",
-    "modal.loadingSlides": "正在载入幻灯片…",
+    "modal.toThread": "转为串推",
+    "modal.converting": "提取课件页中…",
+    "modal.loadingSlides": "正在载入课件…",
     "modal.deckMeta": "共 {pages} 页 · {chapters} 节",
     "studio.backHub": "← 工作台",
     "studio.insertAsset": "插素材",
@@ -223,7 +247,7 @@ export const MESSAGES = {
     "dist.pasteLink": "请粘贴已发布作品的链接",
     "dist.checkLink": "请检查作品链接和发布账号后重试。",
     "dist.saveLink": "保存链接",
-    "dist.articles": "长文平台",
+    "dist.articles": "文章平台",
     "dist.independentArticle": "保留封面、标题、引语与高清插图。其他平台的草稿可同时准备，无需等待 Substack 发布。",
     "dist.preparing": "正在准备草稿…",
     "dist.prepareFailed": "草稿准备失败，请检查素材和 Pol 连接。",
@@ -231,8 +255,8 @@ export const MESSAGES = {
     "dist.autoActive": "自动填稿至 {channel} @{handle} · {lang}",
     "dist.autoFailed": "无法保存自动填稿设置",
     "dist.reviewReminder": "各平台只填草稿，发布前请逐一确认。",
-    "studio.edition": "活动稿件版本",
-    "studio.story": "图文稿",
+    "studio.edition": "稿件类型",
+    "studio.story": "整理稿",
     "studio.manuscript": "整理稿",
     "studio.chooseSpeaker": "请选择对应讲者的稿件。",
     "studio.sourceChanged": "请切回原城邦和账户，再准备草稿。",
@@ -241,16 +265,16 @@ export const MESSAGES = {
     "studio.savedStatus": "已保存",
     "studio.savedWithRefs": "已保存 · {count} 条素材",
     "studio.untitled": "未命名稿件",
-    "studio.typeArticle": "长文",
-    "studio.typeShort": "短帖 / 连帖",
+    "studio.typeArticle": "文章",
+    "studio.typeShort": "帖子",
     "studio.typeCarousel": "图集",
     "studio.typeVideo": "短片",
     "studio.readMinutes": "约 {min} 分钟阅读",
     "studio.titlePlaceholder": "输入标题…",
     "studio.leadPlaceholder": "导语或副标题（可选）…",
-    "studio.editorPlaceholder": "开始写作，或从右侧素材库点击插入照片、幻灯片与金句…",
-    "studio.shortPlaceholder": "写一条动态或连帖正文…",
-    "studio.addSegment": "+ 加一条连帖",
+    "studio.editorPlaceholder": "开始写作，或从右侧素材库点击插入照片、课件与金句…",
+    "studio.shortPlaceholder": "写一条帖子或串推正文…",
+    "studio.addSegment": "+ 加一条串推",
     "studio.removeSegment": "删除此条",
     "studio.segmentLabel": "第 {n} 帖",
     "studio.coverLabel": "封面图",
@@ -281,19 +305,20 @@ export const MESSAGES = {
     "studio.quoteCardAdded": "已生成 4:5 金句图卡并加入配图。",
     "studio.photoAdded": "已将照片插入当前稿件。",
     "studio.coverUpdated": "已设为文章封面。",
-    "studio.deckLoaded": "已将图文稿转为带图长文。",
-    "studio.deckToThreadLoaded": "已将图文稿提炼为多段连帖。",
+    "studio.recapLoaded": "已导入整理稿。",
+    "studio.articleLoaded": "已导入文章。",
+    "studio.recapToThreadLoaded": "已将整理稿提炼为串推。",
     "studio.chapterClipped": "已摘入当前稿件。",
     "venue.eventDrafts": "活动草稿",
-    "venue.articlePill": "长文稿",
-    "venue.deckPill": "图文稿",
-    "venue.slidesCount": "{count} 页图文",
+    "venue.articlePill": "文章",
+    "venue.recapPill": "整理稿",
+    "venue.slidesCount": "{count} 页课件",
     "venue.photosCount": "{count} 张配图",
     "venue.openInStudio": "编辑",
     "venue.hydratedNotice": "已载入活动草稿。",
     "dist.headerTitle": "分发台",
-    "dist.step1Head": "第 1 步 · 先发原文（自动生成主链）",
-    "dist.step1None": "长文主站（未勾选）",
+    "dist.step1Head": "第 1 步 · 先发主文章（自动生成主链）",
+    "dist.step1None": "主文章平台（未勾选）",
     "dist.step2Head": "第 2 步 · 自动带链转发",
     "dist.step2Solo": "社媒分发（勾选要发的平台）",
     "dist.clickHint": "点行改文案",
@@ -509,22 +534,22 @@ export const MESSAGES = {
     "sp.skipChannel": "Skip Account",
     "sp.switchInX": "Switch Account ↗",
     "sp.useCurrentAccount": "Use Current",
-    "hub.draftsSub": "Posts in progress — click any draft to enter the calm editor",
+    "hub.draftsSub": "Recaps, articles, and posts in progress",
     "hub.publishedSub": "External links, reposting, and exact media used in each post",
-    "hub.assetsSub": "Browse city archive photos, decks, and audio by event or calendar date",
+    "hub.assetsSub": "Browse city archive photos, replays, recaps, and audio by event or date",
     "hub.searchDrafts": "Search drafts…",
     "hub.searchPublished": "Search published posts…",
     "hub.searchAssets": "Search {count} archive items…",
     "hub.emptyDrafts": "No drafts yet — click New Post above to start writing.",
     "hub.emptyPublished": "Published links and referenced media appear here automatically.",
     "hub.emptyAssets": "No items match this filter — clear filter to view all.",
-    "hub.emptyAssetsDisconnected": "Connect your city to sync photos, decks, and recordings.",
+    "hub.emptyAssetsDisconnected": "Connect your city to sync photos, replays, recaps, and audio.",
     "hub.fromCity": "Cloud Draft",
     "hub.fromLocal": "Local Draft",
     "hub.refsCount": "{count} media",
     "hub.noRefs": "No media linked",
     "hub.draftArticleBadge": "Article",
-    "hub.draftShortBadge": "Post / Thread",
+    "hub.draftShortBadge": "Post",
     "hub.platformsCount": "{count} platforms",
     "hub.echoViewsShort": "{views} views",
     "pub.echoHead": "Echo Analytics",
@@ -539,11 +564,12 @@ export const MESSAGES = {
     "studio.settingsTitle": "Post Settings",
     "studio.settingsCoverHead": "Cover & Social Preview",
     "studio.settingsPickFromMedia": "From Media",
-    "studio.settingsSummaryHead": "Subtitle & Summary",
+    "studio.settingsSummaryHead": "Subtitle & Lead",
     "studio.settingsSummaryHint": "Shown in Substack subtitle and social share cards",
     "studio.settingsSocialPreview": "Social Card Preview",
     "studio.settingsEventHead": "Linked Event",
     "studio.settingsEventNone": "None",
+    "studio.settingsCreditsHead": "Credits",
     "studio.settingsRefsHead": "Referenced Media",
     "studio.clickToInsert": "Click to insert",
     "studio.previewBtn": "Preview",
@@ -572,16 +598,29 @@ export const MESSAGES = {
     "cal.dotHint": "Blue dots mark dates with archive items",
     "cal.searchEvent": "Search events or places…",
     "cal.allEventsSub": "Browse newest first",
+    "hub.catRecaps": "Recaps",
+    "hub.catArticles": "Articles",
     "hub.catPhotos": "Photos",
-    "hub.catDecks": "Decks",
+    "hub.catDecks": "Replays",
     "hub.catAudio": "Audio & Video",
-    "hub.catNotes": "Notes & Files",
-    "kind.deck": "Deck",
+    "hub.catNotes": "Text & Files",
+    "kind.replay": "Replay",
+    "kind.recap": "Recap",
+    "kind.article": "Article",
+    "kind.transcript": "Transcript",
+    "kind.photo": "Photo",
+    "kind.slides": "Slides",
+    "kind.deck": "Replay",
     "kind.audio": "Audio",
     "kind.video": "Video",
-    "kind.text": "Note",
+    "kind.text": "Text",
     "kind.link": "Link",
-    "kind.file": "Document",
+    "kind.file": "File",
+    "kind.post": "Post",
+    "kind.thread": "Thread",
+    "role.speaker": "Speaker",
+    "role.editor": "Editor",
+    "role.author": "Author",
     "hub.catAll": "All",
     "hub.allEvents": "All Events",
     "hub.pickedCount": "{count} selected",
@@ -598,7 +637,12 @@ export const MESSAGES = {
     "modal.addPick": "Select",
     "modal.removePick": "Deselect",
     "modal.writeNew": "Write with This",
-    "modal.toArticle": "Convert to Essay",
+    "modal.importRecap": "Import Recap",
+    "modal.importArticle": "Import Article",
+    "modal.importing": "Importing…",
+    "modal.insertQuote": "Insert Quote",
+    "modal.useInPost": "Use in Post",
+    "modal.replayQuotesHead": "Timestamped Quotes ({count})",
     "modal.done": "Done",
     "modal.quoteCard": "Make Quote Card",
     "modal.excerptTitle": "Excerpt",
@@ -619,16 +663,16 @@ export const MESSAGES = {
     "dist.checkLink": "Check the post link and publishing account, then try again.",
     "dist.saveLink": "Save Link",
     "dist.independentArticle": "Keeps the cover, title, quotes and full-size images. Other drafts can be prepared before you publish on Substack.",
-    "dist.articles": "Article channels",
+    "dist.articles": "Article Channels",
     "dist.preparing": "Preparing drafts…",
     "dist.prepareFailed": "Unable to prepare drafts. Check source media and your Pol connection.",
     "dist.autoEnable": "Autofill future {lang} drafts from this rule on {channel} @{handle}",
     "dist.autoActive": "Autofill on {channel} @{handle} · {lang}",
     "dist.autoFailed": "Couldn’t save autofill settings.",
     "dist.reviewReminder": "Review and publish on each platform.",
-    "studio.edition": "Event edition",
-    "studio.story": "Illustrated story",
-    "studio.manuscript": "Edited transcript",
+    "studio.edition": "Edition",
+    "studio.story": "Recap",
+    "studio.manuscript": "Recap",
     "studio.chooseSpeaker": "Select the speaker’s draft to continue.",
     "studio.sourceChanged": "Reconnect the original city and account before preparing drafts.",
     "studio.sourceUnavailable": "This draft isn’t available for the current account.",
@@ -637,7 +681,7 @@ export const MESSAGES = {
     "studio.savedWithRefs": "Saved · {count} media",
     "studio.untitled": "Untitled Post",
     "studio.typeArticle": "Article",
-    "studio.typeShort": "Post / Thread",
+    "studio.typeShort": "Post",
     "studio.typeCarousel": "Photos",
     "studio.typeVideo": "Clip",
     "studio.readMinutes": "{min} min read",
@@ -676,19 +720,20 @@ export const MESSAGES = {
     "studio.quoteCardAdded": "Generated 4:5 Quote Card and attached to media.",
     "studio.photoAdded": "Added photo to current post.",
     "studio.coverUpdated": "Set as article cover.",
-    "studio.deckLoaded": "Converted deck into illustrated essay.",
-    "studio.deckToThreadLoaded": "Distilled deck into thread posts.",
+    "studio.recapLoaded": "Imported Recap.",
+    "studio.articleLoaded": "Imported Article.",
+    "studio.recapToThreadLoaded": "Distilled Recap into thread.",
     "studio.chapterClipped": "Clipped section into draft.",
     "venue.eventDrafts": "Event Drafts",
     "venue.articlePill": "Article",
-    "venue.deckPill": "Illustrated Deck",
+    "venue.recapPill": "Recap",
     "venue.slidesCount": "{count} slides",
     "venue.photosCount": "{count} photos",
     "venue.openInStudio": "Edit",
     "venue.hydratedNotice": "Loaded event draft.",
     "dist.headerTitle": "Distribute",
-    "dist.step1Head": "Step 1 · Primary Essay (Canonical Link)",
-    "dist.step1None": "Primary Essay (Unchecked)",
+    "dist.step1Head": "Step 1 · Primary Article (Canonical Link)",
+    "dist.step1None": "Primary Article (Unchecked)",
     "dist.step2Head": "Step 2 · Social Channels (Auto-Linked)",
     "dist.step2Solo": "Social Channels (Select Targets)",
     "dist.clickHint": "Click row to edit",
@@ -850,6 +895,181 @@ export function formatMessage(
     }
   }
   return out;
+}
+
+export interface DraftKindDescriptor {
+  readonly id?: string;
+  readonly format: "article" | "short" | "carousel" | "video";
+  readonly workKind?: CityWorkKind;
+  readonly edition?: "story" | "manuscript";
+  readonly origin?: "draft" | "archive-deck";
+  readonly segmentCount?: number;
+  readonly deckSections?: readonly unknown[];
+  readonly deckManuscripts?: Readonly<Record<string, unknown>>;
+  readonly articleBlocks?: readonly unknown[];
+}
+
+export function resolveDraftWorkKind(
+  draft: DraftKindDescriptor,
+): CityWorkKind | "post" | "thread" {
+  if (draft.format === "short") {
+    return (draft.segmentCount ?? 1) > 1 ? "thread" : "post";
+  }
+  if (draft.workKind) return draft.workKind;
+  if (
+    draft.edition === "manuscript" ||
+    draft.edition === "story" ||
+    (draft.id && /^recap-/i.test(draft.id)) ||
+    (draft.deckManuscripts && Object.keys(draft.deckManuscripts).length > 0)
+  ) {
+    return "recap";
+  }
+  if (
+    draft.origin === "archive-deck" ||
+    (Boolean(draft.deckSections && draft.deckSections.length > 0) &&
+      !Boolean(draft.articleBlocks && draft.articleBlocks.length > 0))
+  ) {
+    return "replay";
+  }
+  return "article";
+}
+
+export function resolveWorkKindMessageKey(
+  kind: CityWorkKind | "post" | "thread",
+): MessageKey {
+  if (kind === "replay") return "kind.replay";
+  if (kind === "recap") return "kind.recap";
+  if (kind === "article") return "kind.article";
+  if (kind === "transcript") return "kind.transcript";
+  if (kind === "text") return "kind.text";
+  if (kind === "thread") return "kind.thread";
+  return "kind.post";
+}
+
+export function resolveDraftKindLabel(draft: DraftKindDescriptor, locale: Locale): string {
+  return formatMessage(locale, resolveWorkKindMessageKey(resolveDraftWorkKind(draft)));
+}
+
+export function resolveMaterialKindMessageKey(
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
+): MessageKey {
+  if (item.workKind) return resolveWorkKindMessageKey(item.workKind);
+  if (item.kind === "deck") return "kind.replay";
+  if (item.kind === "audio") return "kind.audio";
+  if (item.kind === "video") return "kind.video";
+  if (item.kind === "image") return "kind.photo";
+  if (item.kind === "link") return "kind.link";
+  if (item.kind === "file") return "kind.file";
+  return "kind.text";
+}
+
+export function resolveMaterialKindLabel(
+  item: Pick<CityMaterialItem, "kind" | "workKind">,
+  locale: Locale,
+): string {
+  return formatMessage(locale, resolveMaterialKindMessageKey(item));
+}
+
+export function resolveCreatorRoleLabel(
+  rawRole: string | undefined,
+  locale: Locale,
+  fallbackWorkKind?: CityWorkKind,
+): string | undefined {
+  const clean = rawRole?.trim() ?? "";
+  const low = clean.toLowerCase();
+  if (
+    low === "speaker" ||
+    low === "performer" ||
+    low === "presenter" ||
+    low === "panelist" ||
+    low === "host" ||
+    clean === "主讲" ||
+    clean === "讲者"
+  ) {
+    return formatMessage(locale, "role.speaker");
+  }
+  if (
+    low === "editor" ||
+    low === "compiler" ||
+    low === "compiled by" ||
+    low === "recap" ||
+    clean === "整理者" ||
+    clean === "整理"
+  ) {
+    return formatMessage(locale, "role.editor");
+  }
+  if (
+    low === "author" ||
+    low === "writer" ||
+    low === "creator" ||
+    clean === "作者"
+  ) {
+    return formatMessage(locale, "role.author");
+  }
+  if (clean) return clean;
+  if (
+    fallbackWorkKind === "replay" ||
+    fallbackWorkKind === "recap" ||
+    fallbackWorkKind === "transcript"
+  ) {
+    return formatMessage(locale, "role.speaker");
+  }
+  if (fallbackWorkKind === "article") {
+    return formatMessage(locale, "role.author");
+  }
+  return undefined;
+}
+
+export function formatCreatorAttribution(
+  input: {
+    readonly creator?: readonly CityCreatorCredit[];
+    readonly creditText?: string;
+    readonly workKind?: CityWorkKind;
+  },
+  locale: Locale,
+  opts?: { readonly includeCreditText?: boolean },
+): string {
+  const groups: Array<{ readonly roleLabel: string; readonly names: string[] }> = [];
+  const bareNames: string[] = [];
+
+  for (const person of input.creator ?? []) {
+    const display =
+      person.name?.trim() ||
+      (person.handle?.trim() ? `@${person.handle.trim().replace(/^@+/, "")}` : "") ||
+      person.did?.trim() ||
+      "";
+    if (!display) continue;
+    const roleLabel = resolveCreatorRoleLabel(
+      person.role ?? person.roleName,
+      locale,
+      input.workKind,
+    );
+    if (!roleLabel) {
+      if (!bareNames.includes(display)) bareNames.push(display);
+      continue;
+    }
+    const existing = groups.find((g) => g.roleLabel === roleLabel);
+    if (existing) {
+      if (!existing.names.includes(display)) existing.names.push(display);
+    } else {
+      groups.push({ roleLabel, names: [display] });
+    }
+  }
+
+  const nameSep = locale === "zh-Hans" ? "、" : ", ";
+  const roleSep = locale === "zh-Hans" ? "：" : ": ";
+  const parts: string[] = [];
+  for (const g of groups) {
+    parts.push(`${g.roleLabel}${roleSep}${g.names.join(nameSep)}`);
+  }
+  if (bareNames.length > 0) {
+    parts.push(bareNames.join(nameSep));
+  }
+  const cleanCredit = input.creditText?.trim() ?? "";
+  if (opts?.includeCreditText !== false && cleanCredit && !parts.includes(cleanCredit)) {
+    parts.push(cleanCredit);
+  }
+  return parts.join(" · ");
 }
 
 export function useLocale(): {

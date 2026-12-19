@@ -3,9 +3,11 @@ import type {
   AssetRef,
   ChannelId,
   ChannelOverride,
+  CityCreatorCredit,
   CityIdentitySession,
   CitySchedulableAccount,
   CitySchedulablePlatform,
+  CityWorkKind,
   PublishWork,
   ServerScheduleMediaInput,
   ServerScheduleRequest,
@@ -104,6 +106,9 @@ interface ScheduleInput {
   readonly title?: string;
   readonly eventId?: string;
   readonly sourceRefs?: readonly string[];
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly work: PublishWork;
   readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
   readonly matched: readonly MatchedSchedulableTarget[];
@@ -134,7 +139,19 @@ export async function buildServerScheduleRequests(input: ScheduleInput): Promise
 }
 
 export async function buildServerScheduleRequest(input: ScheduleInput): Promise<ServerScheduleRequest> {
-  const { session, runAt, title, eventId, sourceRefs, work, overrides, matched } = input;
+  const {
+    session,
+    runAt,
+    title,
+    eventId,
+    sourceRefs,
+    workKind,
+    creator,
+    creditText,
+    work,
+    overrides,
+    matched,
+  } = input;
   const primaryTarget = matched[0];
   const primaryChannel = primaryTarget?.account.defaultChannel ?? "x";
   const adapter = getComposerAdapter(primaryChannel);
@@ -189,6 +206,9 @@ export async function buildServerScheduleRequest(input: ScheduleInput): Promise<
     ...(title?.trim() ? { title: title.trim() } : {}),
     ...(eventId ? { eventId } : {}),
     ...(sourceRefs && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
+    ...(workKind ? { workKind } : {}),
+    ...(creator && creator.length > 0 ? { creator } : {}),
+    ...(creditText?.trim() ? { creditText: creditText.trim().slice(0, 2000) } : {}),
     ...(fcChannel ? { channel: fcChannel } : {}),
     targets: matched.map((item) => item.target),
     segments,

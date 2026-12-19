@@ -3,7 +3,9 @@ import type {
   AssetRef,
   AssetSource,
   CityArticleBlock,
+  CityArticleTextMark,
   CityBridgeBundle,
+  CityCreatorCredit,
   CityDeckSection,
   CityDraftSummary,
   CityDraftTarget,
@@ -12,12 +14,14 @@ import type {
   CityEntityOption,
   CityEventOption,
   CityIdentitySession,
+  CityInlineMarkType,
   CityManuscript,
   CityMaterialItem,
   CityPostedNote,
   CityPostedReceipt,
   CitySchedulableAccount,
   CitySchedulablePlatform,
+  CityWorkKind,
 } from "../contracts/composer.ts";
 import { sameCityScope } from "./city-scope.ts";
 import type { StoredSuggestion } from "./manuscript-loro.ts";
@@ -38,6 +42,202 @@ function isAspectSlot(val: string): val is AspectSlot {
 
 export function isRecord(val: unknown): val is Readonly<Record<string, unknown>> {
   return typeof val === "object" && val !== null;
+}
+
+export function parseWorkKind(raw: unknown): CityWorkKind | undefined {
+  if (
+    raw === "replay" ||
+    raw === "recap" ||
+    raw === "article" ||
+    raw === "transcript" ||
+    raw === "text"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+function safeMarkHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\u0000-\u001f]/.test(trimmed)) return undefined;
+  if (/^(?:https?:\/\/|mailto:|\/(?!\/))/i.test(trimmed)) return trimmed;
+  return undefined;
+}
+
+function normalizeInlineMarkType(raw: unknown): CityInlineMarkType | undefined {
+  if (typeof raw !== "string") return undefined;
+  const low = raw.trim().toLowerCase();
+  if (low === "bold" || low === "strong" || low === "b") return "bold";
+  if (low === "italic" || low === "em" || low === "i") return "italic";
+  if (low === "code") return "code";
+  if (low === "link" || low === "a") return "link";
+  return undefined;
+}
+
+export function parseArticleMark(raw: unknown, maxTextLen?: number): CityArticleTextMark | null {
+  if (Array.isArray(raw)) {
+    const rawStart: unknown = raw[0];
+    const rawEnd: unknown = raw[1];
+    if (
+      typeof rawStart !== "number" ||
+      typeof rawEnd !== "number" ||
+      !Number.isSafeInteger(rawStart) ||
+      !Number.isSafeInteger(rawEnd) ||
+      rawStart < 0 ||
+      rawEnd <= rawStart
+    ) {
+      return null;
+    }
+    const end = maxTextLen !== undefined ? Math.min(rawEnd, maxTextLen) : rawEnd;
+    if (end <= rawStart) return null;
+    const explicitType = raw.length >= 3 ? normalizeInlineMarkType(raw[2]) : "bold";
+    if (!explicitType) return null;
+    if (explicitType === "link") {
+      const href = safeMarkHref(raw[3]);
+      if (!href) return null;
+      return { start: rawStart, end, type: "link", href };
+    }
+    return { start: rawStart, end, type: explicitType };
+  }
+  if (!isRecord(raw)) return null;
+  const rawStart = raw.start;
+  const rawEnd = raw.end;
+  if (
+    typeof rawStart !== "number" ||
+    typeof rawEnd !== "number" ||
+    !Number.isSafeInteger(rawStart) ||
+    !Number.isSafeInteger(rawEnd) ||
+    rawStart < 0 ||
+    rawEnd <= rawStart
+  ) {
+    return null;
+  }
+  const end = maxTextLen !== undefined ? Math.min(rawEnd, maxTextLen) : rawEnd;
+  if (end <= rawStart) return null;
+  const type =
+    normalizeInlineMarkType(raw.type) ??
+    normalizeInlineMarkType(raw.kind) ??
+    (raw.href !== undefined || raw.url !== undefined ? "link" : "bold");
+  if (type === "link") {
+    const nestedHref = isRecord(raw.attrs) ? raw.attrs.href : undefined;
+    const href = safeMarkHref(raw.href ?? raw.url ?? nestedHref);
+    if (!href) return null;
+    return { start: rawStart, end, type: "link", href };
+  }
+  return { start: rawStart, end, type };
+}
+
+function isValidHttpCreditUrl(raw: string): boolean {
+  if (!/^https?:\/\/[^/?#\s@\\]+(?:[/?#][^\s\\]*)?$/i.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+export function parseCreatorCredit(raw: unknown): CityCreatorCredit | null {
+  if (!isRecord(raw)) return null;
+  const did = typeof raw.did === "string" && raw.did.trim() ? raw.did.trim().slice(0, 512) : undefined;
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 160) : undefined;
+  const handle =
+    typeof raw.handle === "string" && raw.handle.trim()
+      ? raw.handle.trim().replace(/^@+/, "").slice(0, 160)
+      : undefined;
+  if (!did && !name && !handle) return null;
+  const type = raw.type === "Person" || raw.type === "Organization" ? raw.type : undefined;
+  const roleName =
+    typeof raw.roleName === "string" && raw.roleName.trim() ? raw.roleName.trim().slice(0, 160) : undefined;
+  const explicitRole =
+    typeof raw.role === "string" && raw.role.trim() ? raw.role.trim().slice(0, 160) : undefined;
+  const role = explicitRole ?? roleName;
+  const url = typeof raw.url === "string" && raw.url.trim() ? raw.url.trim().slice(0, 2000) : undefined;
+  return {
+    ...(did ? { did } : {}),
+    ...(name ? { name } : {}),
+    ...(type ? { type } : {}),
+    ...(role ? { role } : {}),
+    ...(roleName ? { roleName } : {}),
+    ...(url ? { url } : {}),
+    ...(handle ? { handle } : {}),
+  };
+}
+
+export function parseCreatorCredits(raw: unknown): {
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
+} {
+  if (!isRecord(raw)) return {};
+  const seen = new Set<string>();
+  const creator: CityCreatorCredit[] = [];
+  if (Array.isArray(raw.creator)) {
+    for (const entry of raw.creator) {
+      if (creator.length >= 50) break;
+      const parsed = parseCreatorCredit(entry);
+      if (!parsed) continue;
+      const key = JSON.stringify([
+        parsed.did ?? "",
+        parsed.name ?? "",
+        parsed.type ?? "",
+        parsed.role ?? "",
+        parsed.url ?? "",
+        parsed.handle ?? "",
+      ]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      creator.push(parsed);
+    }
+  }
+  const creditText =
+    typeof raw.creditText === "string" && raw.creditText.trim()
+      ? raw.creditText.trim().slice(0, 2000)
+      : undefined;
+  return {
+    ...(creator.length > 0 ? { creator } : {}),
+    ...(creditText ? { creditText } : {}),
+  };
+}
+
+export interface WireCreatorCredit {
+  readonly did?: string;
+  readonly name?: string;
+  readonly type?: "Person" | "Organization";
+  readonly url?: string;
+  readonly roleName?: string;
+}
+
+export function serializeWireCreators(
+  creator: readonly CityCreatorCredit[] | undefined,
+): readonly WireCreatorCredit[] | undefined {
+  if (!creator || creator.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: WireCreatorCredit[] = [];
+  for (const item of creator) {
+    if (out.length >= 50) break;
+    const did = item.did?.trim() ? item.did.trim().slice(0, 512) : undefined;
+    const fallbackName = item.handle?.trim() ? item.handle.trim().replace(/^@+/, "") : undefined;
+    const rawName = item.name?.trim() || fallbackName;
+    const name = rawName ? rawName.slice(0, 160) : undefined;
+    if (!did && !name) continue;
+    const type = item.type === "Person" || item.type === "Organization" ? item.type : undefined;
+    const rawUrl = item.url?.trim();
+    const url = rawUrl && isValidHttpCreditUrl(rawUrl) ? rawUrl.slice(0, 2000) : undefined;
+    const rawRole = (item.roleName?.trim() || item.role?.trim()) ?? "";
+    const roleName = rawRole ? rawRole.slice(0, 160) : undefined;
+    const key = JSON.stringify([did, name, type, url, roleName]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...(did ? { did } : {}),
+      ...(name ? { name } : {}),
+      ...(type ? { type } : {}),
+      ...(url ? { url } : {}),
+      ...(roleName ? { roleName } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function defaultExtensionForMime(mime: string): string {
@@ -274,26 +474,23 @@ function parseArticleBlock(raw: unknown, manuscript = false): CityArticleBlock |
     ? raw.assetCids.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0)
     : [];
   if (manuscript && Array.isArray(raw.assetCids) && assetCids.length !== raw.assetCids.length) return null;
-  if (kind === "image" && !assetCids.length && !manuscript) return null;
+  const validSlide = typeof slide === "number" && Number.isSafeInteger(slide) && slide > 0 ? slide : undefined;
+  if (kind === "image" && !assetCids.length && validSlide === undefined && !manuscript) return null;
   if (kind !== "image" && kind !== "divider" && typeof text !== "string") return null;
-  const marks: [number, number][] = [];
-  if (typeof text === "string" && Array.isArray(raw.marks)) {
-    for (const range of raw.marks) {
-      if (!Array.isArray(range) || range.length !== 2) return null;
-      const [start, end] = range;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < (marks.at(-1)?.[1] ?? 0) ||
-          end <= start || end > text.length) return null;
-      marks.push([start, end]);
-    }
-  }
+  const marks =
+    typeof text === "string" && Array.isArray(raw.marks)
+      ? raw.marks
+          .map((m) => parseArticleMark(m, text.length))
+          .filter((m): m is CityArticleTextMark => m !== null)
+      : [];
   return {
     kind,
-    ...(marks.length ? { marks } : {}),
     ...(typeof text === "string" ? { text } : {}),
+    ...(marks.length > 0 ? { marks } : {}),
     ...(typeof level === "number" && Number.isInteger(level) && level > 0 && level <= 3 ? { level } : {}),
     ...(typeof caption === "string" ? { caption } : {}),
     ...(typeof cite === "string" ? { cite } : {}),
-    ...(typeof slide === "number" && Number.isSafeInteger(slide) && slide > 0 ? { slide } : {}),
+    ...(validSlide !== undefined ? { slide: validSlide } : {}),
     ...(typeof timeLabel === "string" ? { timeLabel } : {}),
     ...(width === "wide" || width === "column" ? { width } : {}),
     ...(assetCids.length > 0 ? { assetCids } : {}),
@@ -320,6 +517,34 @@ function parseDraftTargets(raw: unknown): readonly CityDraftTarget[] | undefined
   return targets;
 }
 
+export function parseManuscript(raw: unknown): CityManuscript | null {
+  if (!isRecord(raw)) return null;
+  const rawBlocks = Array.isArray(raw.blocks)
+    ? raw.blocks
+    : Array.isArray(raw.articleBlocks)
+      ? raw.articleBlocks
+      : [];
+  const blocks = rawBlocks
+    .map((b) => parseArticleBlock(b, true))
+    .filter((b): b is CityArticleBlock => b !== null);
+  const title = typeof raw.title === "string" ? raw.title : "";
+  const lead = typeof raw.lead === "string" ? raw.lead : "";
+  if (blocks.length === 0 && !title.trim() && !lead.trim()) return null;
+  const assets = Array.isArray(raw.assets)
+    ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
+    : undefined;
+  const workKind = parseWorkKind(raw.workKind);
+  const credits = parseCreatorCredits(raw);
+  return {
+    title,
+    lead,
+    blocks,
+    ...(assets !== undefined ? { assets } : {}),
+    ...(workKind ? { workKind } : {}),
+    ...credits,
+  };
+}
+
 export function parseDraft(raw: unknown): CityDraftSummary | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) return null;
   const targets = parseDraftTargets(raw.targets);
@@ -333,6 +558,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
       segments.push({ text: part.text, assetCids: cids });
     }
   }
+  const workKind = parseWorkKind(raw.workKind);
+  const credits = parseCreatorCredits(raw);
   const fromRefs = Array.isArray(raw.fromRefs)
     ? raw.fromRefs.filter((x): x is string => typeof x === "string" && x.length > 0)
     : undefined;
@@ -356,29 +583,39 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
       deckArticles = parsedMap;
     }
   }
-  const deckManuscripts: Record<string, CityManuscript> = {};
+  let deckManuscripts: Record<string, CityManuscript> | undefined;
   if (raw.deckManuscripts !== undefined) {
     if (!isRecord(raw.deckManuscripts) || Array.isArray(raw.deckManuscripts)) return null;
-    for (const [key, edition] of Object.entries(raw.deckManuscripts)) {
-      const language = key.trim() || "original";
-      if (language in deckManuscripts || !isRecord(edition) || typeof edition.title !== "string" ||
-        typeof edition.lead !== "string" || !Array.isArray(edition.blocks) || !edition.blocks.length ||
-        !Array.isArray(edition.assets)) return null;
-      const blocks: CityArticleBlock[] = [];
-      for (const value of edition.blocks) {
-        const block = parseArticleBlock(value, true);
-        if (!block) return null;
-        blocks.push(block);
+    const parsedMs: Record<string, CityManuscript> = {};
+    for (const [langKey, val] of Object.entries(raw.deckManuscripts)) {
+      const ms = parseManuscript(val);
+      if (ms) {
+        parsedMs[langKey.trim() || "original"] = ms;
       }
-      const assets = edition.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined);
-      if (assets.length !== edition.assets.length || new Set(assets.map((a) => a.cid)).size !== assets.length) return null;
-      deckManuscripts[language] = { title: edition.title, lead: edition.lead, blocks, assets };
+    }
+    if (Object.keys(parsedMs).length > 0) {
+      deckManuscripts = parsedMs;
     }
   }
+  let articleRefs: Record<string, string> | undefined;
+  if (isRecord(raw.articleRefs)) {
+    const refsMap: Record<string, string> = {};
+    for (const [langKey, val] of Object.entries(raw.articleRefs)) {
+      if (typeof val === "string" && val.trim()) {
+        refsMap[langKey.trim() || "original"] = val.trim();
+      }
+    }
+    if (Object.keys(refsMap).length > 0) {
+      articleRefs = refsMap;
+    }
+  }
+  const inferredLangKeys = [
+    ...new Set([...Object.keys(deckArticles ?? {}), ...Object.keys(deckManuscripts ?? {})]),
+  ];
   const articleLangs = Array.isArray(raw.articleLangs)
     ? raw.articleLangs.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-    : deckArticles
-      ? Object.keys(deckArticles)
+    : inferredLangKeys.length > 0
+      ? inferredLangKeys
       : undefined;
   const assets = Array.isArray(raw.assets)
     ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
@@ -404,14 +641,26 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
       if (s.imageCid) uniqueMediaCids.add(s.imageCid);
     }
   }
+  if (deckManuscripts) {
+    for (const ms of Object.values(deckManuscripts)) {
+      for (const a of ms.assets ?? []) uniqueMediaCids.add(a.cid);
+      for (const b of ms.blocks) {
+        for (const cid of b.assetCids ?? []) uniqueMediaCids.add(cid);
+      }
+    }
+  }
 
   const articleBlocks = Array.isArray(raw.articleBlocks)
     ? raw.articleBlocks.map((b) => parseArticleBlock(b)).filter((b): b is CityArticleBlock => b !== null)
     : [];
+  const primaryManuscript = deckManuscripts
+    ? (lang ? deckManuscripts[lang] : undefined) ?? deckManuscripts.original ?? Object.values(deckManuscripts)[0]
+    : undefined;
   const rawPlain = typeof raw.plainText === "string" ? raw.plainText : "";
   const plainText = rawPlain ||
     segments.map((part) => part.text).join("\n\n") ||
     articleBlocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") ||
+    primaryManuscript?.blocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") ||
     deckSections?.map((s) => s.text.trim()).filter(Boolean).join("\n\n") || "";
 
   return {
@@ -437,6 +686,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
         }
       : {}),
     format: raw.format === "article" ? "article" : "short",
+    ...(workKind ? { workKind } : {}),
+    ...credits,
     title: typeof raw.title === "string" ? raw.title : "",
     lead: typeof raw.lead === "string" ? raw.lead : "",
     plainText,
@@ -447,8 +698,9 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
     ...(deckSections && deckSections.length > 0 ? { deckSections } : {}),
     ...(deckArticles ? { deckArticles } : {}),
-    ...(Object.keys(deckManuscripts).length ? { deckManuscripts } : {}),
+    ...(deckManuscripts ? { deckManuscripts } : {}),
     ...(articleLangs && articleLangs.length > 0 ? { articleLangs } : {}),
+    ...(articleRefs ? { articleRefs } : {}),
     ...(raw.segments !== undefined ? { segments } : {}),
     ...(targets ? { targets } : {}),
     ...(assetCids ? { assetCids } : {}),
@@ -525,11 +777,15 @@ export function parsePosted(raw: unknown): CityPostedNote | null {
     : [];
   const fromRefs = Array.isArray(raw.fromRefs) ? raw.fromRefs.filter((x): x is string => typeof x === "string") : undefined;
   const echo = parseEchoMetrics(raw.echo ?? raw.echoMetrics);
+  const workKind = parseWorkKind(raw.workKind);
+  const credits = parseCreatorCredits(raw);
   return {
     key: raw.key,
     at: typeof raw.at === "number" ? raw.at : 0,
     title: typeof raw.title === "string" ? raw.title : "Published",
     excerpt: typeof raw.excerpt === "string" ? raw.excerpt : "",
+    ...(workKind ? { workKind } : {}),
+    ...credits,
     ...(typeof raw.entityId === "string" && raw.entityId.length > 0 ? { entityId: raw.entityId } : {}),
     ...(typeof raw.eventId === "string" ? { eventId: raw.eventId } : {}),
     ...(fromRefs && fromRefs.length > 0 ? { fromRefs } : {}),
@@ -603,11 +859,16 @@ export function parseMaterial(raw: unknown): CityMaterialItem | null {
         ? asset.mime
         : undefined;
 
+  const workKind = parseWorkKind(raw.workKind);
+  const credits = parseCreatorCredits(raw);
+
   return {
     id: raw.id,
     ref: raw.ref,
     pool,
     kind,
+    ...(workKind ? { workKind } : {}),
+    ...credits,
     title: raw.title,
     ...(typeof raw.at === "number" ? { at: raw.at } : {}),
     ...(typeof raw.authorName === "string" ? { authorName: raw.authorName } : {}),
