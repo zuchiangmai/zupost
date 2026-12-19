@@ -22,6 +22,12 @@ Multi-platform creator studio and draft composer Chrome extension (WXT + Manifes
 3. Open **Distribute**, choose signed-in channels and prepare the drafts together. ZuPost renders SVG slides as PNG before handoff. Review and publish each draft on its platform.
 4. Check **Published** for the links. If ZuPost cannot detect a link, paste the published URL when prompted. Pending receipts stay in this browser and retry when the same city and viewer sync again.
 
+### Save an illustrated article to several X accounts
+
+In **Distribute**, choose **X Article** for each signed-in account. Keep the X editor open while ZuPost adds the cover, body images and captions. ZuPost checks the account again after switching and reopens each saved article before advancing. **Saved in X** means the draft has passed that check. Publishing remains a separate action in X.
+
+If saving stops, leave the article open and use **Retry** on the same delivery. ZuPost checks its saved address before filling missing items. If the address was lost, a single exact title match in the visible X list can recover an interrupted draft when the text matches and ZuPost image markers remain. Conflicting accounts, duplicate titles and changes to text or existing captions stop recovery. Keep your edits in X and review the draft before continuing.
+
 For an offline editor preview, serve the build directory as a local static site and open `/studio.html?demo=1&draft=event-story`. This preview uses sample material and simulated channels.
 
 ## Official Chrome Web Store Identity
@@ -34,9 +40,7 @@ For an offline editor preview, serve the build directory as a local static site 
 
 ```sh
 npm install
-npm run verify:static
-npm test
-npm run build
+npm run verify
 ```
 
 1. Open `chrome://extensions` and enable **Developer mode**.

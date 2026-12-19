@@ -1,6 +1,11 @@
-import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext } from "../contracts/composer.ts";
+import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext, PublishJob, ChannelOverride, DeliveryTarget } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
-import { resolveDeliveryForChannel } from "../core/format-engine.ts";
+import { xArticleUrl } from "../core/delivery-run.ts";
+import { buildAnchoredArticleHtml } from "../core/article-figures.ts";
+import { waitForActiveHandle } from "./active-handle.ts";
+import { type XArticleMediaRequest, writeXArticleCaptionMainWorld } from "./x-article.ts";
+import type { XArticleCheck, XArticleProgress } from "./inject-types.ts";
+import { manuscriptToCleanHtml, resolveDeliveryForChannel } from "../core/format-engine.ts";
 import { isPageAccessError, navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import {
   injectBlueskyMainWorld,
@@ -22,7 +27,6 @@ import {
   type InjectResult,
   type ThreadInjectPayload,
   type VideoInjectPayload,
-  type XMediaInjectPayload,
 } from "./overseas-injectors.ts";
 import { switchXAccount } from "./x-account.ts";
 
@@ -43,11 +47,18 @@ export class AdapterStopError extends Error {
 const FILL_TIMEOUT_DETAIL =
   "Filling the draft timed out. Copy the formatted text and paste it into the open tab. ZuPost will not click Publish.";
 
+class XArticleTimeout extends AdapterStopError {
+  constructor() {
+    super("Check the open X article before retrying. Its save hasn’t been confirmed.", "save-pending");
+  }
+}
+
 async function runInjected<TArg>(
   tabId: number,
   func: (arg: TArg) => Promise<InjectResult>,
   arg: TArg,
   timeoutMs: number,
+  timeout = new AdapterStopError(FILL_TIMEOUT_DETAIL),
 ): Promise<InjectResult> {
   try {
     const results = await withDeadline(
@@ -58,7 +69,7 @@ async function runInjected<TArg>(
         args: [arg],
       }),
       timeoutMs,
-      new AdapterStopError(FILL_TIMEOUT_DETAIL, "dom-changed"),
+      timeout,
     );
     const first = results[0]?.result;
     if (!first) {
@@ -106,50 +117,6 @@ async function execMainWorld<TArg>(
   return settledInject(await runInjected(tabId, func, arg, timeoutMs));
 }
 
-async function attachXArticleMedia(
-  tabId: number,
-  payload: XMediaInjectPayload,
-  activeHandle: string | undefined,
-): Promise<InjectResult> {
-  try {
-    return await runInjected(tabId, injectXArticleMediaMainWorld, payload, 30000);
-  } catch (err) {
-    if (err instanceof AdapterStopError) {
-      throw new AdapterStopError(
-        "The article text is in the editor, but an image didn’t finish uploading. Paste that image, or copy the article and paste it again.",
-        "dom-changed",
-        activeHandle,
-      );
-    }
-    throw err;
-  }
-}
-
-async function fillXArticleText(tabId: number, payload: ArticleInjectPayload): Promise<InjectResult> {
-  const attempt = async (next: ArticleInjectPayload, timeoutMs: number): Promise<InjectResult> =>
-    runInjected(tabId, injectXArticleMainWorld, next, timeoutMs);
-
-  let result: InjectResult;
-  try {
-    result = await attempt(payload, 18000);
-  } catch (err) {
-    if (!(err instanceof AdapterStopError) || payload.skipOpen || !/timed out/i.test(err.message)) throw err;
-    await waitForTabComplete(tabId, 8000);
-    result = await attempt({ ...payload, skipOpen: true }, 18000);
-  }
-
-  if (!result.ok && result.reopenUrl !== undefined && !payload.skipOpen) {
-    if (result.reopenUrl) {
-      await navigateTabAndWait(tabId, result.reopenUrl, 10000);
-      result = await attempt({ ...payload, skipOpen: true }, 18000);
-    } else {
-      await waitForTabComplete(tabId, 10000);
-      result = await attempt(payload, 18000);
-    }
-  }
-  return result;
-}
-
 async function fillXThreadDraft(
   tabId: number,
   payload: ThreadInjectPayload,
@@ -157,85 +124,249 @@ async function fillXThreadDraft(
   return settledInject(await runInjected(tabId, injectXThreadMainWorld, payload, 45000));
 }
 
-async function fillXArticleDraft(
-  ctx: ComposerContext,
-): Promise<{ readonly draftUrl: string; readonly activeHandle?: string }> {
-  const delivery = resolveDeliveryForChannel("x-article", ctx.job.work, {
-    ...(ctx.override ? { override: ctx.override } : {}),
+function xArticleEdition(job: PublishJob, target: DeliveryTarget, override?: ChannelOverride) {
+  const expectedHandle = target.expectedHandle?.trim().replace(/^@/, "").toLowerCase() ?? "";
+  if (!/^[a-z0-9_]{1,15}$/.test(expectedHandle) || expectedHandle === "unknown") {
+    throw new AdapterStopError("Choose the X account for this article.", "account-mismatch");
+  }
+  const delivery = resolveDeliveryForChannel("x-article", job.work, {
+    ...(override ? { override } : {}),
     preferredAspect: "16:9",
   });
-  if (delivery.kind !== "article") {
-    throw new Error("This channel requires an article manuscript.");
-  }
-  const { expectedHandle } = ctx.target;
-  const mediaGuard = ctx.job.automatic ? { automatic: true as const, expectedHandle: expectedHandle ?? "" } : {};
-  const textPayload: ArticleInjectPayload = {
-    ...(ctx.job.automatic ? { automatic: true } : {}),
-    title: delivery.title,
-    ...(delivery.lead ? { lead: delivery.lead } : {}),
-    htmlContent: delivery.cleanHtml,
-    ...(delivery.inlineFigures.length > 0 ? { anchoredHtml: delivery.anchoredHtml } : {}),
-    plainText: delivery.plainText,
-    ...(expectedHandle ? { expectedHandle } : {}),
-    ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
-    reverseFigures: [],
+  if (delivery.kind !== "article") throw new AdapterStopError("This channel requires an article manuscript.");
+  if (!delivery.title.trim()) throw new AdapterStopError("Add an article title before filling X.");
+  const clean = delivery.cleanHtml.trim() || manuscriptToCleanHtml(delivery.plainText, delivery.title).cleanHtml;
+  const { anchoredHtml, placements } = buildAnchoredArticleHtml(clean, delivery.orderedFigures, undefined, delivery.lead);
+  if (!anchoredHtml) throw new AdapterStopError("Add the article body before filling X.");
+  const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const lead = delivery.lead?.trim();
+  const html = lead && !anchoredHtml.includes(lead) && !anchoredHtml.includes(escape(lead))
+    ? "<p>" + escape(lead) + "</p>" + anchoredHtml : anchoredHtml;
+  let legacyHtml = html;
+  const figures = placements.map(({ anchorToken, caption }) => {
+    if (caption?.trim()) {
+      const marker = "<p>" + anchorToken + "</p>";
+      legacyHtml = legacyHtml.replace(marker, () => marker + "<p><em>" + escape(caption.trim()) + "</em></p>");
+    }
+    return { anchorToken, ...(caption ? { caption } : {}) };
+  });
+  const check = {
+    title: delivery.title, html, expectedHandle, cover: Boolean(delivery.cover), figures,
+    ...(legacyHtml === html ? {} : { legacyHtml }),
   };
-  const total = 1 + (delivery.cover ? 1 : 0) + delivery.inlineFigures.length;
+  const payload: ArticleInjectPayload = {
+    expectedHandle, title: delivery.title, htmlContent: html, plainText: delivery.plainText, reverseFigures: [],
+    ...(job.automatic ? { automatic: true } : {}),
+    ...(legacyHtml === html ? {} : { legacyHtml }),
+  };
+  return { check, payload, placements, cover: delivery.cover };
+}
+
+async function inspectXArticle(
+  tabId: number,
+  check: XArticleCheck,
+): Promise<XArticleProgress> {
+  const timeoutMs = check.mode === "readback" ? 36000 : check.mode === "partial" ? 55000 : 12000;
+  const read = () => runInjected(tabId, waitForXArticleDraftSavedMainWorld, { ...check, timeoutMs }, timeoutMs + 15000, new XArticleTimeout());
+  const result = await read().catch((error: unknown) => {
+    if (error instanceof XArticleTimeout) return read();
+    throw error;
+  });
+  settledInject(result);
+  if (!result.article || result.activeHandle?.toLowerCase() !== check.expectedHandle ||
+      !check.draftUrl || xArticleUrl(result.draftUrl) !== check.draftUrl) {
+    throw new AdapterStopError("X didn’t confirm this draft. Keep it open and retry.", "save-pending");
+  }
+  return result.article;
+}
+
+export async function verifySavedXArticle(
+  tabId: number,
+  draftUrl: string,
+  job: PublishJob,
+  target: DeliveryTarget,
+  override: ChannelOverride | undefined,
+): Promise<void> {
+  const url = xArticleUrl(draftUrl);
+  if (!url) throw new AdapterStopError("Open the saved article in X.");
+  const { check } = xArticleEdition(job, target, override);
+  await inspectXArticle(tabId, { ...check, mode: "complete", draftUrl: url });
+}
+
+async function readBackXArticle(
+  draftUrl: string,
+  check: Omit<XArticleCheck, "mode">,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const tab = await chrome.tabs.create({ url: draftUrl, active: false });
+  if (tab.id === undefined) throw new AdapterStopError("X couldn’t reopen this draft.", "save-pending");
+  const id = tab.id;
+  try {
+    await waitForTabComplete(id, 16000, signal);
+    signal?.throwIfAborted();
+    await inspectXArticle(id, { ...check, draftUrl, mode: "readback" });
+  } finally {
+    await chrome.tabs.remove(id).catch(() => {});
+  }
+}
+
+async function fillXArticleText(
+  ctx: ComposerContext,
+  payload: ArticleInjectPayload,
+): Promise<InjectResult> {
+  const { tabId, signal, resumeArticleUrl } = ctx;
+  signal?.throwIfAborted();
+  const attempt = (next: ArticleInjectPayload) => runInjected(tabId, injectXArticleMainWorld, next, 65000, new XArticleTimeout());
+  if (resumeArticleUrl) return { ok: true, draftUrl: resumeArticleUrl };
+  const recover = async (err: unknown): Promise<InjectResult> => {
+    signal?.throwIfAborted();
+    const url = xArticleUrl((await chrome.tabs.get(tabId).catch(() => undefined))?.url);
+    if (!url) throw err;
+    const handle = await waitForActiveHandle(tabId, () => true, 10000, signal, true);
+    if (!handle || handle.toLowerCase() !== payload.expectedHandle) throw err;
+    return { ok: true, draftUrl: url, activeHandle: handle };
+  };
+  let result = await attempt(payload).catch(recover);
+  signal?.throwIfAborted();
+  if (!result.ok && result.reopenUrl !== undefined) {
+    if (result.reopenUrl) {
+      if (!/^https:\/\/x\.com\/compose\/articles\/new\/?(?:[?#].*)?$/.test(result.reopenUrl)) {
+        throw new AdapterStopError("Open a new X article for this account.");
+      }
+      await navigateTabAndWait(tabId, result.reopenUrl, 12000, signal);
+    } else {
+      await waitForTabComplete(tabId, 10000, signal);
+    }
+    signal?.throwIfAborted();
+    result = await attempt({ ...payload, skipOpen: true }).catch(recover);
+  }
+  return result;
+}
+
+async function fillXArticleDraft(
+  ctx: ComposerContext,
+): Promise<{ readonly draftUrl: string; readonly activeHandle: string }> {
+  const { signal, tabId, resumeArticleUrl } = ctx;
+  const { check, payload, placements, cover } = xArticleEdition(ctx.job, ctx.target, ctx.override);
+  const { expectedHandle } = check;
+  const total = 2 + (cover ? 1 : 0) + placements.length;
+  const files = new Map<string, File>();
   ctx.reportProgress(0, total);
-  await chrome.tabs.update(ctx.tabId, { active: true }).catch(() => {});
-  const textResult = settledInject(
-    ctx.job.automatic
-      ? await runInjected(ctx.tabId, injectXArticleMainWorld, textPayload, 18000)
-      : await fillXArticleText(ctx.tabId, textPayload),
-  );
-  ctx.reportProgress(1, total);
-  let uploaded = 1;
-  if (delivery.cover) {
-    const file = await serializeFileForPage(await ctx.resolveAsset(delivery.cover, "16:9"));
-    const media = await attachXArticleMedia(ctx.tabId, { ...mediaGuard, file, role: "cover" }, textResult.activeHandle);
-    if (!media.ok) {
-      throw new AdapterStopError(
-        media.detail || "The article text is in the editor, but the cover image was not attached.",
-        media.code ?? "dom-changed",
-        textResult.activeHandle,
-      );
+  for (const asset of [cover, ...placements.map((figure) => figure.asset)]) {
+    if (!asset || files.has(asset.cid)) continue;
+    signal?.throwIfAborted();
+    const file = await withDeadline(ctx.resolveAsset(asset, "16:9"), 25000,
+      new AdapterStopError("An article image took too long to load. Reconnect and retry."));
+    if (!file.size || !file.type.startsWith("image/") || /^image\/svg/i.test(file.type)) {
+      throw new AdapterStopError("Check the original images before filling X.");
     }
-    uploaded += 1;
-    ctx.reportProgress(uploaded, total);
+    files.set(asset.cid, file);
   }
-  for (const fig of delivery.inlineFigures) {
-    const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, "16:9"));
-    const media = await attachXArticleMedia(
-      ctx.tabId,
-      {
-        file,
-        ...mediaGuard,
-        role: "inline",
-        blockIndex: fig.blockIndex,
-        anchorToken: fig.anchorToken,
-        ...(fig.caption ? { caption: fig.caption } : {}),
-      },
-      textResult.activeHandle,
+  signal?.throwIfAborted();
+  if (resumeArticleUrl && xArticleUrl(resumeArticleUrl) !== resumeArticleUrl) {
+    throw new AdapterStopError("Open the original X article before retrying.");
+  }
+  await chrome.tabs.update(tabId, { active: true });
+  const assertAccount = async (stable = false): Promise<void> => {
+    const current = await waitForActiveHandle(tabId, () => true, 10000, signal, stable);
+    if (current.toLowerCase() !== expectedHandle) {
+      throw new AdapterStopError("Check the signed-in X account before continuing.", "account-mismatch", current);
+    }
+  };
+  await assertAccount(true);
+  let opened = resumeArticleUrl;
+  try {
+    const text = await fillXArticleText(ctx, payload);
+    signal?.throwIfAborted();
+    const prior = !resumeArticleUrl && !ctx.job.automatic ? xArticleUrl(text.existingDraftUrl) : undefined;
+    const draftUrl = prior ?? xArticleUrl(text.draftUrl);
+    if (prior) {
+      await navigateTabAndWait(tabId, prior, 16000, signal);
+      await assertAccount(true);
+      const stored = await inspectXArticle(tabId, { ...check, mode: "partial", draftUrl: prior });
+      signal?.throwIfAborted();
+      if ((stored.missing.length || stored.needsCover || stored.captions.length) &&
+        !stored.missing.some((item) => item.anchorToken)) {
+        throw new AdapterStopError("An existing draft has this title. Check it in X before adding images.", "save-pending");
+      }
+    }
+    if (draftUrl && (prior || text.ok || text.code === "save-pending")) {
+      if (opened && opened !== draftUrl) throw new AdapterStopError("The X article address changed.");
+      opened = draftUrl;
+      ctx.onArticleOpened?.(draftUrl);
+    }
+    if (!prior) settledInject(text);
+    if (!draftUrl) throw new AdapterStopError("X hasn’t assigned a draft address. Keep the article open.", "save-pending");
+    const progress = async (): Promise<XArticleProgress> => {
+      signal?.throwIfAborted();
+      const status = await inspectXArticle(tabId, { ...check, mode: "partial", draftUrl });
+      signal?.throwIfAborted();
+      ctx.reportProgress(total - 1 - status.missing.length - status.captions.length - Number(status.needsCover), total);
+      return status;
+    };
+    const writeOnce = async <T>(func: (arg: T) => Promise<InjectResult>, arg: NoInfer<T>, timeoutMs: number) => {
+      try {
+        settledInject(await runInjected(tabId, func, arg, timeoutMs, new XArticleTimeout()));
+      } catch (error) {
+        if (!(error instanceof XArticleTimeout)) throw error;
+      }
+      return progress();
+    };
+    let status = await progress();
+    while (status.needsCover || status.missing.length || status.captions.length) {
+      const captionIndex = status.captions[0];
+      if (captionIndex !== undefined) {
+        await assertAccount();
+        signal?.throwIfAborted();
+        const revised = await writeOnce(writeXArticleCaptionMainWorld, {
+          ...check, mode: "partial", draftUrl, captionIndex,
+        }, 30000);
+        if (revised.captions.includes(captionIndex) || revised.missing.length !== status.missing.length ||
+          revised.captions.length !== status.captions.length - 1 || revised.needsCover !== status.needsCover) {
+          throw new AdapterStopError("Check the caption on the last X image.", "save-pending");
+        }
+        status = revised;
+        continue;
+      }
+      const missing = status.needsCover ? undefined : status.missing[0];
+      const placement = missing && placements[missing.index];
+      const asset = status.needsCover ? cover : placement?.asset;
+      const original = asset && files.get(asset.cid);
+      if (!original) throw new AdapterStopError("Check the source for this image.", "save-pending");
+      const file = await serializeFileForPage(original);
+      await assertAccount();
+      signal?.throwIfAborted();
+      const media: XArticleMediaRequest = {
+        file, expectedHandle, draftUrl,
+        check: { ...check, mode: "partial", draftUrl },
+        ...(ctx.job.automatic ? { automatic: true } : {}),
+        ...(placement && missing ? {
+          role: "inline", figureIndex: missing.index, blockIndex: placement.blockIndex, offset: missing.offset,
+          markers: check.figures.map((item) => item.anchorToken),
+          ...(missing.anchorToken ? { anchorToken: missing.anchorToken } : {}),
+        } : { role: "cover" }),
+      };
+      const next = await writeOnce(injectXArticleMediaMainWorld, media, 60000);
+      if (next.needsCover || (missing && next.missing.some((item) => item.index === missing.index)) ||
+          next.missing.length !== status.missing.length - Number(Boolean(missing))) {
+        throw new AdapterStopError("X didn’t keep the last image in place. Check this draft before retrying.", "save-pending");
+      }
+      status = next;
+    }
+    await readBackXArticle(draftUrl, check, signal);
+    await assertAccount();
+    signal?.throwIfAborted();
+    ctx.reportProgress(total, total);
+    return { draftUrl, activeHandle: expectedHandle };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!opened) throw error;
+    throw new AdapterStopError(
+      error instanceof Error ? error.message : "Keep the X draft open and retry the save.",
+      "save-pending", error instanceof AdapterStopError ? error.activeHandle ?? expectedHandle : expectedHandle,
     );
-    if (!media.ok) {
-      throw new AdapterStopError(
-        media.detail || "The article text is in the editor, but an inline image was not attached.",
-        media.code ?? "dom-changed",
-        textResult.activeHandle,
-      );
-    }
-    uploaded += 1;
-    ctx.reportProgress(uploaded, total);
-    await new Promise((resolve) => setTimeout(resolve, 220));
   }
-  await chrome.scripting
-    .executeScript({
-      target: { tabId: ctx.tabId },
-      world: "MAIN",
-      func: waitForXArticleDraftSavedMainWorld,
-    })
-    .catch(() => {});
-  return textResult;
 }
 
 async function prepareArticleInjectPayload(

@@ -1,4 +1,6 @@
 import { ruleKey } from "../core/auto-fill.ts";
+import { useOfficialDrafts } from "./useOfficialDrafts.ts";
+import { articleAccounts, isPolDraftRow } from "../core/x-draft-accounts.ts";
 import type { Editor } from "@tiptap/react";
 import { LoroDoc } from "loro-crdt";
 import type { LoroDocType } from "loro-prosemirror";
@@ -23,7 +25,7 @@ import type {
   PublishWork,
   ShortSegment,
 } from "../contracts/composer.ts";
-import type { ActiveDeliveryRun, ChannelSessionInfo, ExtensionRequest } from "../contracts/messages.ts";
+import type { ActiveDeliveryRun, ChannelSessionInfo, ExtensionRequest, StudioHandoffState } from "../contracts/messages.ts";
 import {
   canReopenCityEdit,
   cityArticleContent,
@@ -33,10 +35,13 @@ import {
   previewBodyHtml,
   type CityDraftSource,
 } from "../core/city-article.ts";
+import { cityDraftAttachments, photosBySegment, selectedCityAccounts } from "../core/city-intake.ts";
+import { isPreviousArticle, oldArticleQueue, previousArticles } from "../core/x-draft-history.ts";
 import { canAccessDelivery, cityScopeKey } from "../core/city-scope.ts";
 import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
+  accountOverrideKey,
   type ConnectedChannelAccount,
   filterConnectedAccountsForEntity,
   loadConnectedAccounts,
@@ -93,7 +98,10 @@ import {
 } from "../core/pol-bridge.ts";
 import { isSlideVector, prepareSlideImages, renderSlideImage } from "../core/recap-media.ts";
 import { renderQuoteCardAsset } from "../core/quote-card.ts";
-import { buildServerScheduleRequest, matchSchedulableTargets } from "../core/server-schedule.ts";
+import { getComposerAdapter } from "../adapters/registry.ts";
+import { preflightText } from "./delivery-text.ts";
+import { previewDelivery, runChannelPreflight } from "../core/preflight.ts";
+import { buildServerScheduleRequests, matchSchedulableTargets } from "../core/server-schedule.ts";
 import {
   AssetGrid,
   type CanonicalArchiveAssetTab,
@@ -126,6 +134,7 @@ interface LocalDraftRecord {
   readonly creditText?: string;
   readonly coverCid?: string | null;
   readonly media?: readonly AssetRef[];
+  readonly segmentCids?: readonly (readonly string[])[];
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -200,12 +209,19 @@ function saveLocalDrafts(list: readonly LocalDraftRecord[]): void {
   }
 }
 
+function persistentMedia(items: readonly { readonly asset: AssetRef }[]): AssetRef[] {
+  return [...new Map(items.map(({ asset }) =>
+    [asset.cid, asset.source.kind === "inline" || asset.source.kind === "url" && /^(data|blob):/.test(asset.source.url)
+      ? { ...asset, source: { kind: "url" as const, url: localMediaCacheUrl(asset.cid) } } : asset])).values()];
+}
+
 export function StudioApp(): ReactNode {
   const { locale, toggleLocale, t } = useLocale();
   const initialQuery = useMemo(() => new URLSearchParams(window.location.search), []);
 
   const initialEventQuery = initialQuery.get("event") ?? undefined;
   const initialDraftQuery = initialQuery.get("draft") ?? undefined;
+  const initialArticleLang = initialQuery.get("article");
   const initialTabQuery = initialQuery.get("tab") ?? undefined;
   const initialCatQuery = initialQuery.get("cat");
   const initialAssetCategory: CanonicalArchiveAssetTab | undefined =
@@ -255,9 +271,10 @@ export function StudioApp(): ReactNode {
   const [schedulableAccounts, setSchedulableAccounts] = useState<readonly CitySchedulableAccount[]>([]);
   const [pickedIds, setPickedIds] = useState<string[]>([]);
 
-  const pendingHandoffRef = useRef<{ readonly eventId?: string; readonly draftId?: string } | null>(
+  const pendingHandoffRef = useRef<Pick<StudioHandoffState, "scope" | "eventId" | "draftId" | "articleLang"> | null>(
     initialDraftQuery
       ? {
+          ...(initialArticleLang ? { articleLang: initialArticleLang } : {}),
           ...(initialEventQuery ? { eventId: initialEventQuery } : {}),
           draftId: initialDraftQuery,
         }
@@ -271,6 +288,7 @@ export function StudioApp(): ReactNode {
     return saved;
   });
 
+  const [priorArticles] = useState(() => previousArticles(window.localStorage, loadLocalDrafts()));
   const initialDraft = localDrafts.find((d) => !d.citySource) ?? makeBlankDraft();
   const currentScope = cityScopeKey(citySession);
   const visibleDrafts = useMemo(() => localDrafts.filter((record) =>
@@ -287,7 +305,7 @@ export function StudioApp(): ReactNode {
     ? resolveVenueDraftPair(cityDrafts, activeCityDraftId) : null, [activeCityDraftId, activeSource, cityDrafts, currentScope]);
   const [activeEventId, setActiveEventId] = useState<string>(initialEventQuery ?? "");
   const [activeDeckSections, setActiveDeckSections] = useState<readonly CityDeckSection[]>([]);
-  const [segmentMedia, setSegmentMedia] = useState<readonly (readonly AssetRef[])[]>([]);
+  const [segmentCids, setSegmentCids] = useState<readonly (readonly string[])[]>(initialDraft.segmentCids ?? []);
   const [editorMountKey, setEditorMountKey] = useState<number>(1);
   const [, setToolbarTick] = useState<number>(0);
   const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
@@ -299,6 +317,8 @@ export function StudioApp(): ReactNode {
   const [sourceRefs, setSourceRefs] = useState<string[]>([...initialDraft.sourceRefs]);
   const [coverMedia, setCoverMedia] = useState<AttachedMediaItem | null>(null);
   const [attachedMedia, setAttachedMedia] = useState<AttachedMediaItem[]>([]);
+  const segmentMedia = useMemo(() => photosBySegment(shortSegments, segmentCids, attachedMedia),
+    [shortSegments, segmentCids, attachedMedia]);
   const [videoMedia, setVideoMedia] = useState<AttachedMediaItem | null>(null);
 
   const isDemoMode = initialQuery.get("demo") === "1";
@@ -306,7 +326,7 @@ export function StudioApp(): ReactNode {
     loadConnectedAccounts({ demoMode: isDemoMode }),
   );
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => {
-    const initial = loadConnectedAccounts({ demoMode: isDemoMode });
+    const initial = loadConnectedAccounts({ demoMode: isDemoMode }).filter((acc) => !isPolDraftRow(acc.id));
     const seenFamilies = new Set<string>();
     const picked: string[] = [];
     for (const acc of initial) {
@@ -317,7 +337,9 @@ export function StudioApp(): ReactNode {
     }
     return picked;
   });
-  const [overrides, setOverrides] = useState<Record<ChannelId, ChannelOverride>>({});
+  const [overrides, setOverrides] = useState<Record<string, ChannelOverride>>({});
+  const [extraMedia, setExtraMedia] = useState<AttachedMediaItem[]>([]);
+  const distributionPhotoKey = useRef("");
   const [sessions, setSessions] = useState<Record<ChannelId, ChannelSessionInfo>>({});
   const [preparing, setPreparing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
@@ -360,6 +382,10 @@ export function StudioApp(): ReactNode {
       readonly materials: readonly CityMaterialItem[];
       readonly schedulableAccounts?: readonly CitySchedulableAccount[];
     }) => {
+      const pending = pendingHandoffRef.current;
+      const scope = cityScopeKey(bundle.session);
+      if (pending?.scope && pending.scope !== scope) pendingHandoffRef.current = null;
+      else if (pending && scope) pendingHandoffRef.current = { ...pending, scope };
       setCitySession(bundle.session);
       setCityEntities(bundle.entities);
       setActiveEntityId((prev) =>
@@ -376,23 +402,23 @@ export function StudioApp(): ReactNode {
     [],
   );
 
-  const refreshSessions = useCallback(async (): Promise<void> => {
+  const refreshSessions = useCallback(async () => {
     const probed = await probeChannelSessions(ALL_PROBE_CHANNELS);
     const map: Record<ChannelId, ChannelSessionInfo> = {};
     for (const s of probed) map[s.channel] = s;
     setSessions(map);
+    return map;
   }, []);
 
   useEffect(() => {
+    let version = 0;
     void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
+      if (version !== 0) return;
       if (handoff) {
         if (handoff.newDraft) {
           window.setTimeout(() => newDraftRef.current(), 0);
         } else if (handoff.eventId || handoff.draftId) {
-          pendingHandoffRef.current = {
-            ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
-            ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
-          };
+          pendingHandoffRef.current = handoff;
         }
         void consumeStudioHandoff(handoff.handoffId);
       }
@@ -405,21 +431,20 @@ export function StudioApp(): ReactNode {
     });
 
     const unsubCity = subscribeCityBridgeUpdates((bundle) => {
+      version++;
       applyCityBundle(bundle);
       setCityConnected(Boolean(bundle.session.viewerDid));
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      const requested = ++version;
       if (handoff.newDraft) {
         newDraftRef.current();
       } else if (handoff.eventId || handoff.draftId) {
-        pendingHandoffRef.current = {
-          ...(handoff.eventId ? { eventId: handoff.eventId } : {}),
-          ...(handoff.draftId ? { draftId: handoff.draftId } : {}),
-        };
+        pendingHandoffRef.current = handoff;
       }
       void consumeStudioHandoff(handoff.handoffId);
       void fetchCityBridgeState().then(({ bundle, connected }) => {
-        if (connected || bundle.drafts.length > 0) {
+        if (requested === version && (connected || bundle.drafts.length > 0)) {
           applyCityBundle(bundle);
           setCityConnected(connected);
         }
@@ -434,6 +459,7 @@ export function StudioApp(): ReactNode {
       });
     }, 1500);
     return () => {
+      version++;
       unsubCity();
       unsubHandoff();
       unsubSessions();
@@ -484,16 +510,15 @@ export function StudioApp(): ReactNode {
       ...(effectiveEntityId ? { entityId: effectiveEntityId } : {}),
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
-      title: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : title,
-      lead: composerFormat === "short" && !(activeSource?.edition || activeSource?.lang) ? "" : lead,
+      title: composerFormat === "short" && !activeSource ? "" : title,
+      lead: composerFormat === "short" && !activeSource ? "" : lead,
       bodyHtml: persistableBodyHtml(bodyHtml),
       plainText: activeSource?.edition || activeSource?.lang ? plainText : effectivePlain,
       shortSegments,
+      ...(segmentCids.length ? { segmentCids } : {}),
       sourceRefs,
       coverCid: coverMedia?.asset.cid ?? null,
-      media: [...new Map([...attachedMedia, ...(coverMedia ? [coverMedia] : [])].map(({ asset }) =>
-        [asset.cid, asset.source.kind === "inline" || asset.source.kind === "url" && /^(data|blob):/.test(asset.source.url)
-          ? { ...asset, source: { kind: "url" as const, url: localMediaCacheUrl(asset.cid) } } : asset])).values()],
+      media: persistentMedia(coverMedia ? [...attachedMedia, coverMedia] : attachedMedia),
       ...(coverMedia?.asset.fromRef ? { coverRef: coverMedia.asset.fromRef } : {}),
       updatedAt: Date.now(),
     };
@@ -520,12 +545,17 @@ export function StudioApp(): ReactNode {
     plainText,
     screen,
     shortSegments,
+    segmentCids,
     sourceRefs,
     title,
   ]);
 
-  const draftRun = runForDraft(deliveries, activeCityDraftId ?? activeDraftId);
-  const activeRun = draftRun && draftRun.job.jobId !== closedRunId ? draftRun : null;
+  const draftRun = runForDraft(deliveries.filter(({ job }) =>
+    canAccessDelivery(job, citySession) && job.entityId === (activeDraftEntityId ?? activeEntityId) &&
+    job.sourceRevision === activeSource?.revision), activeCityDraftId ?? activeDraftId);
+  const activeRun = draftRun && !oldArticleQueue(draftRun.job, citySession) && !draftRun.paused && draftRun.job.jobId !== closedRunId &&
+    (!isRunFinished(draftRun) || draftRun.job.targets.some((target) => draftRun.states[target.id]?.state === "published"))
+    ? draftRun : null;
 
   const openDistribute = useCallback((): void => {
     setClosedRunId(draftRun && isRunFinished(draftRun) ? draftRun.job.jobId : "");
@@ -550,21 +580,34 @@ export function StudioApp(): ReactNode {
     [activeEntityId, allConnectedAccounts],
   );
 
+  const hasPolXOptIn = useMemo(
+    () => connectedAccounts.some((acc) => acc.familyId === "x" && acc.xDraftVia === "post"),
+    [connectedAccounts],
+  );
+
+  const deliveryAccounts = useMemo(() =>
+    citySession.xDraftApi && composerFormat === "article" && hasPolXOptIn
+      ? articleAccounts(connectedAccounts, schedulableAccounts, currentScope, activeEntityId)
+      : connectedAccounts,
+    [citySession.xDraftApi, composerFormat, hasPolXOptIn, connectedAccounts, schedulableAccounts, currentScope, activeEntityId]);
+  const selectedEntity = useRef("");
   useEffect(() => {
+    const entityChanged = selectedEntity.current !== activeEntityId;
+    selectedEntity.current = activeEntityId;
     setSelectedAccountIds((prev) => {
-      const valid = prev.filter((id) => connectedAccounts.some((acc) => acc.id === id));
-      if (valid.length > 0) return valid;
+      const valid = prev.filter((id) => deliveryAccounts.some((acc) => acc.id === id));
+      if (!entityChanged || valid.length > 0) return valid;
       const seenFamilies = new Set<string>();
       const defaults: string[] = [];
       for (const acc of connectedAccounts) {
-        if (!seenFamilies.has(acc.familyId)) {
+        if (!isPolDraftRow(acc.id) && deliveryAccounts.includes(acc) && !seenFamilies.has(acc.familyId)) {
           seenFamilies.add(acc.familyId);
           defaults.push(acc.id);
         }
       }
       return defaults;
     });
-  }, [activeEntityId, connectedAccounts]);
+  }, [activeEntityId, connectedAccounts, deliveryAccounts]);
 
   const handleCreateLocalEntity = useCallback(
     (rawName: string): void => {
@@ -635,9 +678,9 @@ export function StudioApp(): ReactNode {
   const handleUpdateConnectedAccount = useCallback(
     (
       accountId: string,
-      patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+      patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind" | "xDraftVia">>,
     ): void => {
-      if ("handle" in patch || "defaultChannel" in patch || "subtarget" in patch || "kind" in patch)
+      if ("handle" in patch || "defaultChannel" in patch || "subtarget" in patch || "kind" in patch || "xDraftVia" in patch)
         revokeFill(accountId);
       setAllConnectedAccounts((prev) => {
         const next = updateConnectedAccount(prev, accountId, patch);
@@ -660,7 +703,7 @@ export function StudioApp(): ReactNode {
 
   const handleToggleAccountSelection = useCallback(
     (accountId: string): void => {
-      const target = connectedAccounts.find((a) => a.id === accountId);
+      const target = deliveryAccounts.find((a) => a.id === accountId);
       if (!target) return;
       setSelectedAccountIds((prev) => {
         if (prev.includes(accountId)) {
@@ -669,16 +712,17 @@ export function StudioApp(): ReactNode {
         return [...prev, accountId];
       });
     },
-    [connectedAccounts],
+    [deliveryAccounts],
   );
 
   const restoreDraftMedia = useCallback((rec: LocalDraftRecord, generation: number) => {
     const imported = cityDrafts.find((draft) => canReopenCityEdit(rec.citySource, draft, citySession));
     const assets = new Map((rec.media ?? []).map((asset) => [asset.cid, asset]));
-    for (const asset of imported?.assets ?? []) {
+    const edition = rec.citySource?.lang ? imported?.deckManuscripts?.[rec.citySource.lang] : undefined;
+    for (const asset of [...(imported?.assets ?? []), ...(edition?.assets ?? [])]) {
       if (assets.has(asset.cid)) assets.set(asset.cid, asset);
     }
-    if (!rec.media) {
+    if (!rec.media && !rec.citySource) {
       const refs = new Set(rec.sourceRefs);
       for (const item of materials) {
         if (item.kind !== "image" || !item.asset || !item.asset.mime.startsWith("image/")) continue;
@@ -707,9 +751,10 @@ export function StudioApp(): ReactNode {
 
     const entries = [...assets.values()].map((asset) => ({ asset }));
     setAttachedMedia(entries);
-    setCoverMedia(rec.coverCid === null ? null :
-      entries.find(({ asset }) => asset.cid === rec.coverCid || Boolean(rec.coverRef && asset.fromRef === rec.coverRef)) ??
-      entries[0] ?? null);
+    const cover = rec.coverCid !== undefined
+      ? entries.find(({ asset }) => asset.cid === rec.coverCid)
+      : rec.coverRef ? entries.find(({ asset }) => asset.fromRef === rec.coverRef) : entries[0];
+    setCoverMedia(cover ?? null);
     for (const { asset } of entries) {
       void (async () => {
         const previewUrl = isSlideVector(asset)
@@ -729,6 +774,15 @@ export function StudioApp(): ReactNode {
     (rec: LocalDraftRecord, skipRehydrate = false): void => {
       if (rec.citySource && rec.citySource.scope !== currentScope) return;
       const generation = ++draftGeneration.current;
+      if (rec.citySource) {
+        const entityId = rec.entityId ?? activeEntityId;
+        const imported = cityDrafts.find((draft) => canReopenCityEdit(rec.citySource, draft, citySession));
+        selectedEntity.current = entityId;
+        setSelectedAccountIds(selectedCityAccounts(imported, entityId, schedulableAccounts, allConnectedAccounts)
+          .filter((id) => !isPolDraftRow(id)));
+      } else {
+        setSelectedAccountIds((prev) => prev.filter((id) => !isPolDraftRow(id)));
+      }
       setActiveSource(rec.citySource);
       setActiveWorkKind(rec.workKind ?? rec.citySource?.workKind);
       setActiveCreator(rec.creator ?? rec.citySource?.creator);
@@ -736,9 +790,10 @@ export function StudioApp(): ReactNode {
       if (rec.entityId) setActiveEntityId(rec.entityId);
       setClosedRunId("");
       setOverrides({});
+      setExtraMedia([]);
       setVideoMedia(null);
       setActiveDeckSections([]);
-      setSegmentMedia([]);
+      setSegmentCids(rec.segmentCids ?? []);
       setActiveDraftId(rec.id);
       setActiveDraftEntityId(rec.entityId ?? activeEntityId);
       setActiveEventId(rec.eventId ?? "");
@@ -759,7 +814,7 @@ export function StudioApp(): ReactNode {
         restoreDraftMedia(rec, generation);
       }
     },
-    [activeEntityId, currentScope, initialPanelQuery, restoreDraftMedia],
+    [activeEntityId, allConnectedAccounts, cityDrafts, citySession, currentScope, initialPanelQuery, restoreDraftMedia, schedulableAccounts],
   );
 
   const handleNewDraft = useCallback((): void => {
@@ -770,17 +825,38 @@ export function StudioApp(): ReactNode {
       return next;
     });
     setActiveDeckSections([]);
-    setSegmentMedia([]);
+    setSegmentCids([]);
     setCoverMedia(null);
     setAttachedMedia([]);
     setVideoMedia(null);
     setOverrides({});
+    setExtraMedia([]);
     openDraftRecord(fresh);
   }, [activeEntityId, openDraftRecord]);
 
   useEffect(() => {
     newDraftRef.current = handleNewDraft;
   }, [handleNewDraft]);
+
+  const appendSegmentPhotos = useCallback((cids: readonly string[]) => {
+    if (composerFormat !== "short") return;
+    setSegmentCids((prev) => {
+      const next = [...prev];
+      while (next.length <= activeSegmentIdx) next.push([]);
+      next[activeSegmentIdx] = [...new Set([...(next[activeSegmentIdx] ?? []), ...cids])];
+      return next;
+    });
+  }, [activeSegmentIdx, composerFormat]);
+
+  const removeSegmentPhoto = (idx: number, cid?: string): void => {
+    const next = segmentMedia.map((items, index) =>
+      items.filter((item) => index !== idx || (cid && item.asset.cid !== cid)).map(({ asset }) => asset.cid));
+    if (!cid) next.splice(idx, 1);
+    const retained = new Set(next.flat());
+    setSegmentCids(next);
+    setAttachedMedia((prev) => prev.filter((item) => retained.has(item.asset.cid)));
+    setCoverMedia((prev) => prev && retained.has(prev.asset.cid) ? prev : null);
+  };
 
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
@@ -789,8 +865,10 @@ export function StudioApp(): ReactNode {
         setActiveEventId((prev) => prev || item.eventId || "");
       }
       if (item.kind === "image" && item.asset) {
+        const generation = draftGeneration.current;
         const preview =
           (await resolveMaterialPreviewUrl(item, 640, citySession.cityHost)) ?? undefined;
+        if (generation !== draftGeneration.current) return;
         const entry: AttachedMediaItem = {
           asset: { ...item.asset, fromRef: item.ref },
           ...(preview ? { previewUrl: preview } : {}),
@@ -799,6 +877,7 @@ export function StudioApp(): ReactNode {
           setCoverMedia(entry);
           showToast(t("studio.coverUpdated"));
         } else {
+          appendSegmentPhotos([item.asset.cid]);
           setAttachedMedia((prev) =>
             prev.some((m) => m.asset.cid === item.asset?.cid) ? prev : [...prev, entry],
           );
@@ -834,7 +913,7 @@ export function StudioApp(): ReactNode {
       }
       showToast(t("studio.chapterClipped"));
     },
-    [activeSegmentIdx, citySession.cityHost, composerFormat, showToast, t],
+    [activeSegmentIdx, appendSegmentPhotos, citySession.cityHost, composerFormat, showToast, t],
   );
 
   const handleMakeQuoteCard = useCallback(
@@ -874,14 +953,14 @@ export function StudioApp(): ReactNode {
       preloaded?: PreloadedDeckContext,
       targetFormat: "article" | "short" = "article",
       requestedDraft?: CityDraftSummary,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const matchedDraft =
         requestedDraft && requestedDraft.workKind !== "replay"
           ? requestedDraft
           : findMatchingCityDraftForDeck(item, cityDrafts);
       const importKind = resolveImportableWorkKind(item, matchedDraft);
       if (!importKind) {
-        return;
+        return false;
       }
 
       const toastKey =
@@ -900,22 +979,30 @@ export function StudioApp(): ReactNode {
 
       if (useStructuredOrDeckHydration) {
         const generation = ++draftGeneration.current;
+        const selectedLang = preloaded?.selectedLang || matchedDraft?.lang ||
+          (matchedDraft?.deckManuscripts ? matchedDraft.articleLangs?.[0] ?? Object.keys(matchedDraft.deckManuscripts)[0] : undefined);
         const converted = await convertDeckToManuscript({
           item,
           ...(matchedDraft ? { matchedDraft } : {}),
+          ...(selectedLang ? { selectedLang } : {}),
           ...(preloaded
             ? {
                 preloadedChapters: preloaded.chapters,
                 ...(preloaded.openedDeck ? { openedDeck: preloaded.openedDeck } : {}),
-                ...(preloaded.selectedLang ? { selectedLang: preloaded.selectedLang } : {}),
               }
             : {}),
           cityHost: citySession.cityHost,
           untitledFallback: t("studio.untitled"),
-        });
+        }).catch(() => null);
 
-        if (generation !== draftGeneration.current) return;
-        const source = requestedDraft && cityDraftSource(requestedDraft, citySession);
+        if (generation !== draftGeneration.current) return false;
+        if (!converted) {
+          showToast(t("studio.sourceUnavailable"));
+          return false;
+        }
+        const selected = selectedLang && matchedDraft?.deckManuscripts?.[selectedLang]
+          ? { ...matchedDraft, lang: selectedLang } : requestedDraft;
+        const source = selected && cityDraftSource(selected, citySession);
         const resolvedEventId = item.eventId ?? matchedDraft?.eventId;
         const resolvedCreator = requestedDraft?.creator ?? matchedDraft?.creator ?? item.creator;
         const resolvedCreditText = requestedDraft?.creditText ?? matchedDraft?.creditText ?? item.creditText;
@@ -930,12 +1017,12 @@ export function StudioApp(): ReactNode {
           format: targetFormat,
           title: converted.title,
           lead: converted.lead,
-          bodyHtml: converted.bodyHtml,
+          bodyHtml: persistableBodyHtml(converted.bodyHtml),
+          coverCid: converted.coverMedia?.asset.cid ?? null,
+          media: persistentMedia(converted.attachedMedia),
           plainText: converted.plainText,
           shortSegments: converted.shortSegments,
           sourceRefs: [...new Set([...converted.sourceRefs, ...(matchedDraft?.fromRefs ?? [])])],
-          coverCid: converted.coverMedia?.asset.cid ?? null,
-          media: converted.attachedMedia.map((m) => m.asset),
           ...(converted.coverMedia?.asset.fromRef ? { coverRef: converted.coverMedia.asset.fromRef } : {}),
           updatedAt: Date.now(),
         };
@@ -955,8 +1042,9 @@ export function StudioApp(): ReactNode {
         );
         setVideoMedia(null);
         setOverrides({});
+        setExtraMedia([]);
         setLightbox(null);
-        openDraftRecord(fresh, true);
+        openDraftRecord({ ...fresh, bodyHtml: converted.bodyHtml }, true);
         const opened = draftGeneration.current;
         showToast(t(toastKey));
         for (const m of converted.attachedMedia) {
@@ -973,7 +1061,7 @@ export function StudioApp(): ReactNode {
             });
           }
         }
-        return;
+        return true;
       }
 
       const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, t("studio.untitled"));
@@ -1013,23 +1101,27 @@ export function StudioApp(): ReactNode {
       setAttachedMedia([]);
       setVideoMedia(null);
       setOverrides({});
+      setExtraMedia([]);
       setLightbox(null);
       openDraftRecord(fresh);
       if (item.asset && item.kind === "image") {
         await attachMaterialAsset(item, true);
       }
       showToast(t(toastKey));
+      return true;
     },
     [activeEntityId, attachMaterialAsset, cityDrafts, citySession, openDraftRecord, showToast, t],
   );
 
   const handleOpenCityDraft = useCallback(
-    (draft: CityDraftSummary): void => {
-      if (draft.workKind === "replay") {
+    (rawDraft: CityDraftSummary): void => {
+      if (rawDraft.workKind === "replay") {
         return;
       }
+      const lang = rawDraft.lang ?? rawDraft.articleLangs?.[0];
+      const draft = lang && rawDraft.deckManuscripts?.[lang] ? { ...rawDraft, lang } : rawDraft;
       const source = cityDraftSource(draft, citySession);
-      if ((draft.edition || draft.lang) && !source) {
+      if (!source) {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
@@ -1037,7 +1129,17 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
+      const needsDocSlideRender = Boolean(
+        (draft.articleBlocks ?? []).some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length) ||
+          Object.values(draft.deckManuscripts ?? {}).some((ms) =>
+            ms.blocks.some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length),
+          ),
+      );
       const content = hasStructuredCityArticle(draft) ? cityArticleContent(draft, draft.lang) : undefined;
+      if (content?.missingMedia && !needsDocSlideRender) {
+        showToast(t("studio.sourceUnavailable"));
+        return;
+      }
       const inferredDraftWorkKind =
         draft.workKind ??
         (() => {
@@ -1068,12 +1170,6 @@ export function StudioApp(): ReactNode {
         openDraftRecord(saved);
         return;
       }
-      const needsDocSlideRender = Boolean(
-        (draft.articleBlocks ?? []).some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length) ||
-          Object.values(draft.deckManuscripts ?? {}).some((ms) =>
-            ms.blocks.some((b) => b.kind === "image" && b.slide !== undefined && !b.assetCids?.length),
-          ),
-      );
       if ((!content && (draft.deckSections?.length || draft.origin === "archive-deck")) || needsDocSlideRender) {
         const matches = materials.filter(
           (item) =>
@@ -1100,12 +1196,38 @@ export function StudioApp(): ReactNode {
         void handleConvertToArticle(item, undefined, draft.format, draft);
         return;
       }
+      const fallbackShortSegments =
+        draft.format === "short" && !draft.segments?.length
+          ? (() => {
+              const parts = draft.plainText
+                .split(/\n{2,}/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              return parts.length > 0 ? parts : [draft.plainText];
+            })()
+          : [draft.plainText];
+      const rawAttachments = content
+        ? {
+            shortSegments: fallbackShortSegments,
+            sourceRefs: content.sourceRefs,
+            media: content.assets,
+            coverCid: content.cover?.cid ?? null,
+          }
+        : cityDraftAttachments(draft, materials);
+      if (!rawAttachments) {
+        showToast(t("studio.sourceUnavailable"));
+        return;
+      }
+      const attachments =
+        "segmentCids" in rawAttachments && rawAttachments.segmentCids
+          ? rawAttachments
+          : { ...rawAttachments, shortSegments: fallbackShortSegments };
       const targetEntityId = draft.entityId ??
         entities.find((entity) => entity.kind === draft.owner && entity.id === activeEntityId)?.id ??
         entities.find((entity) => entity.kind === draft.owner)?.id ?? activeEntityId;
       openDraftRecord({
-        id: source ? "city-edit-" + crypto.randomUUID() : draft.id,
-        ...(source ? { citySource: source } : {}),
+        id: "city-edit-" + crypto.randomUUID(),
+        citySource: source,
         ...(inferredDraftWorkKind ? { workKind: inferredDraftWorkKind } : {}),
         ...(draft.creator?.length ? { creator: draft.creator } : {}),
         ...(draft.creditText ? { creditText: draft.creditText } : {}),
@@ -1116,25 +1238,17 @@ export function StudioApp(): ReactNode {
         lead: content?.lead || draft.lead,
         bodyHtml: content?.bodyHtml || plainToHtml(draft.plainText),
         plainText: draft.plainText,
-        shortSegments:
-          draft.format === "short"
-            ? draft.plainText
-                .split(/\n{2,}/)
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [draft.plainText],
-        sourceRefs: content?.sourceRefs ?? [...(draft.fromRefs ?? []), ...(draft.assetCids ?? [])],
-        ...(content ? { media: content.assets, coverCid: content.cover?.cid ?? null } : {}),
+        ...attachments,
         updatedAt: draft.updatedAt,
       });
     },
-    [activeEntityId, citySession, entities, handleConvertToArticle, openDraftRecord, showToast, t, visibleDrafts],
+    [activeEntityId, citySession, entities, handleConvertToArticle, materials, openDraftRecord, showToast, t, visibleDrafts],
   );
 
   const deepLinkOpenedRef = useRef(false);
   useEffect(() => {
     const target = pendingHandoffRef.current;
-    if (!target || cityDrafts.length === 0) return;
+    if (!target || !currentScope || (target.scope && target.scope !== currentScope) || cityDrafts.length === 0) return;
     const pair = resolveVenueDraftPair(cityDrafts, target.draftId, target.eventId);
     if (!pair) {
       if (
@@ -1149,10 +1263,19 @@ export function StudioApp(): ReactNode {
       }
       return;
     }
+    const lang = target.articleLang;
+    if (lang && !pair.primary.deckManuscripts?.[lang]) {
+      if (pair.primary.articleLangs?.includes(lang) && !pair.primary.deckArticles?.[lang]) {
+        return;
+      }
+      pendingHandoffRef.current = null;
+      showToast(t("studio.sourceUnavailable"));
+      return;
+    }
     pendingHandoffRef.current = null;
     deepLinkOpenedRef.current = true;
-    handleOpenCityDraft(pair.primary);
-  }, [cityDrafts, handleOpenCityDraft, showToast, t]);
+    handleOpenCityDraft(lang ? { ...pair.primary, lang } : pair.primary);
+  }, [cityDrafts, currentScope, handleOpenCityDraft, showToast, t]);
 
   useEffect(() => {
     if (deepLinkOpenedRef.current) return;
@@ -1160,8 +1283,8 @@ export function StudioApp(): ReactNode {
       const target = materials.find((m) => m.id === initialConvertId || m.ref === initialConvertId);
       if (target) {
         deepLinkOpenedRef.current = true;
-        void handleConvertToArticle(target).then(() => {
-          if (initialQuery.get("screen") === "distribute") {
+        void handleConvertToArticle(target).then((opened) => {
+          if (opened && initialQuery.get("screen") === "distribute") {
             setScreen("distribute");
           }
         });
@@ -1288,10 +1411,12 @@ export function StudioApp(): ReactNode {
         } else {
           setBodyHtml((prev) => `${prev}${imgHtml}`);
         }
+      } else {
+        appendSegmentPhotos([asset.cid]);
       }
       showToast(t("studio.photoAdded"));
     },
-    [activeEntityId, composerFormat, coverMedia, openDraftRecord, screen, showToast, t],
+    [activeEntityId, appendSegmentPhotos, composerFormat, coverMedia, openDraftRecord, screen, showToast, t],
   );
 
   const handleWriteWithItems = useCallback(
@@ -1397,6 +1522,7 @@ export function StudioApp(): ReactNode {
       setAttachedMedia(resolvedImages);
       setVideoMedia(null);
       setOverrides({});
+      setExtraMedia([]);
       setLightbox(null);
       openDraftRecord({ ...fresh, bodyHtml: bodyCombined }, true);
       setPickedIds([]);
@@ -1405,8 +1531,9 @@ export function StudioApp(): ReactNode {
   );
 
   const handleLocalImageUpload = useCallback(
-    async (files: FileList | null, asCoverOnly = false): Promise<void> => {
+    async (files: FileList | null, asCoverOnly = false, key?: string): Promise<void> => {
       if (!files || files.length === 0) return;
+      const generation = draftGeneration.current;
       const added: AttachedMediaItem[] = [];
       for (const file of Array.from(files)) {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1423,6 +1550,21 @@ export function StudioApp(): ReactNode {
         };
         added.push({ asset, previewUrl });
       }
+      if (generation !== draftGeneration.current) return;
+      if (key) {
+        setExtraMedia((prev) => [...prev, ...added]);
+        setOverrides((prev) => ({
+          ...prev,
+          [key]: {
+            ...prev[key],
+            mode: "customized",
+            extraAssets: [...(prev[key]?.extraAssets ?? []), ...added.map(({ asset }) => asset)],
+          },
+        }));
+        showToast(t("studio.photoAdded"));
+        return;
+      }
+      if (!asCoverOnly) appendSegmentPhotos(added.map(({ asset }) => asset.cid));
       setAttachedMedia((prev) => [...prev, ...added]);
       if (asCoverOnly && added[0]) {
         setCoverMedia(added[0]);
@@ -1489,8 +1631,10 @@ export function StudioApp(): ReactNode {
     });
     const builtSegments: readonly ShortSegment[] = (composerFormat === "carousel" ? [plainText || title] : shortSegments)
       .map((txt, idx) => ({
-        text: txt.trim() || (idx === 0 ? title : ""),
-        media: segmentMedia[idx] ?? (idx === 0 ? allAssets : []),
+        text: segmentCids.length ? txt : txt.trim() || (idx === 0 ? title : ""),
+        media: composerFormat === "short" && !activeSource?.structured
+          ? (segmentMedia[idx] ?? []).map(({ asset }) => asset)
+          : idx === 0 ? allAssets : [],
         ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
       }))
       .filter((s) => s.text.length > 0 || s.media.length > 0);
@@ -1533,6 +1677,7 @@ export function StudioApp(): ReactNode {
     lead,
     plainText,
     segmentMedia,
+    segmentCids,
     shortSegments,
     sourceRefs,
     t,
@@ -1540,11 +1685,21 @@ export function StudioApp(): ReactNode {
     videoMedia,
   ]);
 
+  const official = useOfficialDrafts(citySession, schedulableAccounts, deliveryAccounts, activeEntityId,
+    activeSource?.lang && !activeSource.edition ? JSON.stringify([activeSource.draftId, activeSource.lang]) :
+      activeCityDraftId ?? activeDraftId, deliveries,
+      isPreviousArticle(priorArticles, activeCityDraftId ?? activeDraftId, activeSource?.scope));
+  const useApi = Boolean(citySession.xDraftApi || Object.keys(official.statuses).length ||
+    (activeSource && isPreviousArticle(priorArticles, activeSource.draftId, activeSource.scope)));
   const handleStartDelivery = useCallback(
-    async (targetAccounts: readonly ConnectedChannelAccount[]): Promise<void> => {
+    async (targetAccounts: readonly ConnectedChannelAccount[], resume = false): Promise<void> => {
       if (targetAccounts.length === 0) return;
+      if (targetAccounts.some((acc) => isPolDraftRow(acc.id) && (
+        !citySession.xDraftApi || acc.defaultChannel !== "x-article" || !selectedAccountIds.includes(acc.id)
+      ))) return;
       const generation = draftGeneration.current;
-      const channels = targetAccounts.map((acc) => acc.defaultChannel);
+      const channels = targetAccounts.filter((acc) =>
+        acc.defaultChannel !== "x-article" || official.direct.has(acc.id)).map((acc) => acc.defaultChannel);
       if (
         activeSource &&
         (activeSource.scope !== currentScope ||
@@ -1554,20 +1709,18 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.sourceChanged"));
         return;
       }
-      const granted = await requestChannelHostPermissions(channels);
-      if (!granted) {
-        showToast(t("dist.permDeclined"));
-        return;
-      }
-      void refreshSessions();
+      const granted = !channels.length || await requestChannelHostPermissions(channels);
+      if (!granted) showToast(t("dist.permDeclined"));
+      const liveSessions = granted && channels.length ? await refreshSessions() : {};
+      if (generation !== draftGeneration.current) return;
       const canonical = !(activeSource?.edition || activeSource?.lang) && channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       const targets = targetAccounts.map((acc): DeliveryTarget => {
         const channel = acc.defaultChannel;
-        const base = overrides[channel];
+        const base = overrides[accountOverrideKey(acc)];
         const relays = Boolean(canonical && channel !== canonical);
         if (base || relays) {
-          mergedOverrides[channel] = {
+          mergedOverrides[acc.id] = {
             mode: "synced",
             ...base,
             ...(relays && canonical ? { appendCanonicalFrom: canonical } : {}),
@@ -1592,6 +1745,7 @@ export function StudioApp(): ReactNode {
         entityId: activeDraftEntityId ?? activeEntityId,
         owner: activeSource?.owner ?? activeEntity?.kind ?? citySession.activeEntityKind,
         draftId: activeCityDraftId ?? activeDraftId,
+        ...(activeSource ? { sourceRevision: activeSource.revision } : {}),
         ...(activeEventId ? { eventId: activeEventId } : {}),
         ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
         ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
@@ -1603,14 +1757,59 @@ export function StudioApp(): ReactNode {
         work: currentWork,
         ...(Object.keys(mergedOverrides).length > 0 ? { overrides: mergedOverrides } : {}),
       };
-      const preparedJob = await prepareSlideImages(job);
-      if (generation !== draftGeneration.current) return;
+      const { approved: direct, outcomes } = await official.save(job, resume, () => generation === draftGeneration.current, granted);
+      if (!granted || generation !== draftGeneration.current) {
+        official.rollback(job, direct);
+        return;
+      }
+      const browserTargets = targets.filter((target) => target.channel !== "x-article" || direct.has(target.id));
+      if (!browserTargets.length) {
+        const values = [...outcomes.values()];
+        const failed = values.find((item) => item.state === "failed");
+        if (failed) showToast(failed.detail || t("dist.xFailed"));
+        else if (values.some((item) => item.state === "unknown")) showToast(t("dist.xUnknown"));
+        else if (values.some((item) => item.state === "review")) showToast(t("dist.xReview"));
+        return;
+      }
+      for (const target of browserTargets) {
+        const adapter = getComposerAdapter(target.channel);
+        if (!adapter) {
+          official.rollback(job, direct);
+          showToast(t("dist.prepareFailed"));
+          return;
+        }
+        const session = liveSessions[target.channel];
+        const issue = runChannelPreflight({ job, target, adapter, ...(session ? { session } : {}) })
+          .find((item) => item.code !== "account-mismatch");
+        if (issue) {
+          official.rollback(job, direct);
+          showToast(preflightText(issue, adapter.label, t));
+          return;
+        }
+      }
+      let preparedJob: PublishJob;
+      try {
+        preparedJob = await prepareSlideImages({
+          ...job, targets: browserTargets, ...(direct.size ? { directXArticles: true } : {}),
+        });
+      } catch (err) {
+        official.rollback(job, direct);
+        throw err;
+      }
+      if (generation !== draftGeneration.current) {
+        official.rollback(job, direct);
+        return;
+      }
       setClosedRunId("");
       const started = await updateDeliveries({ type: "START_DELIVERY", job: preparedJob });
-      if (generation !== draftGeneration.current) return;
+      if (generation !== draftGeneration.current) {
+        if (!started) official.rollback(job, direct);
+        return;
+      }
       if (started) {
-        showToast(t("studio.prepareDrafts", { count: channels.length }));
+        showToast(t("studio.prepareDrafts", { count: browserTargets.length }));
       } else {
+        official.rollback(job, direct);
         showToast(t("studio.loadExtHint"));
       }
     },
@@ -1618,6 +1817,10 @@ export function StudioApp(): ReactNode {
       activeCityDraftId,
       activeCreator,
       activeCreditText,
+      official.rollback,
+      official.save,
+      selectedAccountIds,
+      official.direct,
       cityDrafts,
       activeSource,
       activeWorkKind,
@@ -1657,9 +1860,23 @@ export function StudioApp(): ReactNode {
         showToast(t("dist.scheduleFutureErr"));
         return;
       }
+      if (activeSource && (activeSource.scope !== currentScope || activeDraftEntityId !== activeEntityId)) {
+        showToast(t("studio.sourceChanged"));
+        return;
+      }
+      for (const { account } of matchedSchedulable) {
+        const adapter = getComposerAdapter(account.defaultChannel);
+        if (!adapter) return;
+        const issue = previewDelivery(currentWork, adapter, overrides[accountOverrideKey(account)]).issues[0];
+        if (issue) {
+          showToast(preflightText(issue, adapter.label, t));
+          return;
+        }
+      }
+      const generation = draftGeneration.current;
       setScheduling(true);
       try {
-        const req = await buildServerScheduleRequest({
+        const requests = await buildServerScheduleRequests({
           session: citySession,
           runAt: runAtMs,
           ...(title.trim() ? { title: title.trim() } : {}),
@@ -1669,19 +1886,27 @@ export function StudioApp(): ReactNode {
           ...(activeCreator?.length ? { creator: activeCreator } : {}),
           ...(activeCreditText ? { creditText: activeCreditText } : {}),
           work: currentWork,
-          overrides,
+          overrides: Object.fromEntries(matchedSchedulable.flatMap(({ account }) => {
+            const entry = overrides[accountOverrideKey(account)];
+            return entry ? [[account.id, entry]] : [];
+          })),
           matched: matchedSchedulable,
         });
-        const res = await schedulePostOnCityServer(req);
-        if (!res.ok) {
-          showToast(res.error);
-          return;
+        let count = 0;
+        for (const req of requests) {
+          if (generation !== draftGeneration.current) {
+            showToast(t("studio.sourceChanged"));
+            return;
+          }
+          const res = await schedulePostOnCityServer(req);
+          if (res.ok) count += res.scheduled.sentCount;
+          if (!res.ok || res.scheduled.errors.length || !res.scheduled.sentCount) {
+            const error = res.ok ? res.scheduled.errors[0] ?? t("dist.prepareFailed") : res.error;
+            showToast(count ? t("dist.scheduledOk", { count }) + " · " + error : error);
+            return;
+          }
         }
-        if (res.scheduled.errors.length > 0 && res.scheduled.sentCount === 0) {
-          showToast(res.scheduled.errors[0] ?? t("dist.prepareFailed"));
-          return;
-        }
-        showToast(t("dist.scheduledOk", { count: res.scheduled.sentCount || matchedSchedulable.length }));
+        showToast(t("dist.scheduledOk", { count }));
       } catch {
         showToast(t("dist.prepareFailed"));
       } finally {
@@ -1695,6 +1920,10 @@ export function StudioApp(): ReactNode {
       activeWorkKind,
       citySession,
       currentWork,
+      activeSource,
+      activeDraftEntityId,
+      activeEntityId,
+      currentScope,
       matchedSchedulable,
       overrides,
       scheduling,
@@ -1908,7 +2137,9 @@ export function StudioApp(): ReactNode {
         multiple
         style={{ display: "none" }}
         onChange={(ev) => {
-          void handleLocalImageUpload(ev.target.files, false);
+          const key = distributionPhotoKey.current;
+          distributionPhotoKey.current = "";
+          void handleLocalImageUpload(ev.target.files, false, screen === "distribute" ? key : undefined);
           ev.target.value = "";
         }}
       />
@@ -1997,14 +2228,16 @@ export function StudioApp(): ReactNode {
           onAddConnectedAccount={handleAddConnectedAccount}
           onUpdateConnectedAccount={handleUpdateConnectedAccount}
           onRemoveConnectedAccount={handleRemoveConnectedAccount}
-          onRefreshSessions={() => {
-            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
-          }}
+          onRefreshSessions={() => void refreshSessions()}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : screen === "distribute" ? (
         <DistributeStudio
           locale={locale}
+          xDraftResults={official.statuses}
+          useXApi={useApi}
+          directXIds={official.direct}
+          onOpenPost={() => void openCityLoginTab("https://" + citySession.cityHost + "/post")}
           fillScope={currentScope}
           sourceDraft={
             activeEntityId === "me:" + citySession.viewerDid
@@ -2017,13 +2250,14 @@ export function StudioApp(): ReactNode {
           work={currentWork}
           coverMedia={coverMedia}
           attachedMedia={attachedMedia}
+          extraMedia={extraMedia}
           activeEntityName={activeEntityName}
-          connectedAccounts={connectedAccounts}
+          connectedAccounts={deliveryAccounts}
           selectedAccountIds={selectedAccountIds}
+          requireSelection={Boolean(activeSource)}
           sessions={sessions}
           overrides={overrides}
-          activeRun={activeRun?.job.draftId === (activeCityDraftId ?? activeDraftId) &&
-            canAccessDelivery(activeRun.job, citySession) ? activeRun : null}
+          activeRun={activeRun}
           usedMaterials={usedMaterialsForCurrent}
           t={t}
           onBackToEditor={() => setScreen("editor")}
@@ -2054,13 +2288,17 @@ export function StudioApp(): ReactNode {
           }}
           prepareTogether={Boolean(activeSource?.edition || activeSource?.lang)}
           preparing={preparing}
-          schedulableCount={matchedSchedulable.length}
+          scheduleLabels={matchedSchedulable.map(({ account, cityAccount }) => {
+            const handle = cityAccount.handle?.replace(/^@+/, "") || account.handle;
+            const name = getComposerAdapter(account.defaultChannel)?.label ?? account.defaultChannel;
+            return name + " " + (handle ? "@" + handle : cityAccount.name);
+          })}
           scheduling={scheduling}
           onScheduleOnServer={(runAtMs) => void handleScheduleOnServer(runAtMs)}
-          onStartDelivery={(accounts) => {
+          onStartDelivery={(accounts, resume) => {
             if (preparing) return;
             setPreparing(true);
-            void handleStartDelivery(accounts)
+            void handleStartDelivery(accounts, resume)
               .catch(() => showToast(t("dist.prepareFailed")))
               .finally(() => setPreparing(false));
           }}
@@ -2086,11 +2324,22 @@ export function StudioApp(): ReactNode {
           }
           onSkipTarget={(ref) => void updateDeliveries({ type: "SKIP_TARGET", ref })}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
-          onResetRunView={() => setClosedRunId(activeRun?.job.jobId ?? "")}
+          onResetRunView={() => {
+            if (!activeRun) return;
+            const runId = activeRun.job.jobId;
+            if (isRunFinished(activeRun)) setClosedRunId(runId);
+            else void updateDeliveries({ type: "PAUSE_DELIVERY", runId }).then((ok) => {
+              if (ok) setClosedRunId(runId);
+              else showToast(t("dist.pauseFailed"));
+            });
+          }}
           onCopyText={(txt, msg) => void handleCopyText(txt, msg)}
           onCopyRich={(html, plain, msg) => void handleCopyRich(html, plain, msg)}
           onInspectMaterial={(item) => setLightbox({ item, siblings: usedMaterialsForCurrent })}
-          onAddLocalPhoto={() => imageInputRef.current?.click()}
+          onAddLocalPhoto={(key) => {
+            distributionPhotoKey.current = key;
+            imageInputRef.current?.click();
+          }}
         />
       ) : (
         <div>
@@ -2430,6 +2679,7 @@ export function StudioApp(): ReactNode {
                         const charLen = seg.trim().length;
                         const overLimit = charLen > 280;
                         const isFocused = activeSegmentIdx === idx;
+                        const photos = segmentMedia[idx] ?? [];
                         return (
                           <div
                             key={idx}
@@ -2462,6 +2712,7 @@ export function StudioApp(): ReactNode {
                                       aria-label={t("studio.removeSegment")}
                                       onClick={(ev) => {
                                         ev.stopPropagation();
+                                        removeSegmentPhoto(idx);
                                         setShortSegments((prev) => prev.filter((_, i) => i !== idx));
                                         setActiveSegmentIdx((cur) => Math.max(0, Math.min(cur, shortSegments.length - 2)));
                                       }}
@@ -2484,9 +2735,9 @@ export function StudioApp(): ReactNode {
                                 }
                               />
 
-                              {idx === 0 && attachedMedia.length > 0 ? (
+                              {photos.length > 0 ? (
                                 <div className="zp-attach-row" style={{ padding: 0, marginTop: 8 }}>
-                                  {attachedMedia.map((m) => (
+                                  {photos.map((m) => (
                                     <div key={m.asset.cid} style={{ position: "relative" }}>
                                       <button
                                         type="button"
@@ -2509,9 +2760,7 @@ export function StudioApp(): ReactNode {
                                         type="button"
                                         className="zp-attach-rm"
                                         aria-label="Remove"
-                                        onClick={() =>
-                                          setAttachedMedia((prev) => prev.filter((item) => item.asset.cid !== m.asset.cid))
-                                        }
+                                        onClick={() => removeSegmentPhoto(idx, m.asset.cid)}
                                       >
                                         ×
                                       </button>
@@ -2857,8 +3106,7 @@ export function StudioApp(): ReactNode {
             void handleWriteWithItems([item]);
           }}
           onConvertToArticle={async (item, preloaded) => {
-            await handleConvertToArticle(item, preloaded, "article");
-            setLightbox(null);
+            if (await handleConvertToArticle(item, preloaded, "article")) setLightbox(null);
           }}
           onSetCover={(item) => {
             setLightbox(null);
@@ -2894,9 +3142,7 @@ export function StudioApp(): ReactNode {
           onAddAccount={handleAddConnectedAccount}
           onUpdateAccount={handleUpdateConnectedAccount}
           onRemoveAccount={handleRemoveConnectedAccount}
-          onRefreshSessions={() => {
-            void requestChannelHostPermissions(ALL_PROBE_CHANNELS).then(() => void refreshSessions());
-          }}
+          onRefreshSessions={() => void refreshSessions()}
           onOpenExternalUrl={(url) => void openChannelBrowserTab(url)}
         />
       ) : null}

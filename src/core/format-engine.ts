@@ -28,6 +28,7 @@ import {
 } from "./article-figures.ts";
 
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
+export const THREAD_SEPARATOR = "\n\n---\n\n";
 
 const LONG_FORM_CHANNEL_SET: ReadonlySet<ChannelId> = new Set([
   "x-article",
@@ -431,12 +432,10 @@ export function buildArticlePayload(
 ): ResolvedArticleDelivery {
   const excluded = new Set(override?.excludedCids ?? []);
   if (work.kind === "short") {
-    const mediaAssets: AssetRef[] = [];
-    for (const seg of work.segments) {
-      for (const m of seg.media) {
-        if (!excluded.has(m.cid)) mediaAssets.push(m);
-      }
-    }
+    const mediaAssets = deduplicateAssets(
+      [...work.segments.flatMap((seg) => seg.media), ...(override?.extraAssets ?? [])],
+      excluded,
+    );
     const plainText = work.segments.map((s) => s.text.trim()).filter(Boolean).join("\n\n");
     const paragraphs = plainText
       .split(/\n{2,}/)
@@ -446,7 +445,7 @@ export function buildArticlePayload(
       blockIndex: idx,
       asset,
     }));
-    const baseCleanHtml = override?.bodyHtml ?? paragraphs;
+    const baseCleanHtml = stripExtensionLocalImagesFromHtml(override?.bodyHtml ?? paragraphs);
     const { anchoredHtml, placements } = buildAnchoredArticleHtml(baseCleanHtml, orderedFigures);
     const cover = mediaAssets[0];
     const lead = override?.lead;
@@ -464,17 +463,6 @@ export function buildArticlePayload(
       sourceRefs: collectAssetRefs(mediaAssets),
     };
   }
-  const orderedFigures = work.figures.filter((f) => !excluded.has(f.asset.cid));
-  const allAssets: AssetRef[] = [];
-  if (work.cover && !excluded.has(work.cover.cid)) allAssets.push(work.cover);
-  for (const fig of orderedFigures) {
-    allAssets.push(fig.asset);
-    if (fig.gallery) {
-      for (const g of fig.gallery) {
-        if (!excluded.has(g.cid)) allAssets.push(g);
-      }
-    }
-  }
   const cover = work.cover && !excluded.has(work.cover.cid) ? work.cover : undefined;
   const lead = override?.lead ?? work.lead;
   const rawCleanHtml = override?.bodyHtml ?? work.cleanHtml;
@@ -482,12 +470,28 @@ export function buildArticlePayload(
     /<figure\b|<img\b/i.test(rawCleanHtml)
       ? stripExtensionLocalImagesFromHtml(rawCleanHtml)
       : rawCleanHtml;
-  const { anchoredHtml, placements } = buildAnchoredArticleHtml(
-    sanitizedHtml,
-    work.figures,
-    override?.excludedCids,
-  );
-  const reverseByBlock = computeReverseImageInsertions(work.figures, override?.excludedCids);
+  const orderedFigures: ArticleFigure[] = [];
+  const allAssets: AssetRef[] = cover ? [cover] : [];
+  for (const fig of work.figures) {
+    const [asset, ...gallery] = [fig.asset, ...(fig.gallery ?? [])].filter((image) => !excluded.has(image.cid));
+    if (!asset) continue;
+    orderedFigures.push({
+      blockIndex: fig.blockIndex,
+      asset,
+      ...(gallery.length ? { gallery } : {}),
+      ...(asset === fig.asset && fig.caption ? { caption: fig.caption } : {}),
+    });
+    allAssets.push(asset, ...gallery);
+  }
+  const placed = new Set(allAssets.map((asset) => asset.cid));
+  const extraBlock = Math.max(0, (sanitizedHtml.match(TOP_BLOCK_REGEX)?.length ?? 1) - 1);
+  for (const asset of deduplicateAssets(override?.extraAssets ?? [], excluded)) {
+    if (placed.has(asset.cid)) continue;
+    orderedFigures.push({ blockIndex: extraBlock, asset });
+    allAssets.push(asset);
+  }
+  const { anchoredHtml, placements } = buildAnchoredArticleHtml(sanitizedHtml, orderedFigures);
+  const reverseByBlock = computeReverseImageInsertions(orderedFigures);
   const tokenByCidAndBlock = new Map<string, string>();
   for (const p of placements) {
     const key = `${p.blockIndex}::${p.asset.cid}`;
@@ -522,7 +526,7 @@ export function splitTextIntoSegments(
 ): readonly string[] {
   const clean = rawText.replace(/\r\n/g, "\n").trim();
   if (!clean) return [];
-  const budget = Math.max(60, numbered ? maxChars - 8 : maxChars);
+  const budget = Math.max(2, numbered ? maxChars - 8 : maxChars);
   const paragraphs = clean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
   const rawChunks: string[] = [];
 
@@ -549,8 +553,10 @@ export function splitTextIntoSegments(
         } else {
           let cursor = 0;
           while (cursor < sentence.length) {
-            rawChunks.push(sentence.slice(cursor, cursor + budget).trim());
-            cursor += budget;
+            let end = cursor + budget;
+            if (/[\uDC00-\uDFFF]/.test(sentence.charAt(end))) end -= 1;
+            rawChunks.push(sentence.slice(cursor, end).trim());
+            cursor = end;
           }
           current = "";
         }
@@ -582,13 +588,8 @@ export function injectCanonicalLinkIntoTail(
       { ...last, text: `${last.text}${tailLine}` },
     ];
   }
-  return [
-    ...segments,
-    {
-      text: `Read the full article: ${trimmedUrl}`,
-      media: [],
-    },
-  ];
+  const standalone = `Read the full article: ${trimmedUrl}`;
+  return [...segments, { text: standalone.length <= maxChars ? standalone : trimmedUrl, media: [] }];
 }
 
 export function deriveThreadFromDeckSections(input: {
@@ -617,7 +618,7 @@ export function deriveThreadFromDeckSections(input: {
     return [];
   }
 
-  const budget = Math.max(60, input.maxChars - 8);
+  const budget = Math.max(2, input.maxChars - 8);
   const usedCids = new Set<string>();
   const fallbackRef = input.defaultFromRefs?.[0];
   const draftSegments: Array<{ text: string; media: AssetRef[] }> = [];
@@ -688,11 +689,10 @@ export function deriveThreadFromDeckSections(input: {
     }
   }
 
-  const capped = draftSegments.slice(0, 12);
-  const total = capped.length;
+  const total = draftSegments.length;
   const baseRefs = input.defaultFromRefs ?? [];
 
-  return capped.map((seg, idx) => {
+  return draftSegments.map((seg, idx) => {
     const numberedText = total > 1 ? `${idx + 1}/${total} ${seg.text}` : seg.text;
     const mediaRefs = collectAssetRefs(seg.media);
     const mergedRefs = idx === 0 ? [...new Set([...baseRefs, ...mediaRefs])] : mediaRefs;
@@ -704,44 +704,65 @@ export function deriveThreadFromDeckSections(input: {
   });
 }
 
+export function editThreadSegments(text: string, previous: readonly ShortSegment[]): readonly ShortSegment[] {
+  const parts = text.split(THREAD_SEPARATOR);
+  return parts.map((part, index) => {
+    const before = previous.slice(index, index === parts.length - 1 ? undefined : index + 1);
+    const fromRefs = before.flatMap((seg) => seg.fromRefs ?? []);
+    return {
+      text: part,
+      media: before.flatMap((seg) => seg.media),
+      ...(fromRefs.length ? { fromRefs } : {}),
+    };
+  });
+}
+
+function textBudget(maxChars: number, tags: readonly string[]): number {
+  return maxChars - tags.reduce((length, tag) => length + tag.length + 2, 0);
+}
+
 function fitExistingShortSegments(
   segments: readonly ShortSegment[],
   maxChars: number,
   maxMedia: number,
+  override?: ChannelOverride,
 ): readonly ShortSegment[] {
-  const budget = Math.max(60, maxChars - 8);
-  const expanded: Array<{ text: string; media: readonly AssetRef[]; fromRefs?: readonly string[] }> = [];
-
-  for (const seg of segments) {
-    const clean = seg.text.replace(/^\d+\/\d+\s+/, "").trim();
-    if (!clean && seg.media.length === 0) continue;
-    if (clean.length <= budget) {
+  const budget = Math.max(2, maxChars - 8);
+  const perPost = Math.max(1, maxMedia);
+  const excluded = new Set(override?.excludedCids);
+  const excludedRefs = new Set(collectAssetRefs(segments.flatMap((seg) =>
+    seg.media.filter((asset) => excluded.has(asset.cid)),
+  )));
+  const expanded: Array<{ text: string; media: AssetRef[]; fromRefs?: readonly string[] }> = [];
+  for (const [i, seg] of segments.entries()) {
+    const prefix = `${i + 1}/${segments.length}`;
+    const numbered = segments.length > 1 && (seg.text.startsWith(prefix + " ") || seg.text === prefix);
+    const clean = (numbered ? seg.text.slice(prefix.length) : seg.text).trim();
+    const media = deduplicateAssets(seg.media, excluded);
+    if (!clean && media.length === 0) continue;
+    const refs = seg.fromRefs?.filter((ref) => !excludedRefs.has(ref));
+    const parts = clean.length <= budget ? [clean] : splitTextIntoSegments(clean, budget, false);
+    const count = Math.max(parts.length, Math.ceil(media.length / perPost));
+    for (let index = 0; index < count; index += 1) {
       expanded.push({
-        text: clean,
-        media: seg.media.slice(0, maxMedia),
-        ...(seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
+        text: parts[index] ?? "",
+        media: media.slice(index * perPost, (index + 1) * perPost),
+        ...(index === 0 && refs?.length ? { fromRefs: refs } : {}),
       });
-      continue;
     }
-    const parts = splitTextIntoSegments(clean, budget, false);
-    parts.forEach((part, idx) => {
-      expanded.push({
-        text: part,
-        media: idx === 0 ? seg.media.slice(0, maxMedia) : [],
-        ...(idx === 0 && seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
-      });
-    });
   }
 
-  const capped = expanded.slice(0, 12);
-  if (capped.length <= 1) {
-    return capped;
+  const placed = new Set(expanded.flatMap((seg) => seg.media.map((asset) => asset.cid)));
+  for (const asset of deduplicateAssets(override?.extraAssets ?? [], excluded)) {
+    if (placed.has(asset.cid)) continue;
+    const segment = expanded.find((seg) => seg.media.length < perPost);
+    if (segment) segment.media.push(asset);
+    else expanded.push({ text: "", media: [asset] });
   }
-  const total = capped.length;
-  return capped.map((seg, idx) => ({
-    text: `${idx + 1}/${total} ${seg.text}`,
-    media: seg.media,
-    ...(seg.fromRefs ? { fromRefs: seg.fromRefs } : {}),
+  if (expanded.length <= 1) return expanded;
+  return expanded.map((seg, idx) => ({
+    ...seg,
+    text: `${idx + 1}/${expanded.length} ${seg.text}`.trimEnd(),
   }));
 }
 
@@ -755,11 +776,13 @@ export function deriveThreadFromArticle(
   },
 ): ResolvedThreadDelivery {
   const maxMedia = opts.maxMediaPerSegment ?? 4;
+  const tags = opts.override?.tags ?? [];
+  const maxChars = textBudget(opts.maxChars, tags);
   const excluded = new Set(opts.override?.excludedCids ?? []);
   const candidateAssets: AssetRef[] = [];
   if (work.cover) candidateAssets.push(work.cover);
   for (const fig of work.figures) {
-    candidateAssets.push(fig.asset);
+    candidateAssets.push(fig.asset, ...(fig.gallery ?? []));
   }
   if (opts.override?.extraAssets) {
     candidateAssets.push(...opts.override.extraAssets);
@@ -775,17 +798,17 @@ export function deriveThreadFromArticle(
       assets: availableAssets,
       title: opts.override?.title ?? work.title,
       ...(opts.override?.lead ?? work.lead ? { lead: opts.override?.lead ?? work.lead } : {}),
-      maxChars: opts.maxChars,
+      maxChars,
       maxMediaPerSegment: maxMedia,
       ...(opts.override?.excludedCids ? { excludedCids: opts.override.excludedCids } : {}),
       defaultFromRefs: collectAssetRefs(availableAssets),
     });
   } else if (work.shortSegments && work.shortSegments.length > 0) {
-    segments = fitExistingShortSegments(work.shortSegments, opts.maxChars, maxMedia);
+    segments = work.shortSegments;
   } else {
     const opening = work.lead ? `${work.title}\n\n${work.lead}` : work.title;
     const bodyText = `${opening}\n\n${work.plainText}`.trim();
-    const chunks = splitTextIntoSegments(bodyText, opts.maxChars, true).slice(0, 12);
+    const chunks = splitTextIntoSegments(bodyText, maxChars, true);
     const mediaBuckets: AssetRef[][] = chunks.map(() => []);
     const placedCids = new Set<string>();
 
@@ -853,9 +876,10 @@ export function deriveThreadFromArticle(
     });
   }
 
+  const fitted = fitExistingShortSegments(segments, maxChars, maxMedia, opts.override);
   const finalSegments = opts.override?.appendCanonicalFrom
-    ? injectCanonicalLinkIntoTail(segments, opts.canonicalUrl, opts.maxChars)
-    : segments;
+    ? injectCanonicalLinkIntoTail(fitted, opts.canonicalUrl, maxChars)
+    : fitted;
 
   const refSet = new Set<string>(collectAssetRefs(availableAssets));
   for (const seg of finalSegments) {
@@ -871,7 +895,7 @@ export function deriveThreadFromArticle(
     kind: "thread",
     title: opts.override?.title ?? work.title,
     segments: finalSegments,
-    tags: opts.override?.tags ?? [],
+    tags,
     ...(opts.override?.destinationSubtarget ? { destinationSubtarget: opts.override.destinationSubtarget } : {}),
     sourceRefs: [...refSet],
   };
@@ -968,8 +992,8 @@ export function buildCarouselPayload(
       ? `${baseCaption}\n\nFull article: ${opts.canonicalUrl}`
       : baseCaption;
 
-  const deckPdf =
-    opts.override?.deckPdf ?? (work.kind === "short" ? work.deckPdf : undefined);
+  const pdf = opts.override?.deckPdf ?? (work.kind === "short" ? work.deckPdf : undefined);
+  const deckPdf = pdf && !excluded.has(pdf.cid) ? pdf : undefined;
   const subtarget =
     opts.override?.destinationSubtarget ??
     (work.kind === "short" ? work.destinationSubtarget : undefined);
@@ -1065,8 +1089,9 @@ export function resolveDeliveryForChannel(
       }
     }
     const maxMedia = opts.maxMediaPerSegment ?? 4;
-    const media = assets.slice(0, maxMedia);
-    const maxChars = opts.maxSegmentChars ?? 25000;
+    const media = deduplicateAssets(assets).slice(0, maxMedia);
+    const tags = opts.override?.tags ?? (work.kind === "short" ? work.tags : []);
+    const maxChars = textBudget(opts.maxSegmentChars ?? 25000, tags);
     const rawText =
       opts.override?.segments?.[0]?.text ??
       (work.kind === "article"
@@ -1084,7 +1109,7 @@ export function resolveDeliveryForChannel(
       kind: "thread",
       ...(work.title ? { title: opts.override?.title ?? work.title } : {}),
       segments: finalSegments,
-      tags: opts.override?.tags ?? [],
+      tags,
       sourceRefs: collectAssetRefs(media),
     };
   }
@@ -1104,10 +1129,10 @@ export function resolveDeliveryForChannel(
       ...(opts.canonicalUrl ? { canonicalUrl: opts.canonicalUrl } : {}),
     });
   }
-  const maxChars = opts.maxSegmentChars ?? (channel === "bsky" ? 300 : channel === "threads" ? 500 : 280);
+  const tags = opts.override?.tags ?? work.tags;
+  const maxChars = textBudget(opts.maxSegmentChars ?? (channel === "bsky" ? 300 : channel === "threads" ? 500 : 280), tags);
   const maxMedia = opts.maxMediaPerSegment ?? 4;
-  const baseSegments =
-    opts.override?.segments ?? fitExistingShortSegments(work.segments, maxChars, maxMedia);
+  const baseSegments = fitExistingShortSegments(opts.override?.segments ?? work.segments, maxChars, maxMedia, opts.override);
   const finalSegments = opts.override?.appendCanonicalFrom
     ? injectCanonicalLinkIntoTail(baseSegments, opts.canonicalUrl, maxChars)
     : baseSegments;
@@ -1124,7 +1149,7 @@ export function resolveDeliveryForChannel(
     kind: "thread",
     ...(title ? { title } : {}),
     segments: finalSegments,
-    tags: opts.override?.tags ?? work.tags,
+    tags,
     ...(subtarget ? { destinationSubtarget: subtarget } : {}),
     sourceRefs: [...refSet],
   };
@@ -1192,7 +1217,6 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
           defaultFromRefs: sourceRefs,
         })
       : splitTextIntoSegments(`${title}${lead ? `\n\n${lead}` : ""}\n\n${plainText}`.trim(), 280, true)
-          .slice(0, 12)
           .map((segText, idx) => ({
             text: segText,
             media: idx === 0 && cover ? [cover] : [],

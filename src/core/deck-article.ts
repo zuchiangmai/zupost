@@ -728,6 +728,13 @@ export async function resolveSlideVisualUrl(
 ): Promise<string | null> {
   const asset = slideImages.get(page);
   if (!asset) return null;
+  return resolveDeckAssetUrl(asset, cityHost, maxDim, timeoutMs);
+}
+
+async function resolveDeckAssetUrl(
+  asset: AssetRef, cityHost: string, maxDim: number, timeoutMs: number,
+): Promise<string | null> {
+  if (asset.source.kind === "inline") return storeLocalMediaBytes(asset.cid, asset.source.bytes, asset.mime);
   if (asset.source.kind === "url") {
     if (asset.source.url.startsWith("data:") || asset.source.url.startsWith("blob:")) {
       return asset.source.url;
@@ -752,12 +759,22 @@ export async function convertDeckToManuscript(input: {
 }): Promise<ConvertedDeckManuscript> {
   const { item, matchedDraft, selectedLang, untitledFallback = "Untitled" } = input;
   const cityHost = input.cityHost ?? "zuchiangmai.com";
+  const available = getDeckAvailableLangs(matchedDraft);
+  const lang = selectedLang || matchedDraft?.lang || matchedDraft?.articleLangs?.[0] || available[0];
+  if (
+    lang &&
+    (available.length > 0 || (matchedDraft?.articleLangs?.length ?? 0) > 0) &&
+    !available.includes(lang) &&
+    !(available.length === 0 && matchedDraft?.articleBlocks?.length && lang === matchedDraft.lang)
+  ) {
+    throw new Error("This language edition is not loaded. Open it again in Archive.");
+  }
   const cleanTitle = cleanMaterialTitle(matchedDraft?.title || item.title, untitledFallback);
 
   const docRef = resolveDeckSlideFileRef(item, matchedDraft);
   let activeDeck = input.openedDeck ?? (docRef ? peekCachedDeckSlides(docRef.cid) : undefined);
   const slideImages = collectDeckSlideImageMap(item, matchedDraft);
-  const msHit = matchedDraft ? resolveDraftManuscript(matchedDraft, selectedLang) : undefined;
+  const msHit = matchedDraft ? resolveDraftManuscript(matchedDraft, lang) : undefined;
   const structuredBlocks =
     msHit && msHit.manuscript.blocks.length > 0
       ? msHit.manuscript.blocks
@@ -789,10 +806,17 @@ export async function convertDeckToManuscript(input: {
     const extraAssets: AssetRef[] = [];
     const extraSections: CityDeckSection[] = [];
     const previewByCid = new Map<string, string>();
+    const existingAssetCids = new Set((matchedDraft.assets ?? []).map((a) => a.cid));
+    const pushExtraAsset = (asset: AssetRef): void => {
+      if (!existingAssetCids.has(asset.cid)) {
+        existingAssetCids.add(asset.cid);
+        extraAssets.push(asset);
+      }
+    };
     for (const page of neededSlides) {
       const existing = slideImages.get(page);
       if (existing && !activeDeck) {
-        extraAssets.push(existing);
+        pushExtraAsset(existing);
         extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
         const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
         if (url) previewByCid.set(existing.cid, url);
@@ -812,17 +836,17 @@ export async function convertDeckToManuscript(input: {
             fromRef: item.ref,
             source: { kind: "url", url: localMediaCacheUrl(cid) },
           };
-          extraAssets.push(asset);
+          pushExtraAsset(asset);
           extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: cid, imageMime: "image/jpeg" });
           previewByCid.set(cid, previewUrl);
         } else if (existing) {
-          extraAssets.push(existing);
+          pushExtraAsset(existing);
           extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
           const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
           if (url) previewByCid.set(existing.cid, url);
         }
       } else if (existing) {
-        extraAssets.push(existing);
+        pushExtraAsset(existing);
         extraSections.push({ slide: page, timeMs: 0, text: "", imageCid: existing.cid, imageMime: existing.mime });
         const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
         if (url) previewByCid.set(existing.cid, url);
@@ -833,7 +857,10 @@ export async function convertDeckToManuscript(input: {
       assets: [...(matchedDraft.assets ?? []), ...extraAssets],
       deckSections: [...(matchedDraft.deckSections ?? []), ...extraSections],
     };
-    const content = cityArticleContent(mergedDraft, msHit?.langKey ?? selectedLang);
+    const content = cityArticleContent(mergedDraft, msHit?.langKey ?? lang);
+    if (content.missingMedia) {
+      throw new Error("Requested slide or article photo is unavailable. Check its visibility in Archive.");
+    }
     const resolveAssetPreview = async (asset: AssetRef): Promise<string> => {
       const known = previewByCid.get(asset.cid);
       if (known) return known;
@@ -857,13 +884,18 @@ export async function convertDeckToManuscript(input: {
       const previewUrl = await resolveAssetPreview(asset);
       attachedMedia.push({ page: idx + 1, asset, previewUrl });
     }
-    const coverEntry = content.cover
-      ? attachedMedia.find((m) => m.asset.cid === content.cover?.cid) ?? {
+    const fallbackSlideCover = !content.cover ? slideImages.get(1) : undefined;
+    const resolvedCoverAsset = content.cover ?? fallbackSlideCover;
+    const coverEntry = resolvedCoverAsset
+      ? attachedMedia.find((m) => m.asset.cid === resolvedCoverAsset.cid) ?? {
           page: 1,
-          asset: content.cover,
-          previewUrl: await resolveAssetPreview(content.cover),
+          asset: resolvedCoverAsset,
+          previewUrl: await resolveAssetPreview(resolvedCoverAsset),
         }
       : null;
+    if (coverEntry && !attachedMedia.some((m) => m.asset.cid === coverEntry.asset.cid)) {
+      attachedMedia.unshift(coverEntry);
+    }
     const hydratedBody = previewBodyHtml(content.bodyHtml, attachedMedia);
     const plainLines = structuredBlocks
       .map((b) => (b.text ?? "").trim())
@@ -957,7 +989,7 @@ export async function convertDeckToManuscript(input: {
       if (activeDeck) {
         const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
         if (rendered) {
-          const cid = `deck-slide-${item.id}-p${page}`;
+          const cid = `deck-slide-${docRef?.cid ?? item.id}-p${page}`;
           const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
           const asset: AssetRef = {
             cid,

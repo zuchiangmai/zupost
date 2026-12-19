@@ -1,3 +1,4 @@
+import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT } from "../src/core/x-draft-rpc.ts";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import {
   isRecord,
@@ -57,14 +58,15 @@ export default defineContentScript({
 
     const callCityRpc = (type: string, extra: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> =>
       new Promise((resolve) => {
-        const reqId = `zupost-rpc-${Date.now()}-${++seq}`;
-        const timeoutMs =
-          type === "ZUPOST_READ_BLOB" || type === "ZUPOST_SCHEDULE_DRAFT" || type === "ZUPOST_SUGGEST_EDITS"
+        const reqId = type === "ZUPOST_SAVE_X_DRAFT" ? crypto.randomUUID() : `zupost-rpc-${Date.now()}-${++seq}`;
+        const timeoutMs = type === "ZUPOST_SAVE_X_DRAFT"
+          ? DRAFT_WAIT_MS
+          : type === "ZUPOST_READ_BLOB" || type === "ZUPOST_SCHEDULE_DRAFT" || type === "ZUPOST_SUGGEST_EDITS"
             ? 45_000
             : 15_000;
         const timer = setTimeout(() => {
           pendingRpc.delete(reqId);
-          resolve({ ok: false, error: "City bridge timed out." });
+          resolve({ ok: false, error: type === "ZUPOST_SAVE_X_DRAFT" ? UNCONFIRMED_DRAFT : "City bridge timed out." });
         }, timeoutMs);
         pendingRpc.set(reqId, { resolve, timer });
         window.postMessage(
@@ -128,13 +130,32 @@ export default defineContentScript({
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
-        if (parsed.bundle) current = parsed.bundle;
-        if ((parsed.draft?.edition || parsed.drafts?.some((draft) => draft.edition)) && !cityScopeKey(current?.session)) return;
+        if (parsed.bundle) {
+          const incoming = parsed.bundle;
+          if (current && sameCityScope(current.session, incoming.session)) {
+            const viewerName = incoming.session.viewerName || current.session.viewerName;
+            const hydrated = new Map(current.drafts.filter((draft) => draft.deckArticles).map((draft) => [draft.id, draft]));
+            current = {
+              ...incoming,
+              session: { ...incoming.session, ...(viewerName ? { viewerName } : {}) },
+              events: [...new Map([...current.events, ...incoming.events].map((event) => [event.id, event])).values()],
+              drafts: incoming.drafts.map((draft) => {
+                const previous = hydrated.get(draft.id);
+                return previous && previous.updatedAt === draft.updatedAt && !draft.deckArticles && draft.origin === "archive-deck"
+                  ? previous : draft;
+              }),
+            };
+          } else {
+            current = incoming;
+          }
+        }
+        if ((parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
         const approved = current?.drafts.find(item => item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
         safeSend({
           type: "OPEN_STUDIO",
+          ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
           ...(parsed.draft ? { draft: approved ?? parsed.draft } : {}),
@@ -151,7 +172,7 @@ export default defineContentScript({
         clearTimeout(hit.timer);
         pendingRpc.delete(msg.reqId);
         hit.resolve({
-          ok: Boolean(msg.ok),
+          ok: msg.ok === true,
           ...(msg.data !== undefined ? { data: msg.data } : {}),
           ...(typeof msg.error === "string" ? { error: msg.error } : {}),
         });
@@ -208,6 +229,24 @@ export default defineContentScript({
           return false;
         }
         void callCityRpc("ZUPOST_UPSERT_RECEIPT", { payload: rawMsg.payload }).then((res) => safeRespond(sendResponse, res));
+        return true;
+      }
+      if (rawMsg.type === "CITY_RPC_X_DRAFT_READY" || rawMsg.type === "CITY_RPC_SAVE_X_DRAFT") {
+        const ready = _sender.id === chrome.runtime.id && window === window.top &&
+          /^\/post(?:\/|$)/.test(window.location.pathname) &&
+          matchesDraftRoute(current, rawMsg.payload) && rawMsg.payload.cityHost === window.location.host;
+        if (rawMsg.type === "CITY_RPC_X_DRAFT_READY") {
+          safeRespond(sendResponse, { ok: ready });
+          return false;
+        }
+        if (!ready || typeof rawMsg.expires !== "number" || !Number.isFinite(rawMsg.expires) || Date.now() >= rawMsg.expires) {
+          safeRespond(sendResponse, { ok: false, notSent: true });
+          return false;
+        }
+        void callCityRpc("ZUPOST_SAVE_X_DRAFT", { payload: rawMsg.payload }).then(
+          (res) => safeRespond(sendResponse, res),
+          () => safeRespond(sendResponse, { ok: false, error: UNCONFIRMED_DRAFT }),
+        );
         return true;
       }
       if (rawMsg.type === "CITY_RPC_SCHEDULE_DRAFT" && isRecord(rawMsg.payload)) {

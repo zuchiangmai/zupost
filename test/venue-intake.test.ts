@@ -509,13 +509,15 @@ test("runOpenStudioHandoff persists inline venue drafts, records handoff state, 
       type: "OPEN_STUDIO",
       eventId: "ev-salon-1",
       draftId: "venue-deck-live-1",
+      articleLang: "en",
       draft: firstDeck,
     },
     deps,
   );
 
   assert.equal(firstRun.reusedTabId, undefined);
-  assert.equal(firstRun.fullUrl, "chrome-extension://zupost/studio.html?event=ev-salon-1&draft=venue-deck-live-1");
+  assert.equal(firstRun.fullUrl, "chrome-extension://zupost/studio.html?event=ev-salon-1&draft=venue-deck-live-1&article=en");
+  assert.equal(parseStudioHandoff(firstRun.handoff)?.articleLang, "en");
   assert.equal(openTabs.length, 1);
   assert.equal(cachedCity?.drafts.length, 1);
   assert.equal(cachedCity?.drafts[0]?.deckSections?.length, 1);
@@ -523,6 +525,7 @@ test("runOpenStudioHandoff persists inline venue drafts, records handoff state, 
     handoffId: "handoff-test-1",
     eventId: "ev-salon-1",
     draftId: "venue-deck-live-1",
+    articleLang: "en",
     createdAt: 1796900005000,
   });
 

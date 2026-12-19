@@ -25,49 +25,61 @@ export {
 export function probePageActiveHandleMainWorld(): string {
   const host = location.hostname.toLowerCase();
   if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com") {
-    const reserved = /^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i;
-    const prefix = "UserAvatar-Container-";
-    const xdsSwitcher = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(
-      (b) =>
-        !b.closest('main, aside, article, [role="dialog"]') &&
-        (Boolean(b.querySelector("img")) ||
-          /@[A-Za-z0-9_]{1,30}/.test(b.textContent ?? "") ||
-          /^(?:account menu|accounts menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(b.getAttribute("aria-label") ?? "")),
-    );
-    const switcher =
-      document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]') ??
-      document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]') ??
-      xdsSwitcher;
-    if (switcher) {
-      for (const av of switcher.querySelectorAll(`[data-testid^="${prefix}"]`)) {
-        const candidate = av.getAttribute("data-testid")?.slice(prefix.length) ?? "";
-        if (candidate && candidate.toLowerCase() !== "unknown") return candidate;
-      }
-      for (const node of switcher.querySelectorAll('[dir="ltr"]')) {
-        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((node.textContent ?? "").trim());
-        if (exact?.[1]) return exact[1];
-      }
-      for (const img of switcher.querySelectorAll("img[alt]")) {
-        const exact = /^@([A-Za-z0-9_]{1,30})$/.exec((img.getAttribute("alt") ?? "").trim());
-        if (exact?.[1]) return exact[1];
-      }
-      const m = /@([A-Za-z0-9_]{1,30})/.exec(`${switcher.textContent ?? ""} ${switcher.getAttribute("aria-label") ?? ""}`);
-      if (m?.[1]) return m[1];
+    const identities = new Map<string, string>();
+    const hidden = '[hidden], [aria-hidden="true"], [inert]';
+    function add(handle: string | undefined): void {
+      if (handle && /^[A-Za-z0-9_]{1,15}$/.test(handle)) identities.set(handle.toLowerCase(), handle);
     }
-    const profileCandidates = [
-      document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'),
-      ...Array.from(document.querySelectorAll('nav a[href^="/"]')).filter(
-        (a) => !a.closest('main, aside, article, [role="dialog"]'),
-      ),
-    ];
-    for (const link of profileCandidates) {
-      if (!(link instanceof HTMLAnchorElement)) continue;
-      const seg = (link.getAttribute("href") ?? link.pathname).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "");
-      if (seg && !seg.includes("/") && !seg.includes("?") && !reserved.test(seg) && /^[A-Za-z0-9_]{1,30}$/.test(seg)) {
-        return seg;
+    function fromAccount(row: Element): void {
+      let matched = false;
+      for (const el of row.querySelectorAll('[dir="ltr"], img[alt], [data-testid^="UserAvatar-Container-"]')) {
+        const avatar = /^UserAvatar-Container-([A-Za-z0-9_]{1,15})$/.exec(el.getAttribute("data-testid") ?? "")?.[1];
+        const value = el.getAttribute("alt") ?? el.textContent ?? "";
+        const handle = avatar && avatar.toLowerCase() !== "unknown" ? avatar : /^@([A-Za-z0-9_]{1,15})$/.exec(value.trim())?.[1];
+        if (handle) {
+          matched = true;
+          add(handle);
+        }
+      }
+      if (!matched) {
+        const label = (row.getAttribute("aria-label") ?? "") + " " + (row.textContent ?? "");
+        add(/@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/.exec(label)?.[1]);
       }
     }
-    return "";
+
+    for (const el of document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"], ' +
+      'button[aria-haspopup="menu"], button[aria-label], [role="menu"] [role="menuitemradio"][aria-checked="true"]',
+    )) {
+      if (el.closest(hidden)) continue;
+      if (el.matches('[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]') ||
+        el.matches('[role="menuitemradio"][aria-checked="true"]')) {
+        fromAccount(el);
+        continue;
+      }
+      if (el.closest('main, aside, article, [role="dialog"], [role="menu"]')) continue;
+      if (/^(?:accounts? menu|账号菜单|帳戶選單|アカウントメニュー)$/i.test(el.getAttribute("aria-label") ?? "") ||
+        (el.getAttribute("aria-haspopup") === "menu" &&
+          (el.querySelector('img[alt^="@"]') || /@[A-Za-z0-9_]+/.test(el.textContent ?? "")))) {
+        fromAccount(el);
+      }
+    }
+    const isArticle = /^\/compose\/articles(?:\/|$)/.test(location.pathname);
+    const profile = /^(?:profile|个人资料|個人資料|プロフィール|profil|perfil)$/i;
+    for (const link of document.querySelectorAll(
+      'a[data-testid="AppTabBar_Profile_Link"], nav a[href], [data-article-part="byline"] a[href], a[data-article-part="byline"]',
+    )) {
+      if (!(link instanceof HTMLAnchorElement) || link.closest(hidden) || link.origin !== location.origin) continue;
+      const byline = isArticle && link.closest('[data-article-part="byline"]');
+      if (!byline && !link.matches('[data-testid="AppTabBar_Profile_Link"]') &&
+        (link.closest('main, aside, article, [role="dialog"]') ||
+          !profile.test((link.getAttribute("aria-label") || link.textContent || "").trim()))) continue;
+      const handle = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(link.pathname)?.[1];
+      if (handle && !/^(?:profile|home|explore|notifications|messages|i|compose|settings|login|logout|search|jobs|lists|bookmarks|communities|premium|grok|account)$/i.test(handle)) {
+        add(handle);
+      }
+    }
+    return identities.size === 1 ? identities.values().next().value ?? "" : "";
   }
   if (host.endsWith("substack.com")) {
     if (host !== "substack.com" && host !== "www.substack.com") {
@@ -170,6 +182,10 @@ export function probePublishedPermalinkMainWorld(): readonly string[] {
       if (!candidates.includes(resolved)) candidates.push(resolved);
     } catch {}
   };
+  if (/(?:^|\.)(?:x|twitter)\.com$/i.test(location.hostname)) {
+    for (const link of document.querySelectorAll('[data-testid="toast"] a[href]')) pushHref(link.getAttribute("href"));
+    return candidates.length === 1 ? candidates : [];
+  }
   pushHref(location.href);
   const selectors = [
     '#layers [data-testid="toast"] a[href]',
@@ -354,31 +370,37 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     }
 
     const editor = await waitForSelector('.ProseMirror[contenteditable="true"], div[contenteditable="true"]');
-    if (editor instanceof HTMLElement) {
-      editor.focus();
-      const htmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
-      const dt = new DataTransferCtor();
-      dt.setData("text/html", htmlBody);
-      dt.setData("text/plain", payload.plainText);
-      const pasteEvent = new ClipboardEventCtor("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt,
-      });
-      editor.dispatchEvent(pasteEvent);
-      await sleep(160);
-      await pasteInlineFigures(editor);
+    if (!(editor instanceof HTMLElement)) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Substack editor." };
     }
+    editor.focus();
+    const htmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+    const dt = new DataTransferCtor();
+    dt.setData("text/html", htmlBody);
+    dt.setData("text/plain", payload.plainText);
+    const pasteEvent = new ClipboardEventCtor("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    const before = editor.textContent;
+    editor.dispatchEvent(pasteEvent);
+    await sleep(160);
+    if (!editor.isConnected || (payload.plainText.trim() && before === editor.textContent)) {
+      return { ok: false, draftUrl: location.href, detail: "Substack didn’t accept the article body. Paste it manually." };
+    }
+    await pasteInlineFigures(editor);
 
     if (payload.cover) {
       const fileInput = document.querySelector("input#cover-file, input[type='file'][accept*='image']");
-      if (fileInput instanceof HTMLInputElement) {
-        const dt = new DataTransferCtor();
-        dt.items.add(decodeFile(payload.cover));
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
-        fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t attach the Substack cover. Add it manually." };
       }
+      const dt = new DataTransferCtor();
+      dt.items.add(decodeFile(payload.cover));
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+      fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
     }
 
     return { ok: true, draftUrl: location.href };
@@ -527,14 +549,15 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
 
     if (payload.cover) {
       const fileInput = document.querySelector('input[type="file"][accept*="image"]');
-      if (fileInput instanceof HTMLInputElement) {
-        const dt = new DataTransferCtor();
-        dt.items.add(decodeFile(payload.cover));
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
-        fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
-        await sleep(600);
+      if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t attach the LinkedIn cover. Add it manually." };
       }
+      const dt = new DataTransferCtor();
+      dt.items.add(decodeFile(payload.cover));
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
+      fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      await sleep(600);
     }
 
     const titleEl = document.querySelector(titleSelector);
@@ -572,8 +595,12 @@ export async function injectLinkedInArticleMainWorld(payload: ArticleInjectPaylo
       cancelable: true,
       clipboardData: dt,
     });
+    const before = bodyEl.textContent;
     bodyEl.dispatchEvent(pasteEvent);
     await sleep(160);
+    if (!bodyEl.isConnected || (payload.plainText.trim() && before === bodyEl.textContent)) {
+      return { ok: false, draftUrl: location.href, detail: "LinkedIn Article didn’t accept the article body. Paste it manually." };
+    }
     await pasteInlineFigures(bodyEl);
 
     return { ok: true, draftUrl: location.href };
@@ -793,8 +820,12 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
       clipboardData: dt,
     });
     verifyAccount();
+    const before = editor.textContent;
     editor.dispatchEvent(paste);
     await sleep(160);
+    if (!editor.isConnected || (payload.plainText.trim() && before === editor.textContent)) {
+      return { ok: false, draftUrl: location.href, detail: "Medium didn’t accept the article body. Paste it manually." };
+    }
     verifyAccount();
     await pasteInlineFigures(editor);
 
@@ -868,14 +899,20 @@ export async function injectLinkedInMainWorld(payload: ThreadInjectPayload): Pro
 
     editor.focus();
     const combined = payload.segments.map((s) => s.text).join("\n\n");
-    editor.innerText = payload.title ? `${payload.title}\n\n${combined}` : combined;
+    const content = payload.title ? `${payload.title}\n\n${combined}` : combined;
+    editor.innerText = content;
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     editor.dispatchEvent(new Event("change", { bubbles: true }));
     await sleep(400);
 
-    const filesToAttach = payload.deckPdf
-      ? [payload.deckPdf]
-      : payload.segments.flatMap((s) => s.files).slice(0, 8);
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!editor.isConnected || !compact(editor.innerText).includes(compact(content))) {
+      return { ok: false, draftUrl: location.href, detail: "LinkedIn didn’t keep the post text." };
+    }
+    const filesToAttach = payload.deckPdf ? [payload.deckPdf] : payload.segments.flatMap((s) => s.files);
+    if (filesToAttach.length > 8) {
+      return { ok: false, draftUrl: location.href, detail: "Choose up to 8 images for LinkedIn." };
+    }
 
     if (filesToAttach.length > 0) {
       const dt = new DataTransfer();
@@ -887,7 +924,9 @@ export async function injectLinkedInMainWorld(payload: ThreadInjectPayload): Pro
         cancelable: true,
         clipboardData: dt,
       });
-      editor.dispatchEvent(pasteEvent);
+      if (editor.dispatchEvent(pasteEvent)) {
+        return { ok: false, draftUrl: location.href, detail: "LinkedIn didn’t accept the attachments. Add them manually." };
+      }
     }
 
     return { ok: true, draftUrl: location.href };
@@ -932,38 +971,51 @@ export async function injectThreadsMainWorld(payload: ThreadInjectPayload): Prom
       await sleep(1500);
     }
 
-    const dialog = document.querySelector("div[role='dialog']") ?? document.body;
-    const editor =
-      dialog.querySelector('div[contenteditable="true"][aria-placeholder]') ??
-      dialog.querySelector('div[contenteditable="true"]');
-    if (!(editor instanceof HTMLElement)) {
+    const scope = document.querySelector('[role="dialog"]') ?? document.body;
+    const list = () => scope.querySelectorAll('div[contenteditable="true"]');
+    if (!payload.segments.length || !list().length) {
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Threads composer." };
     }
-
-    editor.click();
-    editor.focus();
-    const combined = payload.segments.map((s) => s.text).join("\n\n");
-    const textDt = new DataTransfer();
-    textDt.setData("text/plain", combined);
-    const pasteEvent = new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: textDt,
-    });
-    editor.dispatchEvent(pasteEvent);
-
-    const media = payload.segments.flatMap((s) => s.files).slice(0, 10);
-    if (media.length > 0) {
-      const fileInput = document.querySelector('input[type="file"][accept*="image/"]');
-      if (fileInput instanceof HTMLInputElement) {
+    for (const [i, seg] of payload.segments.entries()) {
+      if (i > 0 && !list()[i]) {
+        const add = Array.from(scope.querySelectorAll('button, [role="button"]')).find((btn) =>
+          /^(?:add to thread|add another post|添加到串文|添加到串帖|新增至串文)$/i.test((btn.getAttribute("aria-label") || btn.textContent || "").trim()),
+        );
+        if (add instanceof HTMLElement) {
+          add.click();
+          const deadline = Date.now() + 4000;
+          while (!list()[i] && Date.now() < deadline) await sleep(100);
+        }
+      }
+      const editor = list()[i];
+      if (!(editor instanceof HTMLElement) || editor.textContent?.trim()) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t find an empty Threads post. Check the thread and retry." };
+      }
+      editor.focus();
+      const data = new DataTransfer();
+      data.setData("text/plain", seg.text);
+      editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      await sleep(160);
+      if (seg.files.length) {
+        const inputs = scope.querySelectorAll('input[type="file"][accept*="image"]');
+        const input = inputs.length === 1 ? inputs[0] : inputs[i];
+        if (!(input instanceof HTMLInputElement) || input.disabled || seg.files.length > 10) {
+          return { ok: false, draftUrl: location.href, detail: "Couldn’t attach all images to Threads." };
+        }
         const dt = new DataTransfer();
-        for (const f of media) dt.items.add(decodeFile(f));
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+        for (const file of seg.files) dt.items.add(decodeFile(file));
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
-
+    const editors = list();
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!scope.isConnected || payload.segments.some((seg, i) =>
+      !editors[i] || compact(editors[i]?.textContent ?? "") !== compact(seg.text),
+    )) {
+      return { ok: false, draftUrl: location.href, detail: "Threads didn’t keep the complete draft. Check each post." };
+    }
     return { ok: true, draftUrl: location.href };
   } catch (err) {
     return {
@@ -999,29 +1051,51 @@ export async function injectBlueskyMainWorld(payload: ThreadInjectPayload): Prom
       await sleep(800);
     }
 
-    const editor = document.querySelector('div[contenteditable="true"]');
-    if (!(editor instanceof HTMLElement)) {
+    const scope = document.querySelector('[role="dialog"]') ?? document.body;
+    const list = () => scope.querySelectorAll('div[contenteditable="true"]');
+    if (!payload.segments.length || !list().length) {
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Bluesky composer." };
     }
-
-    editor.focus();
-    const first = payload.segments[0]?.text ?? "";
-    editor.textContent = first;
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    editor.dispatchEvent(new Event("change", { bubbles: true }));
-
-    const files = (payload.segments[0]?.files ?? []).slice(0, 4);
-    if (files.length > 0) {
-      const fileInput = document.querySelector('input[type="file"][accept*="image"]');
-      if (fileInput instanceof HTMLInputElement) {
+    for (const [i, seg] of payload.segments.entries()) {
+      if (i > 0 && !list()[i]) {
+        const add = Array.from(scope.querySelectorAll('button, [role="button"]')).find((btn) =>
+          /^(?:add another post|add post|添加另一个帖子|添加帖子)$/i.test((btn.getAttribute("aria-label") || btn.textContent || "").trim()),
+        );
+        if (add instanceof HTMLElement) {
+          add.click();
+          const deadline = Date.now() + 4000;
+          while (!list()[i] && Date.now() < deadline) await sleep(100);
+        }
+      }
+      const editor = list()[i];
+      if (!(editor instanceof HTMLElement) || editor.textContent?.trim()) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t find an empty Bluesky post. Check the thread and retry." };
+      }
+      editor.focus();
+      editor.textContent = seg.text;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(160);
+      if (seg.files.length) {
+        const inputs = scope.querySelectorAll('input[type="file"][accept*="image"]');
+        const input = inputs.length === 1 ? inputs[0] : inputs[i];
+        if (!(input instanceof HTMLInputElement) || input.disabled || seg.files.length > 4) {
+          return { ok: false, draftUrl: location.href, detail: "Couldn’t attach all images to Bluesky." };
+        }
         const dt = new DataTransfer();
-        for (const f of files) dt.items.add(decodeFile(f));
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+        for (const file of seg.files) dt.items.add(decodeFile(file));
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
-
+    const editors = list();
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!scope.isConnected || payload.segments.some((seg, i) =>
+      !editors[i] || compact(editors[i]?.textContent ?? "") !== compact(seg.text),
+    )) {
+      return { ok: false, draftUrl: location.href, detail: "Bluesky didn’t keep the complete draft. Check each post." };
+    }
     return { ok: true, draftUrl: location.href };
   } catch (err) {
     return {
@@ -1159,44 +1233,56 @@ export async function injectFarcasterMainWorld(payload: ThreadInjectPayload): Pr
       };
     }
 
-    for (let i = 0; i < payload.segments.length; i += 1) {
-      const seg = payload.segments[i];
-      if (!seg) continue;
-      if (i > 0) {
-        const dialogScope = document.querySelector('div[role="dialog"]') ?? document;
-        const addBtn = Array.from(dialogScope.querySelectorAll("button")).find((btn) => {
-          const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.getAttribute("title") ?? ""} ${btn.textContent ?? ""}`.trim();
-          if (/^(cast|publish|post|schedule|cancel|close)$/i.test(label)) return false;
-          return /add cast|add another|reply|thread/i.test(label) || label === "+";
+    for (const [i, seg] of payload.segments.entries()) {
+      if (i > 0 && !editors[i]) {
+        const add = Array.from(root.querySelectorAll("button")).find((btn) => {
+          const label = (btn.getAttribute("aria-label") || btn.getAttribute("title") || btn.textContent || "").trim();
+          return /^(?:add cast|add another(?: cast)?|add to thread|\+)$/i.test(label);
         });
-        if (addBtn instanceof HTMLElement) {
-          addBtn.click();
-          await sleep(450);
+        if (add instanceof HTMLElement) {
+          add.click();
+          const deadline = Date.now() + 4000;
+          while (!listEditors(root)[i] && Date.now() < deadline) await sleep(100);
         }
-        root = document.querySelector('div[role="dialog"]') ?? document;
-        editors = listEditors(root);
       }
-      const targetEditor = editors[Math.min(i, editors.length - 1)];
-      if (!targetEditor) break;
+      editors = listEditors(root);
+      const targetEditor = editors[i];
+      if (!targetEditor) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t add another cast. Check the thread and retry." };
+      }
+      const current = targetEditor instanceof HTMLTextAreaElement ? targetEditor.value : targetEditor.textContent;
+      if (current?.trim() && current.trim() !== seg.text.trim()) {
+        return { ok: false, draftUrl: location.href, detail: "This cast already has text. Open an empty draft and retry." };
+      }
       writeEditorText(targetEditor, seg.text);
+      await sleep(120);
 
-      const files = seg.files.slice(0, 2);
-      if (files.length > 0) {
-        const scope = document.querySelector('div[role="dialog"]') ?? document;
-        const inputs = Array.from(scope.querySelectorAll('input[type="file"]')).filter(
+      if (seg.files.length) {
+        const inputs = Array.from(root.querySelectorAll('input[type="file"]')).filter(
           (el): el is HTMLInputElement =>
             el instanceof HTMLInputElement && (!el.accept || el.accept.includes("image") || el.accept.includes("*")),
         );
-        const fileInput = inputs[Math.min(i, Math.max(0, inputs.length - 1))];
-        if (fileInput) {
-          const dt = new DataTransfer();
-          for (const f of files) dt.items.add(decodeFile(f));
-          fileInput.files = dt.files;
-          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-          fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-          await sleep(450);
+        const fileInput = inputs.length === 1 ? inputs[0] : inputs[i];
+        if (!fileInput || fileInput.disabled || seg.files.length > 2) {
+          return { ok: false, draftUrl: location.href, detail: "Couldn’t attach all images to this cast." };
         }
+        const dt = new DataTransfer();
+        for (const f of seg.files) dt.items.add(decodeFile(f));
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(450);
       }
+    }
+
+    editors = listEditors(root);
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!payload.segments.length || payload.segments.some((seg, i) => {
+      const editor = editors[i];
+      const value = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
+      return !editor?.isConnected || compact(value ?? "") !== compact(seg.text);
+    })) {
+      return { ok: false, draftUrl: location.href, detail: "Farcaster didn’t keep the complete draft. Check each cast." };
     }
 
     return {
@@ -1242,6 +1328,17 @@ export async function injectInstagramMainWorld(payload: ThreadInjectPayload): Pr
 
   try {
     await sleep(1200);
+    const signIn = document.querySelector('input[type="password"]') ||
+      Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) =>
+        /^(?:log in|sign in|登录|登入)$/i.test((el.textContent ?? "").trim()),
+      );
+    if (signIn) {
+      return { ok: false, code: "not-signed-in", draftUrl: location.href, detail: "Sign in to Instagram and retry." };
+    }
+    const files = payload.segments.flatMap((s) => s.files);
+    if (!files.length || files.length > 10) {
+      return { ok: false, draftUrl: location.href, detail: "Choose 1 to 10 images for Instagram." };
+    }
     const createSvg =
       document.querySelector('svg[aria-label="New post"]') ??
       document.querySelector('svg[aria-label="新帖子"]') ??
@@ -1260,37 +1357,43 @@ export async function injectInstagramMainWorld(payload: ThreadInjectPayload): Pr
       await sleep(800);
     }
 
-    const files = payload.segments.flatMap((s) => s.files).slice(0, 10);
     const fileInput = document.querySelector('input[type="file"]');
-    if (fileInput instanceof HTMLInputElement && files.length > 0) {
-      const dt = new DataTransfer();
-      for (const f of files) dt.items.add(decodeFile(f));
-      fileInput.files = dt.files;
-      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
-      await sleep(2200);
-      if (clickNextButton()) {
-        await sleep(1200);
-        clickNextButton();
-        await sleep(1200);
-      }
+    if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Instagram image picker." };
+    }
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(decodeFile(f));
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(2200);
+    if (clickNextButton()) {
+      await sleep(1200);
+      clickNextButton();
+      await sleep(1200);
     }
 
     const captionEditors = document.querySelectorAll(
       'div[contenteditable="true"][role="textbox"][data-lexical-editor="true"]',
     );
     const captionEditor = captionEditors[captionEditors.length - 1];
-    if (captionEditor instanceof HTMLElement) {
-      captionEditor.focus();
-      const combined = payload.segments.map((s) => s.text).join("\n\n");
-      const captionDt = new DataTransfer();
-      captionDt.setData("text/plain", combined);
-      const pasteEvent = new ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: captionDt,
-      });
-      captionEditor.dispatchEvent(pasteEvent);
+    if (!(captionEditor instanceof HTMLElement)) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Instagram caption editor." };
+    }
+    captionEditor.focus();
+    const combined = payload.segments.map((s) => s.text).join("\n\n");
+    const captionDt = new DataTransfer();
+    captionDt.setData("text/plain", combined);
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: captionDt,
+    });
+    captionEditor.dispatchEvent(pasteEvent);
+    await sleep(160);
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!captionEditor.isConnected || compact(captionEditor.textContent ?? "") !== compact(combined)) {
+      return { ok: false, draftUrl: location.href, detail: "Instagram didn’t keep the caption. Check the draft." };
     }
 
     return { ok: true, draftUrl: location.href };
@@ -1325,13 +1428,28 @@ export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promi
 
   try {
     await sleep(300);
+    const signIn = document.querySelector('input[type="password"]') ||
+      Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) =>
+        /^(?:log in|sign in|登录|登入)$/i.test((el.textContent ?? "").trim()),
+      );
+    if (signIn) {
+      return { ok: false, code: "not-signed-in", draftUrl: location.href, detail: "Sign in to Reddit and retry." };
+    }
+    const board = /^\/(r\/[A-Za-z0-9_]+)\/submit\/?$/i.exec(location.pathname)?.[1];
+    if (!board || (payload.destinationSubtarget && board.toLowerCase() !== payload.destinationSubtarget.trim().toLowerCase())) {
+      return { ok: false, draftUrl: location.href, detail: "Choose the correct subreddit and retry." };
+    }
     const modernTitleSection = document.querySelector(
       'faceplate-form-section[name="type"][pattern*="TEXT"]',
     );
     const titleEl =
       modernTitleSection?.querySelector('post-composer-title[name="title"]')?.shadowRoot?.querySelector("textarea") ??
-      document.querySelector("faceplate-textarea-input")?.shadowRoot?.querySelector('textarea[id="innerTextArea"]');
+      document.querySelector("faceplate-textarea-input")?.shadowRoot?.querySelector('textarea[id="innerTextArea"]') ??
+      document.querySelector('textarea[name="title"], textarea[placeholder*="title" i]');
 
+    if (payload.title && !(titleEl instanceof HTMLTextAreaElement)) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Reddit title field." };
+    }
     if (titleEl instanceof HTMLTextAreaElement && payload.title) {
       titleEl.value = payload.title.slice(0, 300);
       titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
@@ -1344,51 +1462,57 @@ export async function injectRedditMainWorld(payload: ThreadInjectPayload): Promi
     const allEditors = document.querySelectorAll('div[contenteditable="true"]');
     const editor = modernEditor ?? allEditors[allEditors.length - 1];
 
-    if (editor instanceof HTMLElement) {
-      const placeAtEnd = (): void => {
-        editor.focus();
-        const sel = (view ?? window).getSelection();
-        if (!sel) return;
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      };
+    if (!(editor instanceof HTMLElement) || !payload.segments.length) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Reddit post editor." };
+    }
+    const placeAtEnd = (): void => {
+      editor.focus();
+      const sel = (view ?? window).getSelection();
+      if (!sel) return;
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
 
-      for (let i = 0; i < payload.segments.length; i += 1) {
-        const seg = payload.segments[i];
-        if (!seg) continue;
-        const text = i > 0 ? `\n\n${seg.text}` : seg.text;
-        if (text.trim().length > 0) {
-          placeAtEnd();
-          const textDt = new DataTransferCtor();
-          textDt.setData("text/plain", text);
-          editor.dispatchEvent(
-            new ClipboardEventCtor("paste", {
-              bubbles: true,
-              cancelable: true,
-              clipboardData: textDt,
-            }),
-          );
-          await sleep(160);
-        }
-        if (seg.files.length > 0) {
-          placeAtEnd();
-          const fileDt = new DataTransferCtor();
-          for (const f of seg.files) fileDt.items.add(decodeFile(f));
-          editor.dispatchEvent(
-            new ClipboardEventCtor("paste", {
-              bubbles: true,
-              cancelable: true,
-              clipboardData: fileDt,
-            }),
-          );
-          await sleep(240);
-        }
+    for (let i = 0; i < payload.segments.length; i += 1) {
+      const seg = payload.segments[i];
+      if (!seg) continue;
+      const text = i > 0 ? `\n\n${seg.text}` : seg.text;
+      if (text.trim().length > 0) {
+        placeAtEnd();
+        const textDt = new DataTransferCtor();
+        textDt.setData("text/plain", text);
+        editor.dispatchEvent(
+          new ClipboardEventCtor("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: textDt,
+          }),
+        );
+        await sleep(160);
+      }
+      if (seg.files.length > 0) {
+        placeAtEnd();
+        const fileDt = new DataTransferCtor();
+        for (const f of seg.files) fileDt.items.add(decodeFile(f));
+        const ignored = editor.dispatchEvent(
+          new ClipboardEventCtor("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: fileDt,
+          }),
+        );
+        if (ignored) return { ok: false, draftUrl: location.href, detail: "Reddit didn’t accept the images." };
+        await sleep(240);
       }
     }
 
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!editor.isConnected || compact(editor.textContent ?? "") !== compact(payload.segments.map((s) => s.text).join(""))) {
+      return { ok: false, draftUrl: location.href, detail: "Reddit didn’t keep the complete post. Check the draft." };
+    }
     return { ok: true, draftUrl: location.href };
   } catch (err) {
     return {
@@ -1436,17 +1560,23 @@ export async function injectSubstackNoteMainWorld(payload: ThreadInjectPayload):
       clipboardData: noteDt,
     });
     editor.dispatchEvent(pasteEvent);
+    await sleep(160);
+    const compact = (text: string): string => text.replace(/\s+/g, "");
+    if (!editor.isConnected || compact(editor.textContent ?? "") !== compact(combined)) {
+      return { ok: false, draftUrl: location.href, detail: "Substack didn’t keep the complete note." };
+    }
 
     const files = payload.segments.flatMap((s) => s.files);
     if (files.length > 0) {
-      const fileInput = document.querySelector('input[type="file"][accept*="image/*"]');
-      if (fileInput instanceof HTMLInputElement) {
-        const dt = new DataTransfer();
-        for (const f of files) dt.items.add(decodeFile(f));
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-        fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const fileInput = document.querySelector('input[type="file"][accept*="image"]');
+      if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled) {
+        return { ok: false, draftUrl: location.href, detail: "Couldn’t attach images to the note." };
       }
+      const dt = new DataTransfer();
+      for (const f of files) dt.items.add(decodeFile(f));
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
     }
 
     return { ok: true, draftUrl: location.href };

@@ -16,6 +16,7 @@ export interface CityDraftSource {
   readonly draftId: string;
   readonly scope: string;
   readonly revision: number;
+  readonly entityId?: string;
   readonly owner?: "me" | "city" | "delegated";
   readonly edition?: "manuscript" | "story";
   readonly lang?: string;
@@ -39,6 +40,7 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     draftId: draft.id,
     scope,
     revision: draft.updatedAt,
+    ...(draft.entityId ? { entityId: draft.entityId } : {}),
     ...(draft.owner ? { owner: draft.owner } : {}),
     ...(draft.edition ? { edition: draft.edition } : {}),
     ...(draft.lang ? { lang: draft.lang } : {}),
@@ -54,8 +56,20 @@ export function canReopenCityEdit(
   draft: CityDraftSummary,
   session: CityScope,
 ): boolean {
-  return Boolean(source && source.scope === cityScopeKey(session) && source.draftId === draft.id &&
-    source.edition === draft.edition && source.lang === draft.lang && source.revision === draft.updatedAt);
+  if (!source || source.draftId !== draft.id) return false;
+  const lang = source.lang;
+  const edition = lang && draft.deckManuscripts?.[lang];
+  if (edition) {
+    const pool = edition.assets ?? draft.assets ?? [];
+    const assets = new Set(pool.filter((a) => a.mime.startsWith("image/")).map((a) => a.cid));
+    if (edition.blocks.some((b) => b.kind === "image" && !b.slide &&
+      (!b.assetCids?.length || b.assetCids.some((cid) => !assets.has(cid))))) return false;
+  }
+  return Boolean(source.scope === cityScopeKey(session) &&
+    source.structured === hasStructuredCityArticle(draft) &&
+    source.owner === draft.owner && source.entityId === draft.entityId &&
+    source.edition === draft.edition && lang === (draft.lang ?? (edition ? lang : undefined)) &&
+    source.revision === draft.updatedAt);
 }
 
 export function persistableBodyHtml(body: string): string {
@@ -206,7 +220,10 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
   }
   const slideByPage = new Map<number, AssetRef>();
   const draftImageAssets = (draft.assets ?? []).filter(
-    (a) => a.mime.toLowerCase().startsWith("image/") && !explicitBlockAssetCids.has(a.cid),
+    (a) =>
+      a.mime.toLowerCase().startsWith("image/") &&
+      !a.cid.startsWith("deck-slide-") &&
+      !explicitBlockAssetCids.has(a.cid),
   );
   for (let idx = 0; idx < draftImageAssets.length; idx += 1) {
     const asset = draftImageAssets[idx];
@@ -234,6 +251,7 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
 
   const html: string[] = [];
   let cover: AssetRef | undefined;
+  let missingMedia = false;
   for (const block of blocks) {
     const text = renderMarkedInlineHtml(block.text ?? "", block.marks);
     const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
@@ -260,9 +278,18 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
           : fallbackSlideAsset
             ? [fallbackSlideAsset.cid]
             : [];
+        if (cids.length === 0) {
+          missingMedia = true;
+        }
+        let imageCount = 0;
         for (const cid of cids) {
           const asset = available.get(cid);
-          if (!asset || !asset.mime.toLowerCase().startsWith("image/")) continue;
+          if (!asset) {
+            missingMedia = true;
+            continue;
+          }
+          if (!asset.mime.toLowerCase().startsWith("image/")) continue;
+          imageCount += 1;
           media.set(cid, asset);
           if (asset.fromRef) sources.add(asset.fromRef);
           if (block.cover && !cover) {
@@ -286,12 +313,16 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
               ">",
           );
         }
+        if (cids.length > 0 && imageCount === 0) {
+          missingMedia = true;
+        }
         break;
       }
     }
   }
   return {
     bodyHtml: html.join(""),
+    missingMedia,
     assets: [...media.values()],
     sourceRefs: [...sources],
     ...(cover ? { cover } : {}),

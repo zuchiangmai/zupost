@@ -8,7 +8,39 @@ export interface InlineFigureTransfer {
   readonly file: SerializedFileTransfer;
 }
 
+export interface XArticleCheck {
+  readonly mode: "partial" | "complete" | "readback";
+  readonly expectedHandle: string;
+  readonly draftUrl?: string;
+  readonly title: string;
+  readonly html: string;
+  readonly legacyHtml?: string;
+  readonly cover: boolean;
+  readonly figures: readonly { readonly anchorToken: string; readonly caption?: string }[];
+  readonly timeoutMs?: number;
+}
+
+export interface XCaptionPayload extends XArticleCheck {
+  readonly mode: "partial";
+  readonly captionIndex: number;
+}
+
+export interface XMissingFigure {
+  readonly index: number;
+  readonly offset: number;
+  readonly anchorToken?: string;
+}
+
+export interface XArticleProgress {
+  readonly missing: readonly XMissingFigure[];
+  readonly captions: readonly number[];
+  readonly needsCover: boolean;
+  readonly lexical: boolean;
+}
+
 export interface ArticleInjectPayload {
+  readonly legacyHtml?: string;
+  readonly resumeUrl?: string;
   readonly automatic?: true;
   readonly title: string;
   readonly lead?: string;
@@ -44,6 +76,9 @@ export interface VideoInjectPayload {
 }
 
 export interface XMediaInjectPayload {
+  readonly draftUrl?: string;
+  readonly offset?: number;
+  readonly markers?: readonly string[];
   readonly automatic?: true;
   readonly expectedHandle?: string;
   readonly file: SerializedFileTransfer;
@@ -57,18 +92,22 @@ export interface InjectResult {
   readonly ok: boolean;
   readonly draftUrl: string;
   readonly detail?: string;
-  readonly code?: "not-signed-in" | "account-mismatch" | "dom-changed";
+  readonly code?: "not-signed-in" | "account-mismatch" | "dom-changed" | "save-pending";
+  readonly article?: XArticleProgress;
   readonly activeHandle?: string;
   readonly reopenUrl?: string;
+  readonly existingDraftUrl?: string;
 }
 
 export interface XAccountMenuRequest {
   readonly switchTo?: string;
+  readonly earlyLogin?: boolean;
 }
 
 export interface XAccountMenuResult {
   readonly signedIn: boolean;
   readonly accounts: readonly BrowserDiscoveredAccount[];
   readonly switching: boolean;
+  readonly previousHandle?: string;
   readonly needsHome?: boolean;
 }

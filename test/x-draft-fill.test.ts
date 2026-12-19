@@ -319,12 +319,14 @@ test("X Articles waits for Lexical body editor when title textarea mounts before
   await win.happyDOM.abort();
 });
 
-test("X Articles retries clicking SSR 撰写 button when React hydrates handler after initial render", async () => {
+test("X Articles waits for the SSR 撰写 handler and clicks only once", async () => {
   const win = new Window({ url: "https://x.com/compose/articles" });
   win.document.body.innerHTML = [
     '<div data-testid="SideNav_AccountSwitcher_Button">@alice</div>',
     '<main><button type="button" id="write-top">撰写</button></main>',
   ].join("");
+  let clicks = 0;
+  win.document.getElementById("write-top")?.addEventListener("click", () => clicks++);
   setTimeout(() => {
     win.document.getElementById("write-top")?.addEventListener("click", () => {
       win.happyDOM.setURL("https://x.com/compose/articles/edit/1001");
@@ -344,6 +346,7 @@ test("X Articles retries clicking SSR 撰写 button when React hydrates handler 
   }, 500);
 
   const result = await runInPage(win, injectXArticleMainWorld, articlePayload());
+  assert.equal(clicks, 1);
   assert.equal(result.ok, true);
   assert.match(win.document.body.textContent ?? "", /PASTED:Why sleep/);
   await win.happyDOM.abort();

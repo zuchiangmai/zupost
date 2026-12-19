@@ -26,6 +26,8 @@ export interface DiscoveredBrowserAccount {
   readonly subtarget?: string;
 }
 
+export type XDraftVia = "browser" | "post";
+
 export interface ConnectedChannelAccount {
   readonly id: string;
   readonly entityId?: string;
@@ -35,7 +37,12 @@ export interface ConnectedChannelAccount {
   readonly displayName: string;
   readonly kind: ConnectedAccountKind;
   readonly subtarget?: string;
+  readonly xDraftVia?: XDraftVia;
   readonly addedAt: number;
+}
+
+export function accountOverrideKey(account: ConnectedChannelAccount): string {
+  return JSON.stringify([account.id, account.defaultChannel, account.handle.toLowerCase(), account.subtarget]);
 }
 
 export interface ConnectedAccountSummary {
@@ -167,6 +174,7 @@ function parseAccount(raw: unknown): ConnectedChannelAccount | null {
       ? raw.id.trim()
       : makeConnectedAccountId(familyId, handle, subtarget, entityId);
   const addedAt = typeof raw.addedAt === "number" && Number.isFinite(raw.addedAt) ? raw.addedAt : Date.now();
+  const xDraftVia = raw.xDraftVia === "post" ? ("post" as const) : undefined;
 
   return {
     id,
@@ -177,6 +185,7 @@ function parseAccount(raw: unknown): ConnectedChannelAccount | null {
     displayName,
     kind: parseAccountKind(raw.kind),
     ...(subtarget ? { subtarget } : {}),
+    ...(xDraftVia ? { xDraftVia } : {}),
     addedAt,
   };
 }
@@ -219,6 +228,7 @@ export function createConnectedAccount(input: {
   readonly kind?: ConnectedAccountKind;
   readonly defaultChannel?: ChannelId;
   readonly subtarget?: string;
+  readonly xDraftVia?: XDraftVia;
 }): ConnectedChannelAccount {
   const entityId = input.entityId?.trim() || undefined;
   const familyId = input.familyId.trim().toLowerCase();
@@ -239,6 +249,7 @@ export function createConnectedAccount(input: {
     displayName,
     kind: input.kind ?? "manual",
     ...(subtarget ? { subtarget } : {}),
+    ...(input.xDraftVia === "post" ? { xDraftVia: "post" as const } : {}),
     addedAt: Date.now(),
   };
 }
@@ -278,23 +289,26 @@ export function removeConnectedAccount(
 export function updateConnectedAccount(
   list: readonly ConnectedChannelAccount[],
   accountId: string,
-  patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind">>,
+  patch: Partial<Pick<ConnectedChannelAccount, "defaultChannel" | "displayName" | "handle" | "subtarget" | "kind" | "xDraftVia">>,
 ): readonly ConnectedChannelAccount[] {
   return list.map((item) => {
     if (item.id !== accountId) return item;
+    const { subtarget: _oldSub, xDraftVia: _oldVia, ...rest } = item;
     const nextChannel = patch.defaultChannel ?? item.defaultChannel;
     const nextHandle =
       patch.handle !== undefined ? normalizeChannelHandle(nextChannel, patch.handle) : item.handle;
     const rawSub = patch.subtarget !== undefined ? patch.subtarget.trim() : (item.subtarget ?? "");
     const nextSub =
       item.familyId === "substack" ? normalizeSubstackSubdomain(rawSub) || rawSub : rawSub;
+    const nextVia = patch.xDraftVia !== undefined ? patch.xDraftVia : item.xDraftVia;
     return {
-      ...item,
+      ...rest,
       defaultChannel: nextChannel,
       handle: nextHandle,
       displayName: patch.displayName?.trim() || item.displayName,
       kind: patch.kind ?? item.kind,
       ...(nextSub ? { subtarget: nextSub } : {}),
+      ...(nextVia === "post" ? { xDraftVia: "post" as const } : {}),
     };
   });
 }

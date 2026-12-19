@@ -89,6 +89,12 @@ export async function prepareSlideImages(
         ...(figure.gallery ? { gallery: await images(figure.gallery) } : {}),
       }))),
       ...(work.shortSegments ? { shortSegments: await segments(work.shortSegments) } : {}),
+      ...(work.deckSections ? {
+        deckSections: await Promise.all(work.deckSections.map(async (section) => {
+          const mapped = section.imageCid ? await cached.get(section.imageCid) : undefined;
+          return mapped ? { ...section, imageCid: mapped.cid, imageMime: mapped.mime } : section;
+        })),
+      } : {}),
     };
   }
   async function prepare(work: PublishWork): Promise<PublishWork> {

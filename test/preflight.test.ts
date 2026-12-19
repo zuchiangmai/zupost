@@ -74,3 +74,31 @@ test("preflight supports pluggable v2 PreflightHook without changing core logic"
   assert.equal(issues.length, 1);
   assert.equal(issues[0]?.code, "compliance-v2");
 });
+
+test("preflight uses this account's destination, excluded images and expected handle", () => {
+  const adapter = getComposerAdapter("reddit");
+  assert.ok(adapter);
+  const target = { id: "a2", channel: "reddit", expectedHandle: "bob", destinationSubtarget: "r/Zuzalu" };
+  const job = { ...BASE_JOB, targets: [{ id: "a1", channel: "reddit", expectedHandle: "alice" }, target] };
+  const check = { job, target, adapter, session: { channel: "reddit", signedIn: true, activeHandle: "bob" } };
+  assert.deepEqual(runChannelPreflight(check), []);
+});
+
+test("preflight blocks a missing X identity, oversized X long draft and extra photos before truncation", () => {
+  const adapter = getComposerAdapter("x-long");
+  assert.ok(adapter);
+  const target = { id: "a", channel: "x-long", expectedHandle: "alice" };
+  const job = { ...BASE_JOB, targets: [target] };
+  const photos = Array.from({ length: 5 }, (_, index) => ({
+    cid: "photo-" + index, name: "demo.png", mime: "image/png", size: 1,
+    source: { kind: "url" as const, url: "https://example.org/photo" },
+  }));
+  const check = (text: string, count: number) => runChannelPreflight({
+    adapter, target,
+    job: { ...job, overrides: { a: { mode: "customized", segments: [{ text, media: [] }], extraAssets: photos.slice(0, count) } } },
+  });
+  assert.equal(runChannelPreflight({ adapter, job, target: { ...target, expectedHandle: "" } })[0]?.code, "missing-account");
+  assert.equal(check("ok", 5)[0]?.code, "media-limit");
+  assert.equal(check("a".repeat(25001), 1)[0]?.code, "length-limit");
+  assert.deepEqual(check("a".repeat(25000), 4), []);
+});

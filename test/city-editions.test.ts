@@ -82,6 +82,11 @@ test("local edits reopen only for their source edition, city, account and revisi
   const source = cityDraftSource(story, account);
   assert.ok(source);
   assert.equal(canReopenCityEdit(source, story, account), true);
+  const personal = { ...story, owner: "me", entityId: "me:alice" } as const;
+  const scoped = cityDraftSource(personal, account);
+  assert.equal(canReopenCityEdit(scoped, personal, account), true);
+  assert.equal(canReopenCityEdit(scoped, { ...personal, owner: "delegated" }, account), false);
+  assert.equal(canReopenCityEdit(scoped, { ...personal, entityId: "delegated:team" }, account), false);
   assert.equal(canReopenCityEdit(source, edition("A", "manuscript"), account), false);
   assert.equal(canReopenCityEdit(source, story, { ...account, viewerDid: "did:zu:other" }), false);
   assert.equal(canReopenCityEdit(source, story, { ...account, cityDid: "did:zu:other" }), false);

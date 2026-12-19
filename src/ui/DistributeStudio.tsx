@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { getComposerAdapter } from "../adapters/registry.ts";
+import { isPolDraftRow } from "../core/x-draft-accounts.ts";
 import type {
   AssetRef,
   ChannelId,
@@ -10,10 +11,12 @@ import type {
   PublishWork,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo, DeliveryTargetRef } from "../contracts/messages.ts";
-import { currentTarget, familyOfChannel, isRunFinished } from "../core/delivery-run.ts";
-import { resolveDeliveryForChannel } from "../core/format-engine.ts";
-import { buildRichClipboardParts } from "../core/rich-clipboard.ts";
+import { currentTarget, familyOfChannel, isRunFinished, isTargetDone } from "../core/delivery-run.ts";
+import { previewDelivery } from "../core/preflight.ts";
+import { editThreadSegments, THREAD_SEPARATOR } from "../core/format-engine.ts";
+import { buildTargetClipboardParts } from "../core/rich-clipboard.ts";
 import {
+  accountOverrideKey,
   type ConnectedChannelAccount,
   summarizeConnectedAccount,
 } from "../core/channel-accounts.ts";
@@ -31,7 +34,7 @@ import {
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { DraftRule } from "./DraftRule.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import { targetName, waitText } from "./delivery-text.ts";
+import { preflightText, progressText, targetName, waitText } from "./delivery-text.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
@@ -41,6 +44,10 @@ export interface AttachedMediaItem {
 }
 
 export interface DistributeStudioProps {
+  readonly useXApi?: boolean;
+  readonly directXIds?: ReadonlySet<string>;
+  readonly onOpenPost?: () => void;
+  readonly xDraftResults?: Readonly<Record<string, import("./useOfficialDrafts.ts").XRow>>;
   readonly locale: Locale;
   readonly draftTitle: string;
   readonly fillScope?: string | undefined;
@@ -49,12 +56,13 @@ export interface DistributeStudioProps {
   readonly draftHtml: string;
   readonly work: PublishWork;
   readonly coverMedia: AttachedMediaItem | null;
+  readonly extraMedia: readonly AttachedMediaItem[];
   readonly attachedMedia: readonly AttachedMediaItem[];
   readonly activeEntityName: string;
   readonly connectedAccounts: readonly ConnectedChannelAccount[];
   readonly selectedAccountIds: readonly string[];
   readonly sessions: Readonly<Record<ChannelId, ChannelSessionInfo>>;
-  readonly overrides: Readonly<Record<ChannelId, ChannelOverride>>;
+  readonly overrides: Readonly<Record<string, ChannelOverride>>;
   readonly activeRun: ActiveDeliveryRun | null;
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
@@ -64,14 +72,15 @@ export interface DistributeStudioProps {
   readonly onOpenChannelsModal?: (mode?: "manage" | "add") => void;
   readonly onToggleAccount: (accountId: string) => void;
   readonly onChangeAccountFormat: (accountId: string, channel: ChannelId) => void;
-  readonly onUpdateOverride: (channel: ChannelId, next: ChannelOverride | undefined) => void;
+  readonly onUpdateOverride: (key: string, next: ChannelOverride | undefined) => void;
   readonly onRecheckSessions: (channel?: ChannelId) => void;
   readonly prepareTogether: boolean;
   readonly preparing: boolean;
-  readonly schedulableCount?: number;
+  readonly scheduleLabels: readonly string[];
   readonly scheduling?: boolean;
   readonly onScheduleOnServer?: (runAtMs: number) => void;
-  readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[]) => void;
+  readonly requireSelection?: boolean;
+  readonly onStartDelivery: (accounts: readonly ConnectedChannelAccount[], resume?: boolean) => void;
   readonly onFocusTab: (ref: DeliveryTargetRef) => void;
   readonly onConfirmPublished: (runs: readonly ActiveDeliveryRun[]) => void;
   readonly onRetryTarget: (
@@ -85,7 +94,7 @@ export interface DistributeStudioProps {
   readonly onCopyText: (text: string, toastMsg: string) => void;
   readonly onCopyRich: (html: string, plain: string, toastMsg: string) => void;
   readonly onInspectMaterial: (item: CityMaterialItem) => void;
-  readonly onAddLocalPhoto: () => void;
+  readonly onAddLocalPhoto: (key: string) => void;
 }
 
 function getFormatOption(family: PlatformFamily, selectedChannel: ChannelId | undefined): PlatformFormatOption {
@@ -112,7 +121,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     draftLead,
     draftHtml,
     work,
-    coverMedia,
+    coverMedia: draftCover,
+    extraMedia,
     attachedMedia,
     activeEntityName,
     connectedAccounts,
@@ -132,7 +142,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onRecheckSessions,
     preparing,
     prepareTogether,
-    schedulableCount = 0,
+    scheduleLabels,
     scheduling = false,
     onScheduleOnServer,
     onStartDelivery,
@@ -148,6 +158,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     onAddLocalPhoto,
   } = props;
 
+  const [pickedTarget, setPickedTarget] = useState<DeliveryTargetRef>();
   const [focusAccountId, setFocusAccountId] = useState<string>("");
   const [showSchedulePicker, setShowSchedulePicker] = useState<boolean>(false);
   const [scheduleInput, setScheduleInput] = useState<string>(() => {
@@ -187,7 +198,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   );
 
   const focusEntry =
-    accountEntries.find((e) => e.account.id === focusAccountId) ?? accountEntries[0];
+    accountEntries.find((e) => e.account.id === focusAccountId) ??
+    accountEntries.find((e) => selectedAccountIds.includes(e.account.id)) ?? accountEntries[0];
   const focusAccount = focusEntry?.account;
   const focusFamily = focusEntry?.family;
   const focusFormat =
@@ -196,43 +208,60 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       : undefined;
   const focusChannel = focusFormat?.channel;
   const focusAdapter = focusChannel ? getComposerAdapter(focusChannel) : undefined;
-  const focusSession = focusChannel ? sessions[focusChannel] : undefined;
+  const focusViaPost = focusChannel === "x-article" && props.useXApi && !props.directXIds?.has(focusAccount?.id ?? "");
+  const focusSession = focusChannel && !focusViaPost ? sessions[focusChannel] : undefined;
   const focusExpected = focusAccount?.handle ? `@${focusAccount.handle}` : undefined;
-  const focusOverride = focusChannel ? overrides[focusChannel] : undefined;
+  const focusKey = focusAccount ? accountOverrideKey(focusAccount) : "";
+  const focusOverride = overrides[focusKey];
 
   const isRunningView = Boolean(activeRun);
   const publishedCount = activeRun
     ? activeRun.job.targets.filter((target) => activeRun.states[target.id]?.state === "published").length
     : 0;
   const allPublished = Boolean(activeRun && isRunFinished(activeRun) && publishedCount > 0);
-  const runTarget = activeRun ? currentTarget(activeRun) : undefined;
+  const runTarget = activeRun ? currentTarget(activeRun, pickedTarget) : undefined;
 
-  const resolvedPreview = useMemo(() => {
-    if (!focusChannel) return null;
-    return resolveDeliveryForChannel(focusChannel, work, {
-      ...(focusOverride ? { override: focusOverride } : {}),
-      ...(focusAdapter?.preferredAspect ? { preferredAspect: focusAdapter.preferredAspect } : {}),
-      ...(focusAdapter?.maxSegmentChars !== undefined ? { maxSegmentChars: focusAdapter.maxSegmentChars } : {}),
-      ...(focusAdapter?.maxMediaPerSegment !== undefined
-        ? { maxMediaPerSegment: focusAdapter.maxMediaPerSegment }
-        : {}),
-    });
-  }, [focusAdapter, focusChannel, focusOverride, work]);
+  const preview = useMemo(
+    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride) : undefined,
+    [focusAdapter, focusOverride, work],
+  );
+  const resolvedPreview = preview?.delivery;
+  const previewIssue = preview?.issues[0];
 
   const excludedSet = new Set(focusOverride?.excludedCids ?? []);
-  const visibleMedia = attachedMedia.filter((m) => !excludedSet.has(m.asset.cid));
+  const coverMedia = draftCover && !excludedSet.has(draftCover.asset.cid) ? draftCover : null;
+  const extraCids = new Set(focusOverride?.extraAssets?.map((item) => item.cid));
+  const media = [...attachedMedia, ...extraMedia.filter((m) => extraCids.has(m.asset.cid))];
+  if (coverMedia && !media.some((m) => m.asset.cid === coverMedia.asset.cid)) media.unshift(coverMedia);
+  const visibleMedia = media.filter((m) => !excludedSet.has(m.asset.cid));
+  const visibleHtml = useMemo(() => {
+    if (!focusOverride?.excludedCids?.length) return draftHtml;
+    const template = document.createElement("template");
+    template.innerHTML = draftHtml;
+    for (const image of template.content.querySelectorAll("img[data-cid]")) {
+      if (!focusOverride.excludedCids.includes(image.getAttribute("data-cid") ?? "")) continue;
+      const figure = image.closest("figure");
+      if (figure && figure.querySelectorAll("img").length === 1) figure.remove();
+      else image.remove();
+    }
+    return template.innerHTML;
+  }, [draftHtml, focusOverride?.excludedCids]);
 
   const renderAccountRow = (entry: (typeof accountEntries)[number]): ReactNode => {
     const { account, family, summary } = entry;
     const fmt = getFormatOption(family, account.defaultChannel);
     const ch = fmt.channel;
     const checked = selectedAccountIds.includes(account.id);
-    const sess = sessions[ch];
+    const direct = ch === "x-article" && props.directXIds?.has(account.id);
+    const api = ch === "x-article" && props.useXApi && !direct;
+    const saved = ch === "x-article" && !activeRun?.states[account.id] ? props.xDraftResults?.[account.id] : undefined;
+    const sess = api ? undefined : sessions[ch];
     const needsAuth = sess?.permissionGranted === false;
-    const signedIn = sess ? sess.signedIn : false;
+    const signedIn = api || (sess ? sess.signedIn : false);
     const expected = account.handle;
 
     const runState = activeRun?.states[account.id];
+    const target = activeRun?.job.targets.find((item) => item.id === account.id);
     const isDone = runState?.state === "published";
     const isSkipped = runState?.state === "skipped";
     const isCurrent = isRunningView && runTarget?.id === account.id;
@@ -271,6 +300,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 .join(" · ")
             : [expected ? `@${expected}` : "", t("dist.notSignedIn")].filter(Boolean).join(" · ");
     let statusCls = signedIn ? "" : "off";
+    if (direct) subText = [subText, t("dist.xDirect")].filter(Boolean).join(" · ");
+    if (api) subText = [expected && "@" + expected.replace(/^@/, ""), t("dist.xApi")].filter(Boolean).join(" · ");
     if (summary.status === "mismatch") {
       statusCls = "warn";
     }
@@ -282,10 +313,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         subText = t("dist.statusSkippedRun");
         statusCls = "off";
       } else if (runState?.state === "draft-ready") {
-        subText = t("dist.statusReady");
+        subText = t(target?.channel === "x-article" ? "dist.savedArticle" : "dist.statusReady");
         statusCls = "";
       } else if (runState?.state === "running") {
-        subText = t("dist.statusRunning", { done: runState.uploaded, total: runState.total });
+        if (target) subText = progressText(target, runState, t);
         statusCls = "";
       } else if (runState?.state === "queued") {
         subText = waitText(runState.waitingOn, t);
@@ -303,13 +334,20 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       <div
         key={account.id}
         className={`zp-ch-row ${isActive ? "active" : ""}`}
-        onClick={() => setFocusAccountId(account.id)}
+        onClick={() => {
+          if (!activeRun) setFocusAccountId(account.id);
+          else if (runState && !isDone && !isSkipped) {
+            setPickedTarget({ runId: activeRun.job.jobId, targetId: account.id });
+          }
+        }}
       >
         {!isRunningView ? (
           <button
             type="button"
             className="zp-ch-check-hit"
             aria-label={account.displayName}
+            aria-pressed={checked}
+            disabled={Boolean(sess && !signedIn && !needsAuth && !checked)}
             onClick={(ev) => {
               ev.stopPropagation();
               onToggleAccount(account.id);
@@ -335,7 +373,30 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </span>
             <span className="zp-ch-fmt">{formatLabel(fmt, locale)}</span>
           </div>
-          <div className={`zp-ch-status ${statusCls}`}>{subText}</div>
+          <div className={`zp-ch-status ${saved ? saved.state === "created" ? "" : "warn" : statusCls}`} role="status">
+            {saved ? "@" + saved.handle + " · " + t(({
+              connect: "dist.xConnect", created: "dist.xCreated", unknown: "dist.xUnknown", saving: "dist.xSaving", failed: "dist.xFailed", review: "dist.xReview",
+            } as const)[saved.state]) : subText}
+          </div>
+          {saved?.state === "connect" && props.onOpenPost ? (
+            <button className="zp-link-btn accent" type="button" onClick={(ev) => {
+              ev.stopPropagation();
+              props.onOpenPost?.();
+            }}>{t("dist.xOpenPost")}</button>
+          ) : null}
+          {saved?.detail ? <div className="zp-saved-hint" style={{overflowWrap:"anywhere"}}>{saved.detail}</div> : null}
+          {saved?.url || saved?.state === "unknown" || saved?.state === "review" ? (
+            <button className="zp-link-btn accent" type="button" onClick={(ev) => {
+              ev.stopPropagation();
+              onOpenExternalUrl(saved.url ?? "https://x.com/compose/articles");
+            }}>{t("dist.xInspect")}</button>
+          ) : null}
+          {saved?.state === "unknown" && checked && !activeRun ? (
+            <button className="zp-link-btn" type="button" disabled={preparing} onClick={(ev) => {
+              ev.stopPropagation();
+              onStartDelivery([account], true);
+            }}>{t("dist.xResume")}</button>
+          ) : null}
         </div>
       </div>
     );
@@ -430,7 +491,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       const curState = activeRun.states[current.id];
       const curName = targetName(current);
       const curFamily = familyOfChannel(current.channel);
-      const waitsForAccount = curState?.state === "queued" && curState.waitingOn?.reason !== "link";
+      const waitsForLink = curState?.state === "queued" && curState.waitingOn?.reason === "link";
+      const articles = activeRun.job.targets.filter((item) => item.channel === "x-article");
+      const savedCount = articles.filter((item) => {
+        const state = activeRun.states[item.id]?.state;
+        return state === "draft-ready" || state === "published";
+      }).length;
+      const isArticle = current.channel === "x-article";
 
       return (
         <div className="zp-dist-stage">
@@ -440,9 +507,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </div>
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 24, fontWeight: 700, margin: "0 0 8px" }}>
               {curState?.state === "draft-ready"
-                ? t("dist.runReadyTitle", { name: curName })
+                ? t(isArticle ? "dist.savedArticleTitle" : "dist.runReadyTitle", { name: curName })
                 : curState?.state === "queued"
-                  ? waitsForAccount
+                  ? !waitsForLink
                     ? t("dist.runQueuedTitle", { name: curName })
                     : t("dist.runWaitTitle", {
                         source:
@@ -458,12 +525,14 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   ? t("dist.tabClosed")
                   : curState.detail
                 : curState?.state === "running"
-                  ? t("dist.runFillingDesc", { name: curName })
-                  : waitsForAccount
-                    ? t("dist.runQueuedDesc")
-                  : t("dist.runReadyDesc", { name: curName })}
+                  ? progressText(current, curState, t)
+                  : curState?.state === "queued"
+                    ? waitText(curState.waitingOn, t)
+                    : isArticle
+                      ? t("dist.savedArticleCount", { count: savedCount, total: articles.length })
+                      : t("dist.runReadyDesc", { name: curName })}
             </p>
-            {curState?.state === "running" || curState?.state === "stopped" ? (
+            {curState?.state === "stopped" && curState.code !== "save-pending" ? (
               <p style={{ fontSize: 13, color: "var(--zp-ink-3)", margin: "0 0 20px" }}>{t("dist.pasteHint")}</p>
             ) : (
               <div style={{ height: 12 }} />
@@ -477,7 +546,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       type="button"
                       className="zp-link-btn"
                       onClick={() => {
-                        const parts = buildRichClipboardParts(work);
+                        const parts = buildTargetClipboardParts(activeRun, current);
                         onCopyRich(parts.html, parts.plain, t("sp.copied"));
                       }}
                     >
@@ -490,13 +559,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   {!activeRun.job.automatic && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {curState.code === "account-mismatch" ? (
                       <>
-                        <button
+                        {!isArticle && <button
                           type="button"
-                          className="zp-cta"
+                          className="zp-ghost"
                           onClick={() => onRetryTarget(curRef, current.channel, { ignoreExpectedHandle: true })}
                         >
                           {t("dist.useCurrentAccount")}
-                        </button>
+                        </button>}
                         <button
                           type="button"
                           className="zp-ghost on"
@@ -527,7 +596,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                     ) : null}
                     <button
                       type="button"
-                      className={curState.code === "account-mismatch" ? "zp-ghost" : "zp-cta"}
+                      className="zp-cta"
                       onClick={() => onRetryTarget(curRef, current.channel)}
                     >
                       {t("dist.retryChannel", { name: curName })}
@@ -541,7 +610,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       type="button"
                       className="zp-link-btn"
                       onClick={() => {
-                        const parts = buildRichClipboardParts(work);
+                        const parts = buildTargetClipboardParts(activeRun, current);
                         onCopyRich(parts.html, parts.plain, t("sp.copied"));
                       }}
                     >
@@ -563,7 +632,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                         key={activeRun.job.jobId + current.id}
                         targetRef={curRef}
                         t={t}
-                        last={curIdx >= activeRun.job.targets.length}
+                        last={activeRun.job.targets.every((target) =>
+                          target.id === current.id || isTargetDone(activeRun.states[target.id]))}
                         onConfirmed={onConfirmPublished}
                       />
                     </div>
@@ -601,9 +671,15 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       );
     }
 
+    const mustSelect = props.requireSelection || isPolDraftRow(focusAccount.id);
+    const focusSaved = focusChannel === "x-article" && !activeRun?.states[focusAccount.id]
+      ? props.xDraftResults?.[focusAccount.id]
+      : undefined;
+    const canFill = !(focusViaPost && props.xDraftResults?.[focusAccount.id]?.state === "connect") &&
+      !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
     const fmtBar = (
       <div className="zp-fmt-row">
-        {focusFamily.formats.length > 1 ? (
+        {focusFamily.formats.length > 1 && !isPolDraftRow(focusAccount.id) ? (
           <div className="zp-seg" role="group">
             {focusFamily.formats.map((opt) => (
               <button
@@ -620,11 +696,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <span style={{ fontSize: 12.5, color: "var(--zp-ink-3)" }}>{formatLabel(focusFormat, locale)}</span>
         )}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <button type="button" className="zp-link-btn" onClick={() => onRecheckSessions(focusChannel)}>
-            {t("dist.recheck")}
-          </button>
+          {!focusViaPost ? (
+            <button type="button" className="zp-link-btn" onClick={() => onRecheckSessions(focusChannel)}>
+              {t("dist.recheck")}
+            </button>
+          ) : null}
           {focusOverride ? (
-            <button type="button" className="zp-link-btn" onClick={() => onUpdateOverride(focusChannel, undefined)}>
+            <button type="button" className="zp-link-btn" onClick={() => onUpdateOverride(focusKey, undefined)}>
               {t("dist.resetDefault")}
             </button>
           ) : null}
@@ -632,7 +710,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       </div>
     );
 
-    const openLoginUrl = focusAdapter?.composeUrl ?? "https://x.com";
+    const openLoginUrl = FAMILY_LOGIN_URLS[focusFamily.id] ?? focusAdapter?.composeUrl ?? "https://x.com";
     const loginBanner =
       focusSession && focusSession.permissionGranted !== false && !focusSession.signedIn ? (
         <div className="zp-pc-warn">
@@ -716,58 +794,56 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <h1 className="zp-ap-h1">{draftTitle || t("studio.untitled")}</h1>
             {draftLead ? <p className="zp-ap-lead">{draftLead}</p> : null}
 
-            <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: draftHtml }} />
+            <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: visibleHtml }} />
 
-            {visibleMedia.length > 0 ? (
-              <div className="zp-attach-row">
-                {visibleMedia.map((m) => (
-                  <div key={m.asset.cid} style={{ position: "relative" }}>
-                    <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto()}>
-                      {m.previewUrl ? (
-                        <img
-                          className="zp-tile-img"
-                          src={m.previewUrl}
-                          alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
-                          onError={(ev) => {
-                            ev.currentTarget.style.display = "none";
-                          }}
-                        />
-                      ) : null}
-                      <span className="zp-tile-scrim minimal" aria-hidden="true" />
-                      <span className="zp-tile-text">
-                        {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="zp-attach-rm"
-                      aria-label="Remove"
-                      onClick={() =>
-                        onUpdateOverride(focusChannel, {
-                          mode: "customized",
-                          ...focusOverride,
-                          excludedCids: [...excludedSet, m.asset.cid],
-                        })
-                      }
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-                <button type="button" className="zp-attach-add" onClick={onAddLocalPhoto}>
-                  {t("dist.addPhoto")}
-                </button>
-              </div>
-            ) : null}
+            <div className="zp-attach-row">
+              {visibleMedia.map((m) => (
+                <div key={m.asset.cid} style={{ position: "relative" }}>
+                  <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto(focusKey)}>
+                    {m.previewUrl ? (
+                      <img
+                        className="zp-tile-img"
+                        src={m.previewUrl}
+                        alt={cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                        onError={(ev) => {
+                          ev.currentTarget.style.display = "none";
+                        }}
+                      />
+                    ) : null}
+                    <span className="zp-tile-scrim minimal" aria-hidden="true" />
+                    <span className="zp-tile-text">
+                      {cleanMaterialTitle(m.asset.name, "") || t("hub.catPhotos")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="zp-attach-rm"
+                    aria-label="Remove"
+                    onClick={() =>
+                      onUpdateOverride(focusKey, {
+                        mode: "customized",
+                        ...focusOverride,
+                        excludedCids: [...excludedSet, m.asset.cid],
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button type="button" className="zp-attach-add" onClick={() => onAddLocalPhoto(focusKey)}>
+                {t("dist.addPhoto")}
+              </button>
+            </div>
 
             {focusChannel === "substack" ? (
               <input
                 className="zp-subtarget-input"
                 type="text"
-                value={focusOverride?.destinationSubtarget ?? ""}
+                value={focusOverride?.destinationSubtarget ?? focusAccount?.subtarget ?? ""}
                 placeholder={t("dist.substackPub")}
                 onChange={(ev) =>
-                  onUpdateOverride(focusChannel, {
+                  onUpdateOverride(focusKey, {
                     mode: "customized",
                     ...focusOverride,
                     destinationSubtarget: ev.target.value,
@@ -781,16 +857,28 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
             <div className="zp-pc-foot">
               <span style={{ fontSize: 12.5, color: "var(--zp-ok)", fontWeight: 600 }}>
-                ✓ {visibleMedia.length + (coverMedia ? 1 : 0)} {t("hub.catPhotos")}
+                ✓ {t("dist.photoCount", { count: visibleMedia.length })}
               </span>
-              <button
-                type="button"
-                className="zp-link-btn accent"
-                disabled={preparing}
-                onClick={() => onStartDelivery([focusAccount])}
-              >
-                {t("dist.singleFill", { name: focusAccount.displayName })}
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="zp-link-btn accent"
+                  disabled={!canFill}
+                  onClick={() => onStartDelivery([focusAccount])}
+                >
+                  {t("dist.singleFill", { name: focusAccount.displayName })}
+                </button>
+                {focusSaved?.state === "unknown" && !activeRun ? (
+                  <button
+                    type="button"
+                    className="zp-link-btn"
+                    disabled={preparing}
+                    onClick={() => onStartDelivery([focusAccount], true)}
+                  >
+                    {t("dist.xResume")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
         </div>
@@ -801,9 +889,12 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       resolvedPreview.kind === "carousel"
         ? resolvedPreview.caption
         : resolvedPreview.kind === "thread"
-          ? resolvedPreview.segments.map((s) => s.text).join("\n\n---\n\n")
+          ? resolvedPreview.segments.map((s) => s.text).join(THREAD_SEPARATOR)
           : "";
-    const editableText = focusOverride?.segments?.[0]?.text ?? derivedText;
+    const editableText = focusOverride?.segments?.map((s) => s.text).join(THREAD_SEPARATOR) ?? derivedText;
+    const maxLength = resolvedPreview.kind === "thread"
+      ? resolvedPreview.segments.reduce((max, segment) => Math.max(max, segment.text.length), 0)
+      : editableText.length;
     const isLinkedInFeed = focusChannel === "linkedin";
     const isThread =
       (focusChannel === "x" || focusChannel === "farcaster" || focusChannel === "bsky" || focusChannel === "threads") &&
@@ -841,10 +932,12 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             className="zp-pc-textarea"
             value={editableText}
             onChange={(ev) =>
-              onUpdateOverride(focusChannel, {
+              onUpdateOverride(focusKey, {
                 mode: "customized",
                 ...focusOverride,
-                segments: [{ text: ev.target.value, media: visibleMedia.map((m) => m.asset) }],
+                segments: resolvedPreview.kind === "thread" && focusChannel !== "x-long"
+                  ? editThreadSegments(ev.target.value, focusOverride?.segments ?? resolvedPreview.segments)
+                  : [{ text: ev.target.value, media: visibleMedia.map((m) => m.asset) }],
               })
             }
           />
@@ -854,7 +947,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <div className="zp-fold-line">
               {t("dist.threadSplit", {
                 n: resolvedPreview.segments.length,
-                chars: resolvedPreview.segments[0]?.text.length ?? 0,
+                chars: maxLength,
                 max: focusAdapter?.maxSegmentChars ?? 280,
               })}
             </div>
@@ -863,7 +956,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           <div className="zp-attach-row">
             {visibleMedia.map((m) => (
               <div key={m.asset.cid} style={{ position: "relative" }}>
-                <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto()}>
+                <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto(focusKey)}>
                   {m.previewUrl ? (
                     <img
                       className="zp-tile-img"
@@ -884,7 +977,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   className="zp-attach-rm"
                   aria-label="Remove"
                   onClick={() =>
-                    onUpdateOverride(focusChannel, {
+                    onUpdateOverride(focusKey, {
                       mode: "customized",
                       ...focusOverride,
                       excludedCids: [...excludedSet, m.asset.cid],
@@ -895,7 +988,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 </button>
               </div>
             ))}
-            <button type="button" className="zp-attach-add" onClick={onAddLocalPhoto}>
+            <button type="button" className="zp-attach-add" onClick={() => onAddLocalPhoto(focusKey)}>
               {t("dist.addPhoto")}
             </button>
           </div>
@@ -904,10 +997,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <input
               className="zp-subtarget-input"
               type="text"
-              value={focusOverride?.destinationSubtarget ?? ""}
+              value={focusOverride?.destinationSubtarget ?? focusAccount?.subtarget ?? ""}
               placeholder={focusChannel === "reddit" ? t("dist.redditSub") : t("dist.farcasterChannel")}
               onChange={(ev) =>
-                onUpdateOverride(focusChannel, {
+                onUpdateOverride(focusKey, {
                   mode: "customized",
                   ...focusOverride,
                   destinationSubtarget: ev.target.value,
@@ -920,13 +1013,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
           <div className="zp-pc-foot">
             <span style={{ fontSize: 12.5, color: "var(--zp-ok)", fontWeight: 600 }}>
-              ✓ {editableText.length} / {focusAdapter?.maxSegmentChars ?? 3000} · {visibleMedia.length}{" "}
-              {t("hub.catPhotos")}
+              {previewIssue ? (
+                <span role="alert" style={{ color: "var(--zp-clay)" }}>
+                  {preflightText(previewIssue, focusFamily.name, t)}
+                </span>
+              ) : (
+                <>✓ {maxLength} / {focusAdapter?.maxSegmentChars ?? 3000} · {t("dist.photoCount", { count: visibleMedia.length })}</>
+              )}
             </span>
             <button
               type="button"
               className="zp-link-btn accent"
-              disabled={preparing}
+              disabled={!canFill}
               onClick={() => onStartDelivery([focusAccount])}
             >
               {t("dist.singleFill", { name: focusAccount.displayName })}
@@ -1018,7 +1116,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 key={props.fillScope}
                 scope={props.fillScope}
                 draft={props.sourceDraft}
-                account={selectedAccounts.length === 1 ? selectedAccounts[0] : undefined}
+                account={selectedAccounts.length === 1 && !(props.useXApi && selectedAccounts[0]?.defaultChannel === "x-article" && !props.directXIds?.has(selectedAccounts[0].id)) ? selectedAccounts[0] : undefined}
                 session={selectedAccounts[0] ? sessions[selectedAccounts[0].defaultChannel] : undefined}
                 t={t}
               />
@@ -1032,14 +1130,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   type="button"
                   className="zp-cta"
                   style={{ width: "100%" }}
-                  disabled={preparing || selectedAccounts.length === 0}
+                  disabled={preparing || scheduling || selectedAccounts.length === 0}
                   onClick={() => onStartDelivery(selectedAccounts)}
                 >
-                  {preparing ? t("dist.preparing") : t("dist.fillQueue", { count: selectedAccounts.length })}
+                  {preparing ? t("dist.preparing") : props.useXApi && selectedAccounts.every(a => a.defaultChannel === "x-article")
+                    ? t("dist.xCreate", { count: selectedAccounts.length }) : t("dist.fillQueue", { count: selectedAccounts.length })}
                 </button>
-                {onScheduleOnServer && schedulableCount > 0 ? (
+                {onScheduleOnServer && scheduleLabels.length > 0 ? (
                   showSchedulePicker ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <span className="zp-saved-hint" style={{ overflowWrap: "anywhere" }}>
+                        {t("dist.scheduleAccounts", { accounts: scheduleLabels.join(" · ") })}
+                      </span>
                       <input
                         type="datetime-local"
                         className="zp-subtarget-input"
@@ -1052,14 +1154,14 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                           type="button"
                           className="zp-ghost on"
                           style={{ flex: 1 }}
-                          disabled={scheduling || !scheduleInput}
+                          disabled={scheduling || preparing || !scheduleInput}
                           onClick={() => {
                             const ts = new Date(scheduleInput).getTime();
                             if (!Number.isFinite(ts)) return;
                             onScheduleOnServer(ts);
                           }}
                         >
-                          {scheduling ? t("dist.scheduling") : t("dist.scheduleSubmit", { count: schedulableCount })}
+                          {scheduling ? t("dist.scheduling") : t("dist.scheduleSubmit", { count: scheduleLabels.length })}
                         </button>
                         <button
                           type="button"

@@ -1,3 +1,5 @@
+import { withDeadline } from "../src/core/scripting-deadline.ts";
+import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT, verifiedDraftReceipt } from "../src/core/x-draft-rpc.ts";
 import { defineBackground } from "wxt/utils/define-background";
 import type {
   PublishJob,
@@ -39,6 +41,7 @@ import {
   visibleReceipts,
   type StoredLocalReceipt,
 } from "../src/core/receipt-ledger.ts";
+import { oldArticleQueue } from "../src/core/x-draft-history.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
 
 const STORAGE_DELIVERIES_KEY = "zupost_deliveries_v1";
@@ -401,6 +404,131 @@ async function callOrderedCityTabRpc(
   return null;
 }
 
+function studioSender(sender?: chrome.runtime.MessageSender): boolean {
+  return !!sender?.id && sender.id === chrome.runtime.id && sender.frameId === 0 &&
+    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("studio.html");
+}
+
+async function saveXDraftOnCityTab(
+  request: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>,
+  sender?: chrome.runtime.MessageSender,
+  syncReady?: () => Promise<void>,
+): Promise<ExtensionResponse> {
+  const { req, expires } = request;
+  const rejected = (error: string): ExtensionResponse => ({ ok: false, notSent: true, error });
+  if (!studioSender(sender)) {
+    return rejected("Save drafts from ZuPost Studio.");
+  }
+  const cached = async () => readCachedCityPayload((await chrome.storage.local.get(STORAGE_CITY_KEY))[STORAGE_CITY_KEY]);
+  if (!Number.isFinite(expires) || Date.now() >= expires || !matchesDraftRoute(await cached(), req)) {
+    return rejected("Refresh Post and check the selected X account.");
+  }
+  const { cityHost, cityDid, viewerDid, sourceId, target, expectedHandle } = req;
+  const probe = {
+    type: "CITY_RPC_X_DRAFT_READY",
+    payload: { cityHost, cityDid, viewerDid, sourceId, target, expectedHandle },
+  };
+  const probeTab = async (id: number, allowReinject: boolean): Promise<number | undefined> => {
+    try {
+      const reply: unknown = await withDeadline(
+        chrome.tabs.sendMessage(id, probe, { frameId: 0 }),
+        2_500,
+        new Error("Post is not responding."),
+      );
+      return isRecord(reply) && reply.ok === true ? id : undefined;
+    } catch {
+      if (!allowReinject || typeof chrome.scripting?.executeScript !== "function") return undefined;
+      try {
+        await ensureCityBridgeInjected(id);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await syncReady?.();
+        const reply: unknown = await withDeadline(
+          chrome.tabs.sendMessage(id, probe, { frameId: 0 }),
+          2_500,
+          new Error("Post is not responding."),
+        );
+        return isRecord(reply) && reply.ok === true ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+  };
+  const tabs = await findCityTabs();
+  const available = await Promise.all(tabs.map(async (tab) => {
+    if (tab.id === undefined || !tab.url || tab.discarded) return;
+    try {
+      const url = new URL(tab.url);
+      if (url.host !== cityHost || !(/^\/post(?:\/|$)/).test(url.pathname)) return;
+      return await probeTab(tab.id, true);
+    } catch {
+      return;
+    }
+  }));
+  let tabId = available.find((id) => id !== undefined);
+  let openedTempTabId: number | undefined;
+  if (tabId === undefined && typeof chrome.tabs.create === "function" && Date.now() + 3_000 < expires) {
+    const created = await chrome.tabs.create({ url: `${cityOriginFromHost(cityHost)}/post`, active: false }).catch(() => undefined);
+    if (created?.id !== undefined) {
+      const waitEnd = Math.min(Date.now() + 10_000, expires - 1_500);
+      while (Date.now() < waitEnd) {
+        const currentTab = typeof chrome.tabs.get === "function"
+          ? await chrome.tabs.get(created.id).catch(() => undefined)
+          : undefined;
+        if (!currentTab || currentTab.status === "complete") {
+          if (typeof chrome.scripting?.executeScript === "function") {
+            await ensureCityBridgeInjected(created.id);
+          }
+          await syncReady?.();
+          const ready: unknown = await withDeadline(
+            chrome.tabs.sendMessage(created.id, probe, { frameId: 0 }),
+            1_500,
+            new Error("Post is not responding."),
+          ).catch(() => undefined);
+          if (isRecord(ready) && ready.ok === true) {
+            tabId = created.id;
+            openedTempTabId = created.id;
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      if (tabId === undefined) {
+        await chrome.tabs.remove?.(created.id).catch(() => {});
+      }
+    }
+  }
+  const cleanupTempTab = async (): Promise<void> => {
+    if (openedTempTabId !== undefined) {
+      const tempId = openedTempTabId;
+      openedTempTabId = undefined;
+      await chrome.tabs.remove?.(tempId).catch(() => {});
+    }
+  };
+  if (tabId === undefined) return rejected("Open Post in the selected city and check the connected X account.");
+  if (!matchesDraftRoute(await cached(), req) || Date.now() >= expires) {
+    await cleanupTempTab();
+    return rejected("Refresh Post and check the selected X account.");
+  }
+  const reply: unknown = await withDeadline(
+    chrome.tabs.sendMessage(tabId, { type: "CITY_RPC_SAVE_X_DRAFT", payload: req, expires }, { frameId: 0 }),
+    DRAFT_WAIT_MS + 2_000,
+    new Error(UNCONFIRMED_DRAFT),
+  ).catch(() => undefined);
+  if (!isRecord(reply)) return { ok: false, error: UNCONFIRMED_DRAFT };
+  if (reply.ok !== true) {
+    if (reply.notSent === true) {
+      await cleanupTempTab();
+      return rejected("The selected city or account changed. Refresh Post.");
+    }
+    return { ok: false, error: typeof reply.error === "string" && reply.error ? reply.error : UNCONFIRMED_DRAFT };
+  }
+  await cleanupTempTab();
+  if (reply.error || !sameCityScope((await cached())?.session, req)) {
+    return { ok: false, error: UNCONFIRMED_DRAFT };
+  }
+  return { ok: true, draft: verifiedDraftReceipt(req, reply.data) };
+}
+
 async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
   | { readonly ok: true; readonly scheduled: ServerScheduleResult }
   | { readonly ok: false; readonly error: string }
@@ -512,6 +640,20 @@ export default defineBackground(() => {
     deliver: upsertReceiptOnCityTab,
   });
 
+  let writes = Promise.resolve();
+
+  async function currentSession(): Promise<CityIdentitySession | undefined> {
+    const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+    const stored: unknown = raw[STORAGE_CITY_KEY];
+    return isRecord(stored) ? parseSession(stored.session) ?? undefined : undefined;
+  }
+
+  function visibleHandoff(raw: unknown, session?: CityIdentitySession) {
+    const item = parseStudioHandoff(raw);
+    if (item?.newDraft && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
+    return item?.scope && item.scope === cityScopeKey(session) ? item : null;
+  }
+
   const readRule = async (session: CityIdentitySession) => {
     const scope = cityScopeKey(session);
     if (!scope) return;
@@ -567,12 +709,19 @@ export default defineBackground(() => {
       if (!hit) throw new Error("Reconnect the original Post tab.");
       return base64ToBytes(hit.bytesBase64);
     },
+    canRun: async (job) => {
+      await writes;
+      const session = await currentSession();
+      return canAccessDelivery(job, session) && !oldArticleQueue(job, session);
+    },
     loadRuns: async () => {
       if (!chrome.storage.session?.get) return [];
       const raw = await chrome.storage.session.get<{ [STORAGE_DELIVERIES_KEY]?: readonly ActiveDeliveryRun[] }>(
         STORAGE_DELIVERIES_KEY,
       );
-      return raw[STORAGE_DELIVERIES_KEY] ?? [];
+      const session = await currentSession();
+      return (raw[STORAGE_DELIVERIES_KEY] ?? []).map((run) =>
+        oldArticleQueue(run.job, session) ? { ...run, paused: true } : run);
     },
     saveRuns: async (runs) => {
       await chrome.storage.session?.set?.({ [STORAGE_DELIVERIES_KEY]: runs });
@@ -649,6 +798,7 @@ export default defineBackground(() => {
   let cookieDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   chrome.cookies?.onChanged?.addListener((changeInfo) => {
     if (!WATCHED_AUTH_COOKIES.has(changeInfo.cookie.name)) return;
+    if (changeInfo.cookie.name === "twid" || changeInfo.cookie.name === "auth_token") runner.invalidateXSession();
     if (cookieDebounceTimer) clearTimeout(cookieDebounceTimer);
     cookieDebounceTimer = setTimeout(() => {
       cookieDebounceTimer = null;
@@ -656,34 +806,52 @@ export default defineBackground(() => {
     }, 450);
   });
 
-  async function handleRequest(
-    req: ExtensionRequest,
-    sender?: chrome.runtime.MessageSender,
-  ): Promise<ExtensionResponse> {
+  async function pauseOtherSessions(session: CityIdentitySession): Promise<void> {
+    const other = (await runner.getRuns()).filter((run) => !run.paused && !canAccessDelivery(run.job, session));
+    await Promise.all(other.map((run) => runner.pauseRun(run.job.jobId)));
+  }
+
+  async function handleRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
+    if (req.type === "BRIDGE_SYNC_CITY" || req.type === "OPEN_STUDIO" || req.type === "CONSUME_STUDIO_HANDOFF") {
+      const operation = writes.then(() => executeRequest(req, sender));
+      writes = operation.then(() => {}, () => {});
+      return operation;
+    }
+    if (req.type !== "PING") await writes;
+    const result = await executeRequest(req, sender);
+    if (!result.ok || !("runs" in result)) return result;
+    const session = await currentSession();
+    return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
+  }
+
+  async function executeRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
     if (
       req.type === "START_DELIVERY" ||
       req.type === "RETRY_TARGET" ||
       req.type === "CONFIRM_TARGET_PUBLISHED" ||
       req.type === "SKIP_TARGET" ||
       req.type === "FOCUS_TARGET_TAB" ||
+      req.type === "PAUSE_DELIVERY" ||
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
     ) {
       if (req.type === "START_DELIVERY" && req.job.automatic) {
         return { ok: false, error: "Automatic delivery requires a verified city draft." };
       }
-      const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
-      const stored: unknown = raw[STORAGE_CITY_KEY];
-      const session = isRecord(stored) ? parseSession(stored.session) : null;
-      if (req.type === "GET_DELIVERIES") {
-        const all = await runner.getRuns();
-        return { ok: true, runs: all.filter((item) => canAccessDelivery(item.job, session ?? undefined)) };
+      if (req.type === "START_DELIVERY" && req.job.directXArticles !== undefined && !studioSender(sender)) {
+        return { ok: false, error: "Select your browser accounts in ZuPost Studio." };
       }
-      const runId = req.type === "START_DELIVERY" ? undefined : req.type === "END_DELIVERY" ? req.runId : req.ref.runId;
+      if (req.type === "GET_DELIVERIES") return { ok: true, runs: await runner.getRuns() };
+      const session = await currentSession();
+      const runId = req.type === "START_DELIVERY" ? undefined : "runId" in req ? req.runId : req.ref.runId;
       const targetJob =
         req.type === "START_DELIVERY"
           ? req.job
           : (await runner.getRuns()).find((item) => item.job.jobId === runId)?.job;
+      if (targetJob && oldArticleQueue(targetJob, session) &&
+        (req.type === "START_DELIVERY" || req.type === "RETRY_TARGET" || req.type === "SKIP_TARGET" || req.type === "END_DELIVERY")) {
+        return { ok: false, error: "Check this article in Studio before saving to X." };
+      }
       if (targetJob && !canAccessDelivery(targetJob, session ?? undefined)) {
         return { ok: false, error: "Reconnect the original city and account to continue." };
       }
@@ -731,6 +899,8 @@ export default defineBackground(() => {
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
       case "CONFIRM_TARGET_PUBLISHED":
         return { ok: true, runs: await runner.confirmTargetPublished(req.ref, req.publishedUrl) };
+      case "PAUSE_DELIVERY":
+        return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":
         return { ok: true, runs: await runner.endRun(req.runId) };
       case "OPEN_CHANNEL_URL": {
@@ -738,6 +908,10 @@ export default defineBackground(() => {
         return { ok: true, openedTabId: created.id ?? -1 };
       }
       case "OPEN_STUDIO": {
+        const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
+        if ((req.draftId || req.draft || req.drafts?.length || req.eventId) && !scope) {
+          return { ok: false, error: "Reconnect the city account and open this draft again." };
+        }
         await runOpenStudioHandoff(req, {
           defaultSession: EMPTY_CITY_SESSION,
           studioBaseUrl: chrome.runtime.getURL("studio.html"),
@@ -748,10 +922,15 @@ export default defineBackground(() => {
             return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
           },
           writeCityCache: async (nextCity) => {
+            await pauseOtherSessions(nextCity.session);
+            const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
+            if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
+              await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
+            }
             await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
           },
           writeHandoff: async (handoff) => {
-            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: handoff });
+            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
           },
           broadcastCityState: (nextCity) => {
             chrome.runtime
@@ -765,7 +944,7 @@ export default defineBackground(() => {
             chrome.runtime
               .sendMessage({
                 type: "STUDIO_HANDOFF_UPDATED",
-                handoff,
+                handoff: scope ? { ...handoff, scope } : handoff,
               })
               .catch(() => {});
           },
@@ -780,11 +959,11 @@ export default defineBackground(() => {
             await chrome.tabs.create({ url, active: true });
           },
         });
-        return { ok: true, runs: await runner.getRuns() };
+        return { ok: true, runs: [] };
       }
       case "CONSUME_STUDIO_HANDOFF": {
         const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
-        const current = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const current = visibleHandoff(raw[STORAGE_HANDOFF_KEY], await currentSession());
         if (!current) {
           return { ok: true, handoff: null };
         }
@@ -795,10 +974,12 @@ export default defineBackground(() => {
         return { ok: true, handoff: current };
       }
       case "BRIDGE_SYNC_CITY": {
+        await pauseOtherSessions(req.session);
         const localReceipts = await ledger.retry(req.session);
         const rawPrev = await chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]);
         const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(rawPrev[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(rawPrev[STORAGE_HANDOFF_KEY], req.session);
+        if (!handoff && rawPrev[STORAGE_HANDOFF_KEY]) await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
         const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
         const mergedDrafts = mergeCityDraftLists(
           sameCityScope(req.session, prevCity?.session) ? prevCity?.drafts ?? [] : [],
@@ -858,7 +1039,7 @@ export default defineBackground(() => {
           readLocalReceipts(),
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(raw[STORAGE_HANDOFF_KEY], cached?.session);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -892,12 +1073,13 @@ export default defineBackground(() => {
       case "REFRESH_CITY_BRIDGE": {
         await pingCityTabsForState();
         await new Promise((r) => setTimeout(r, 350));
+        await writes;
         const [raw, localReceipts] = await Promise.all([
           chrome.storage.local.get([STORAGE_CITY_KEY, STORAGE_HANDOFF_KEY]),
           readLocalReceipts(),
         ]);
         const cached = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
-        const handoff = parseStudioHandoff(raw[STORAGE_HANDOFF_KEY]);
+        const handoff = visibleHandoff(raw[STORAGE_HANDOFF_KEY], cached?.session);
         const mergedPosted = mergeLocalReceiptsIntoPosted(cached?.posted ?? [], visibleReceipts(localReceipts, cached?.session));
         const normalizedMaterials = normalizeMaterialUrls(cached?.materials ?? [], cached?.session.cityHost);
         return {
@@ -981,6 +1163,8 @@ export default defineBackground(() => {
         }
         return { ok: false, error: "Blob unavailable." };
       }
+      case "SAVE_X_DRAFT":
+        return saveXDraftOnCityTab(req, sender, () => writes);
       case "SCHEDULE_ON_CITY":
         return scheduleOnCityTab(req.req);
       case "SUGGEST_CITY_EDITS":
@@ -1004,6 +1188,10 @@ export default defineBackground(() => {
   });
 
   chrome.runtime.onMessageExternal.addListener((message: ExtensionRequest, _sender, sendResponse) => {
+    if (message.type !== "PING") {
+      sendResponse({ ok: false, error: "Use the city bridge to open ZuPost." });
+      return false;
+    }
     void handleRequest(message)
       .then((res) => {
         try {

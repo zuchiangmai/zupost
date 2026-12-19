@@ -8,6 +8,7 @@ import type {
   CityCreatorCredit,
   CityDeckSection,
   CityDraftSummary,
+  CityDraftTarget,
   CityEchoMetrics,
   CityEchoPlatformMetric,
   CityEntityOption,
@@ -276,6 +277,7 @@ export function parseSession(raw: unknown): CityIdentitySession | null {
     activeEntityKind: raw.activeEntityKind === "city" ? "city" : raw.activeEntityKind === "delegated" ? "delegated" : "me",
     activeEntityName: raw.activeEntityName,
     autoCredit: typeof raw.autoCredit === "boolean" ? raw.autoCredit : true,
+    ...(raw.xDraftApi === true ? { xDraftApi: true } : {}),
     ...(typeof raw.aiAvailable === "boolean" ? { aiAvailable: raw.aiAvailable } : {}),
     expectedHandles: parseHandles(raw.expectedHandles),
   };
@@ -462,7 +464,7 @@ export function parseDeckSection(raw: unknown): CityDeckSection | null {
   };
 }
 
-function parseArticleBlock(raw: unknown): CityArticleBlock | null {
+function parseArticleBlock(raw: unknown, manuscript = false): CityArticleBlock | null {
   if (!isRecord(raw)) return null;
   const { kind, text, level, caption, cite, slide, timeLabel, width } = raw;
   if (kind !== "paragraph" && kind !== "heading" && kind !== "image" && kind !== "quote" && kind !== "divider") {
@@ -471,8 +473,9 @@ function parseArticleBlock(raw: unknown): CityArticleBlock | null {
   const assetCids = Array.isArray(raw.assetCids)
     ? raw.assetCids.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0)
     : [];
+  if (manuscript && Array.isArray(raw.assetCids) && assetCids.length !== raw.assetCids.length) return null;
   const validSlide = typeof slide === "number" && Number.isSafeInteger(slide) && slide > 0 ? slide : undefined;
-  if (kind === "image" && !assetCids.length && validSlide === undefined) return null;
+  if (kind === "image" && !assetCids.length && validSlide === undefined && !manuscript) return null;
   if (kind !== "image" && kind !== "divider" && typeof text !== "string") return null;
   const marks =
     typeof text === "string" && Array.isArray(raw.marks)
@@ -495,6 +498,25 @@ function parseArticleBlock(raw: unknown): CityArticleBlock | null {
   };
 }
 
+function parseDraftTargets(raw: unknown): readonly CityDraftTarget[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) return [];
+  const targets: CityDraftTarget[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.platform !== "string" || !item.platform.trim() ||
+      typeof item.account !== "string" || !item.account.trim() ||
+      (item.owner !== "me" && item.owner !== "city" && item.owner !== "delegated") ||
+      (item.holder !== undefined && (typeof item.holder !== "string" || !item.holder.trim()))) return [];
+    targets.push({
+      platform: item.platform,
+      account: item.account,
+      owner: item.owner,
+      ...(item.holder ? { holder: item.holder } : {}),
+    });
+  }
+  return targets;
+}
+
 export function parseManuscript(raw: unknown): CityManuscript | null {
   if (!isRecord(raw)) return null;
   const rawBlocks = Array.isArray(raw.blocks)
@@ -502,7 +524,9 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
     : Array.isArray(raw.articleBlocks)
       ? raw.articleBlocks
       : [];
-  const blocks = rawBlocks.map(parseArticleBlock).filter((b): b is CityArticleBlock => b !== null);
+  const blocks = rawBlocks
+    .map((b) => parseArticleBlock(b, true))
+    .filter((b): b is CityArticleBlock => b !== null);
   const title = typeof raw.title === "string" ? raw.title : "";
   const lead = typeof raw.lead === "string" ? raw.lead : "";
   if (blocks.length === 0 && !title.trim() && !lead.trim()) return null;
@@ -515,7 +539,7 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
     title,
     lead,
     blocks,
-    ...(assets && assets.length > 0 ? { assets } : {}),
+    ...(assets !== undefined ? { assets } : {}),
     ...(workKind ? { workKind } : {}),
     ...credits,
   };
@@ -523,6 +547,17 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
 
 export function parseDraft(raw: unknown): CityDraftSummary | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) return null;
+  const targets = parseDraftTargets(raw.targets);
+  const segments: { text: string; assetCids: string[] }[] = [];
+  if (raw.segments !== undefined) {
+    if (!Array.isArray(raw.segments)) return null;
+    for (const part of raw.segments) {
+      if (!isRecord(part) || typeof part.text !== "string" || !Array.isArray(part.assetCids)) return null;
+      const cids = part.assetCids.filter((cid): cid is string => typeof cid === "string" && Boolean(cid.trim()));
+      if (cids.length !== part.assetCids.length) return null;
+      segments.push({ text: part.text, assetCids: cids });
+    }
+  }
   const workKind = parseWorkKind(raw.workKind);
   const credits = parseCreatorCredits(raw);
   const fromRefs = Array.isArray(raw.fromRefs)
@@ -549,7 +584,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     }
   }
   let deckManuscripts: Record<string, CityManuscript> | undefined;
-  if (isRecord(raw.deckManuscripts)) {
+  if (raw.deckManuscripts !== undefined) {
+    if (!isRecord(raw.deckManuscripts) || Array.isArray(raw.deckManuscripts)) return null;
     const parsedMs: Record<string, CityManuscript> = {};
     for (const [langKey, val] of Object.entries(raw.deckManuscripts)) {
       const ms = parseManuscript(val);
@@ -593,7 +629,7 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
       ? raw.lang.trim()
       : undefined;
 
-  const uniqueMediaCids = new Set<string>();
+  const uniqueMediaCids = new Set(segments.flatMap((part) => part.assetCids));
   if (assets) {
     for (const a of assets) uniqueMediaCids.add(a.cid);
   }
@@ -615,13 +651,14 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
   }
 
   const articleBlocks = Array.isArray(raw.articleBlocks)
-    ? raw.articleBlocks.map(parseArticleBlock).filter((b): b is CityArticleBlock => b !== null)
+    ? raw.articleBlocks.map((b) => parseArticleBlock(b)).filter((b): b is CityArticleBlock => b !== null)
     : [];
   const primaryManuscript = deckManuscripts
     ? (lang ? deckManuscripts[lang] : undefined) ?? deckManuscripts.original ?? Object.values(deckManuscripts)[0]
     : undefined;
   const rawPlain = typeof raw.plainText === "string" ? raw.plainText : "";
   const plainText = rawPlain ||
+    segments.map((part) => part.text).join("\n\n") ||
     articleBlocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") ||
     primaryManuscript?.blocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") ||
     deckSections?.map((s) => s.text.trim()).filter(Boolean).join("\n\n") || "";
@@ -664,8 +701,10 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(deckManuscripts ? { deckManuscripts } : {}),
     ...(articleLangs && articleLangs.length > 0 ? { articleLangs } : {}),
     ...(articleRefs ? { articleRefs } : {}),
-    ...(assetCids && assetCids.length > 0 ? { assetCids } : {}),
-    ...(assets && assets.length > 0 ? { assets } : {}),
+    ...(raw.segments !== undefined ? { segments } : {}),
+    ...(targets ? { targets } : {}),
+    ...(assetCids ? { assetCids } : {}),
+    ...(assets ? { assets } : {}),
     ...(raw.edition === "story" || raw.edition === "manuscript" ? { edition: raw.edition } : {}),
     ...(lang ? { lang } : {}),
     ...(articleBlocks.length ? { articleBlocks } : {}),
@@ -877,11 +916,12 @@ export function parseCityStatePayload(raw: unknown): CityBridgeBundle | null {
     drafts,
     posted,
     materials,
-    ...(schedulableAccounts.length > 0 ? { schedulableAccounts } : {}),
+    ...(Array.isArray(raw.schedulableAccounts) ? { schedulableAccounts } : {}),
   };
 }
 
 export interface ParsedOpenStudioPayload {
+  readonly articleLang?: string;
   readonly eventId?: string;
   readonly draftId?: string;
   readonly draft?: CityDraftSummary;
@@ -935,11 +975,17 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
   const newDraft = raw.newDraft === true || nested?.newDraft === true;
   const single = drafts?.length === 1 ? drafts[0] : undefined;
   const eventId = explicitEventId ?? draft?.eventId ?? single?.eventId;
+  if ((raw.draft !== undefined || nested?.draft !== undefined) && !draft) return null;
+  if (explicitDraftId && draft && draft.id !== explicitDraftId && "city:" + draft.id !== explicitDraftId) return null;
   const draftId = explicitDraftId ?? draft?.id ?? single?.id;
+  const articleLang = raw.articleLang ?? nested?.articleLang;
+  if (articleLang !== undefined && (!draftId || typeof articleLang !== "string" ||
+    !/^[a-zA-Z][a-zA-Z0-9-]{0,34}$/.test(articleLang))) return null;
 
   return {
     ...(eventId ? { eventId } : {}),
     ...(draftId ? { draftId } : {}),
+    ...(articleLang ? { articleLang } : {}),
     ...(draft ? { draft } : {}),
     ...(drafts ? { drafts } : {}),
     ...(bundle ? { bundle } : {}),
@@ -958,31 +1004,11 @@ export function mergeCityDraftLists(
     byId.set(d.id, d);
   }
   for (const raw of incoming) {
-    const parsed = parseDraft(raw) ?? raw;
+    const parsed = parseDraft(raw);
+    if (!parsed) continue;
     const prev = byId.get(parsed.id);
     if (prev && prev.updatedAt > parsed.updatedAt) continue;
-    if (!prev || parsed.edition || parsed.lang || parsed.articleBlocks || parsed.deckManuscripts) {
-      byId.set(parsed.id, parsed);
-      continue;
-    }
-    byId.set(parsed.id, {
-      ...prev,
-      ...parsed,
-      ...(parsed.workKind ?? prev.workKind ? { workKind: parsed.workKind ?? prev.workKind } : {}),
-      ...(parsed.creator ?? prev.creator ? { creator: parsed.creator ?? prev.creator } : {}),
-      ...(parsed.creditText ?? prev.creditText ? { creditText: parsed.creditText ?? prev.creditText } : {}),
-      ...(parsed.deckSections ?? prev.deckSections ? { deckSections: parsed.deckSections ?? prev.deckSections } : {}),
-      ...(parsed.deckManuscripts ?? prev.deckManuscripts
-        ? { deckManuscripts: parsed.deckManuscripts ?? prev.deckManuscripts }
-        : {}),
-      ...(parsed.articleRefs ?? prev.articleRefs ? { articleRefs: parsed.articleRefs ?? prev.articleRefs } : {}),
-      ...(parsed.assetCids ?? prev.assetCids ? { assetCids: parsed.assetCids ?? prev.assetCids } : {}),
-      ...(parsed.assets ?? prev.assets ? { assets: parsed.assets ?? prev.assets } : {}),
-      ...(parsed.lang ?? prev.lang ? { lang: parsed.lang ?? prev.lang } : {}),
-      ...(parsed.pairedDraftId ?? prev.pairedDraftId ? { pairedDraftId: parsed.pairedDraftId ?? prev.pairedDraftId } : {}),
-      ...(parsed.fromRefs ?? prev.fromRefs ? { fromRefs: parsed.fromRefs ?? prev.fromRefs } : {}),
-      ...(parsed.eventId ?? prev.eventId ? { eventId: parsed.eventId ?? prev.eventId } : {}),
-    });
+    byId.set(parsed.id, parsed);
   }
   return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -993,6 +1019,8 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
   }
   return {
     handoffId: raw.handoffId,
+    ...(typeof raw.articleLang === "string" && raw.articleLang ? { articleLang: raw.articleLang } : {}),
+    ...(typeof raw.scope === "string" && raw.scope ? { scope: raw.scope } : {}),
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
     ...(typeof raw.draftId === "string" && raw.draftId.length > 0 ? { draftId: raw.draftId } : {}),
     ...(typeof raw.clipText === "string" && raw.clipText.length > 0 ? { clipText: raw.clipText } : {}),
@@ -1004,6 +1032,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
 export function buildStudioUrl(
   baseUrl: string,
   opts: {
+    readonly articleLang?: string;
     readonly eventId?: string;
     readonly draftId?: string;
     readonly clipText?: string;
@@ -1012,6 +1041,7 @@ export function buildStudioUrl(
   const params = new URLSearchParams();
   if (opts.eventId) params.set("event", opts.eventId);
   if (opts.draftId) params.set("draft", opts.draftId);
+  if (opts.draftId && opts.articleLang) params.set("article", opts.articleLang);
   if (opts.clipText) params.set("clip", opts.clipText.slice(0, 600));
   const query = params.toString();
   return `${baseUrl}${query ? `?${query}` : ""}`;
@@ -1047,7 +1077,8 @@ export async function runOpenStudioHandoff(
   readonly handoff: StudioHandoffState | null;
   readonly reusedTabId?: number;
 }> {
-  const parsed = parseOpenStudioBridgeMessage(rawReq) ?? {};
+  const parsed = parseOpenStudioBridgeMessage(rawReq);
+  if (!parsed) throw new Error("The draft could not be verified. Reopen it from Post.");
   const incomingDrafts: CityDraftSummary[] = [
     ...(parsed.bundle?.drafts ?? []),
     ...(parsed.drafts ?? []),
@@ -1079,6 +1110,7 @@ export async function runOpenStudioHandoff(
   if (wantsHandoff) {
     handoff = {
       handoffId: deps.nextHandoffId(),
+      ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
       ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
       ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
       ...(parsed.clipText ? { clipText: parsed.clipText.slice(0, 600) } : {}),
@@ -1090,6 +1122,7 @@ export async function runOpenStudioHandoff(
   }
 
   const fullUrl = buildStudioUrl(deps.studioBaseUrl, {
+    ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
     ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
     ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
     ...(parsed.clipText ? { clipText: parsed.clipText } : {}),

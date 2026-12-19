@@ -5,8 +5,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { createElement } from "react";
-import { createRoot } from "react-dom/client";
 import ts from "typescript";
+import { createArticleFixture } from "../scripts/x-article-bundle.mjs";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
@@ -54,37 +54,28 @@ async function waitUntil<T>(
   throw new Error("Timed out waiting for UI condition.");
 }
 
-function mountSimulatedXPage(win: Window, state: { active: string }, url: string): void {
+function mountSimulatedXPage(
+  win: Window,
+  state: { active: string },
+  url: string,
+  articles: ReturnType<typeof createArticleFixture>,
+): void {
   win.happyDOM.setURL(url);
-  const onArticles = url.includes("/compose/articles");
   const onPost = url.includes("/compose/post");
-
-  const navHtml = onArticles
-    ? `<a data-testid="AppTabBar_Profile_Link" href="/profile"></a>`
-    : [
-        `<a data-testid="AppTabBar_Profile_Link" href="/${state.active}"></a>`,
-        '<button type="button" data-testid="SideNav_AccountSwitcher_Button">',
-        `<div data-testid="UserAvatar-Container-${state.active}"></div></button>`,
-      ].join("");
-
-  const bodyEditorHtml = onArticles
-    ? [
-        '<textarea placeholder="Add a title" name="Article Title"></textarea>',
-        '<div class="DraftEditor-root"><div class="DraftEditor-editorContainer">',
-        '<div class="public-DraftEditor-content" contenteditable="true" role="textbox">',
-        '<div data-contents="true"><div data-block="true" data-key="b0"><span data-offset-key="b0-0-0"><span data-text="true"></span></span></div></div>',
-        "</div></div></div>",
-        '<button type="button" id="toolbar-insert" aria-label="Insert">Insert</button>',
-        '<input data-testid="fileInput" type="file" accept="image/png,image/jpeg" />',
-        '<div role="status">Saved</div>',
-      ].join("")
-    : onPost
-      ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div>'
-      : "";
-
-  win.document.body.innerHTML = `${navHtml}${bodyEditorHtml}<div id="layers"></div>`;
+  win.document.body.innerHTML = [
+    '<a data-testid="AppTabBar_Profile_Link" href="/' + state.active + '"></a>',
+    '<button type="button" data-testid="SideNav_AccountSwitcher_Button">',
+    '<div data-testid="UserAvatar-Container-' + state.active + '"></div></button>',
+    onPost ? '<div data-testid="tweetTextarea_0" contenteditable="true" role="textbox"></div><input data-testid="fileInput" type="file" accept="image/*" multiple>' : "",
+    '<div id="layers"></div>',
+  ].join("");
 
   if (onPost) {
+    const input = win.document.querySelector("input");
+    input?.addEventListener("change", () => {
+      const images = Array.from(input.files ?? [], () => '<img src="slide.png">').join("");
+      input.insertAdjacentHTML("afterend", '<div data-testid="attachments">' + images + '</div>');
+    });
     const tweetBox = win.document.querySelector('[data-testid="tweetTextarea_0"]');
     tweetBox?.addEventListener("paste", (event) => {
       if (!(event instanceof win.ClipboardEvent) || !event.clipboardData) return;
@@ -93,100 +84,6 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
       event.preventDefault();
       tweetBox.textContent = `${state.active}: ${txt}`;
     });
-  }
-
-  if (onArticles) {
-    const editor = win.document.querySelector(".public-DraftEditor-content");
-    const contents = win.document.querySelector("[data-contents='true']");
-    if (editor instanceof win.HTMLElement && contents instanceof win.HTMLElement) {
-      let internalSelectedBlock = contents.firstElementChild;
-      let seq = 1;
-      const makeBlock = (tag: string, textContent: string) => {
-        const key = `b${seq++}`;
-        const wrapper = win.document.createElement("div");
-        wrapper.setAttribute("data-block", "true");
-        wrapper.setAttribute("data-tag", tag);
-        const span = win.document.createElement("span");
-        span.setAttribute("data-offset-key", `${key}-0-0`);
-        const leaf = win.document.createElement("span");
-        leaf.setAttribute("data-text", "true");
-        leaf.textContent = textContent;
-        span.appendChild(leaf);
-        wrapper.appendChild(span);
-        return wrapper;
-      };
-      const syncSel = (): void => {
-        if (win.document.activeElement !== editor) return;
-        const sel = win.getSelection();
-        if (!sel || sel.rangeCount === 0) return;
-        const anchor = sel.anchorNode;
-        if (!anchor || anchor.nodeType !== win.Node.TEXT_NODE) return;
-        const blk = anchor.parentElement?.closest('[data-block="true"]');
-        if (blk && contents.contains(blk)) internalSelectedBlock = blk;
-      };
-      editor.addEventListener("mouseup", syncSel);
-      editor.addEventListener("keyup", syncSel);
-      Object.defineProperty(win.document, "execCommand", {
-        configurable: true,
-        value: (cmd: string) => {
-          syncSel();
-          const sel = win.getSelection();
-          if (!sel || sel.rangeCount === 0) return false;
-          if (cmd === "delete") {
-            sel.getRangeAt(0).deleteContents();
-            return true;
-          }
-          return false;
-        },
-      });
-      editor.addEventListener("paste", (event) => {
-        if (!(event instanceof win.ClipboardEvent) || !event.clipboardData) return;
-        if (event.clipboardData.files.length > 0) {
-          event.preventDefault();
-          return;
-        }
-        const html = event.clipboardData.getData("text/html");
-        if (!html) return;
-        event.preventDefault();
-        contents.innerHTML = "";
-        const tmp = win.document.createElement("div");
-        tmp.innerHTML = html;
-        for (const el of Array.from(tmp.children)) {
-          contents.appendChild(makeBlock(el.tagName.toLowerCase(), (el.textContent ?? "").trim()));
-        }
-        internalSelectedBlock = contents.firstElementChild;
-      });
-      const insertBtn = win.document.getElementById("toolbar-insert");
-      insertBtn?.addEventListener("click", () => {
-        if (insertBtn instanceof win.HTMLElement) insertBtn.focus();
-        const layers = win.document.getElementById("layers");
-        if (!layers) return;
-        layers.innerHTML =
-          '<div role="menu"><div role="menuitem">Media<input id="inline-upload" type="file" accept="image/*" /></div></div>';
-        const inlineInput = win.document.getElementById("inline-upload");
-        if (inlineInput instanceof win.HTMLInputElement) {
-          inlineInput.addEventListener("change", () => {
-            const uploaded = inlineInput.files?.[0];
-            if (!uploaded) return;
-            const fig = win.document.createElement("figure");
-            fig.setAttribute("data-block", "true");
-            const img = win.document.createElement("img");
-            img.alt = uploaded.name;
-            fig.appendChild(img);
-            const target = internalSelectedBlock ?? contents.firstElementChild;
-            if (target && target.parentNode === contents) {
-              if ((target.textContent ?? "").trim() === "") {
-                contents.replaceChild(fig, target);
-              } else {
-                contents.insertBefore(fig, target.nextSibling);
-              }
-              internalSelectedBlock = fig;
-            }
-            layers.innerHTML = "";
-          });
-        }
-      });
-    }
   }
 
   const layers = win.document.getElementById("layers");
@@ -212,15 +109,16 @@ function mountSimulatedXPage(win: Window, state: { active: string }, url: string
           ].join("");
           win.document.querySelector('[data-testid="confirmationSheetConfirm"]')?.addEventListener("click", () => {
             state.active = "cityhall";
-            mountSimulatedXPage(win, state, "https://x.com/home");
+            mountSimulatedXPage(win, state, "https://x.com/home", articles);
           });
         } else if (handle) {
           state.active = handle;
-          mountSimulatedXPage(win, state, "https://x.com/home");
+          mountSimulatedXPage(win, state, "https://x.com/home", articles);
         }
       });
     }
   });
+  articles.mount(win, url);
 }
 
 function mountSimulatedSubstackPage(win: Window, url: string): void {
@@ -228,6 +126,7 @@ function mountSimulatedSubstackPage(win: Window, url: string): void {
   win.document.body.innerHTML = [
     '<a href="/publish/home">Dashboard</a>',
     '<textarea placeholder="Title"></textarea>',
+    '<input type="file" id="cover-file" accept="image/*">',
     '<textarea placeholder="Add a subtitle"></textarea>',
     '<div class="ProseMirror" contenteditable="true" role="textbox"></div>',
   ].join("");
@@ -307,6 +206,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
 
   const xState: { active: string } = { active: "alice" };
   const currentX = (): string => xState.active;
+  const articles = createArticleFixture(xState);
+  const readbacks: string[] = [];
   const tabs = new Map<number, Window>();
   let nextTabId = 500;
 
@@ -455,6 +356,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         return { ok: true, runs: await runner.retryTarget(req.ref) };
       case "FOCUS_TARGET_TAB":
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "PAUSE_DELIVERY":
+        return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":
         return { ok: true, runs: await runner.endRun(req.runId) };
       default:
@@ -506,13 +409,14 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         },
       },
       tabs: {
-        create: async (props: { readonly url: string }) => {
+        create: async (props: { readonly url: string; readonly active?: boolean }) => {
+          if (props.active === false && props.url.includes("/compose/articles/edit/")) readbacks.push(props.url);
           const id = nextTabId++;
           const tabWin = new Window({ url: props.url });
           if (props.url.includes("substack.com")) {
             mountSimulatedSubstackPage(tabWin, props.url);
           } else {
-            mountSimulatedXPage(tabWin, xState, props.url);
+            mountSimulatedXPage(tabWin, xState, props.url, articles);
           }
           tabs.set(id, tabWin);
           return { id, windowId: 1, status: "complete", url: tabWin.location.href };
@@ -530,7 +434,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
             if (props.url.includes("substack.com")) {
               mountSimulatedSubstackPage(tabWin, props.url);
             } else {
-              mountSimulatedXPage(tabWin, xState, props.url);
+              mountSimulatedXPage(tabWin, xState, props.url, articles);
             }
           }
           return { id, windowId: 1, status: "complete", url: tabWin.location.href };
@@ -555,6 +459,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     import("../src/ui/SidePanelApp.tsx"),
   ]);
 
+  const { createRoot } = await import("react-dom/client");
   const studioRoot = createRoot(studioHost);
   const sidePanelRoot = createRoot(sidePanelHost);
 
@@ -657,6 +562,40 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     if (shortFmtBtn instanceof HTMLElement) shortFmtBtn.click();
 
     await sleep(30);
+    const preview = studioHost.querySelector(".zp-pc-textarea");
+    assert.ok(preview instanceof HTMLTextAreaElement);
+    const original = preview.value;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    assert.ok(setter);
+    preview.focus();
+    setter.call(preview, "Only for Alice");
+    preview.dispatchEvent(new Event("input", { bubbles: true }));
+    preview.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitUntil(() => Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).some(b => b.textContent === "Reset") ? true : null);
+    const remove = studioHost.querySelector(".zp-attach-rm");
+    assert.ok(remove instanceof HTMLElement);
+    remove.click();
+    const cityRow = accountRows.find(r => r.textContent?.includes("X Article"));
+    assert.ok(cityRow instanceof HTMLElement);
+    cityRow.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    const thread = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "Thread");
+    assert.ok(thread instanceof HTMLElement);
+    thread.click();
+    const cityText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(cityText instanceof HTMLTextAreaElement);
+    assert.equal(cityText.value, original, "a second X account must never inherit Alice's copy");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 3);
+    const article = Array.from(studioHost.querySelectorAll(".zp-fmt-row button")).find(b => b.textContent === "X Article");
+    assert.ok(article instanceof HTMLElement);
+    article.click();
+    await waitUntil(() => studioHost.querySelector(".zp-ap-body"));
+    aliceRow.click();
+    const aliceText = await waitUntil(() => studioHost.querySelector(".zp-pc-textarea"));
+    assert.ok(aliceText instanceof HTMLTextAreaElement);
+    assert.equal(aliceText.value, "Only for Alice");
+    assert.equal(studioHost.querySelectorAll(".zp-attach-rm").length, 2);
+
     const prepareCta = studioHost.querySelector(".zp-dist-cta-box .zp-cta");
     assert.ok(prepareCta instanceof HTMLElement);
     prepareCta.click();
@@ -682,23 +621,40 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
 
     const xArticleTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/articles"));
     assert.ok(xArticleTab, "X Article tab opened and filled under @cityhall");
+    assert.deepEqual(articles.violations, []);
+    assert.ok(readbacks.includes(xArticleTab.location.href), "X article was checked in a fresh tab before the switch");
+    const xTitle = xArticleTab.document.querySelector('[data-article-part="title"]');
+    assert.ok(xTitle instanceof xArticleTab.HTMLTextAreaElement);
+    assert.equal(xTitle.value, seededDrafts.find((draft) => draft.id === "event-story")?.title);
+    assert.ok(xArticleTab.document.querySelector('[data-article-part="cover"] img'));
     const xDraftBlocks = Array.from(
-      xArticleTab.document.querySelector("[data-contents='true']")?.children ?? [],
-    ).map((el) => (el.tagName.toLowerCase() === "figure" ? "figure" : "text"));
-    assert.equal(
-      xDraftBlocks[0],
-      "text",
-      "X Articles Draft.js keeps opening prose above inline figures rather than stacking figures at index 0",
-    );
+      xArticleTab.document.querySelector('[data-article-part="body"]')?.children ?? [],
+    ).map((el) => el.querySelector("img") ? "figure" : "text");
+    assert.equal(xDraftBlocks[0], "text", "X keeps opening prose above inline figures");
     assert.equal(xDraftBlocks.filter((k) => k === "figure").length, 2);
+    const run = (await runner.getRuns()).at(-1);
+    const articleTarget = run?.job.targets.find((target) => target.channel === "x-article");
+    assert.ok(run && articleTarget);
+    const savedArticle = run.states[articleTarget.id];
+    assert.equal(savedArticle?.state, "draft-ready");
+    assert.equal(savedArticle.activeHandle, "cityhall");
+    assert.equal(savedArticle.draftUrl, xArticleTab.location.href);
+    assert.deepEqual(
+      Array.from(xArticleTab.document.querySelectorAll('[data-article-part="body"] textarea'),
+        (caption) => caption instanceof xArticleTab.HTMLTextAreaElement ? caption.value : ""),
+      ["开场演示", "七组参与者"],
+    );
 
     const xPostTab = Array.from(tabs.values()).find((w) => w.location.href.includes("/compose/post"));
     assert.ok(xPostTab, "Second X tab (@alice) opened on /compose/post up front without waiting for publish");
     assert.match(
       xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "",
-      /^alice:/,
+      /^alice:\s*Only for Alice/,
     );
 
+    const mediaInput = xPostTab.document.querySelector('[data-testid="fileInput"]');
+    assert.ok(mediaInput instanceof xPostTab.HTMLInputElement);
+    assert.equal(mediaInput.files?.length, 2);
     substackTab.happyDOM.setURL("https://zuchiangmai.substack.com/p/offline-mesh");
     xArticleTab.happyDOM.setURL("https://x.com/home");
     xArticleTab.document.body.innerHTML = [
@@ -735,7 +691,24 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     assert.equal(currentX(), "alice", "Focusing @alice draft automatically switches X back from @cityhall to @alice");
 
     const tweetText = xPostTab.document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent ?? "";
-    assert.match(tweetText, /^alice:/);
+    assert.match(tweetText, /^alice:\s*Only for Alice/);
+    const pauseButton = await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    assert.ok(pauseButton instanceof HTMLElement);
+    pauseButton.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-cta"));
+    assert.equal((await runner.getRuns()).at(-1)?.paused, true);
+    await waitUntil(() => sidePanelHost.textContent?.includes("Paused.") ? true : null, 5000);
+    assert.equal(sidePanelHost.querySelector(".zp-sp-focus-card .zp-cta"), null);
+    const resume = studioHost.querySelector(".zp-dist-cta-box button.zp-cta");
+    assert.ok(resume instanceof HTMLElement);
+    resume.click();
+    await waitUntil(() => studioHost.querySelector(".zp-dist-cta-box button.zp-ghost"));
+    await runner.settled();
+    const resumed = (await runner.getRuns()).at(-1);
+    assert.equal(resumed?.paused, false);
+    assert.equal(resumed?.job.targets.filter((target) => target.expectedHandle === "alice").length, 1);
+    assert.ok(Object.values(resumed.states).some((state) => state.state === "published"));
+    assert.deepEqual(articles.violations, []);
   } finally {
     await runner.settled().catch(() => {});
     studioRoot.unmount();
@@ -746,6 +719,242 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     await uiWin.happyDOM.close();
     for (const key of [...Object.keys(domGlobals), "chrome"]) {
       const desc = savedDescriptors[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("Studio saves only the selected edition via Post, retains per-account receipts and resumes only a confirmed missing draft", async () => {
+  const ui = new Window({ url: "chrome-extension://zupost/studio.html?draft=deck&article=en" });
+  const { saveConnectedAccounts } = await import("../src/core/channel-accounts.ts");
+  const { parseDraft } = await import("../src/core/city-bridge-parser.ts");
+  const city = buildDemoCityBundle();
+  const session = { ...city.session, cityDid: "did:zu:city", viewerDid: "did:zu:editor", xDraftApi: true };
+  const entityId = session.activeEntityId;
+  const accounts = ["North", "East", "West"].map((handle, index) => ({
+    id: "account-" + (index + 1), name: handle, handle,
+    owner: index === 0 ? "city" as const : index === 1 ? "delegated" as const : "me" as const,
+    ...(index === 1 ? {holder:"did:zu:team"} : {}),
+    platform: "x" as const, entityIds: [index === 0 ? entityId : index === 1 ? "delegated:team" : "me:editor"],
+  }));
+  const asset = (cid: string) => ({
+    cid, name: cid, mime: "image/png", origin: "archive", size: 70,
+    source: { kind: "url", url: "data:image/png;base64," + TINY_PNG },
+  });
+  const en = {
+    title: "Selected edition", lead: "Introduction", assets: [asset("photo")],
+    blocks: [
+      { kind: "heading", text: "Heading" },
+      { kind: "image", slide: 2, caption: "Slide" },
+      { kind: "paragraph", text: "Body" },
+      { kind: "image", assetCids: ["photo"], caption: "Photo" },
+    ],
+  };
+  const draft = parseDraft({
+    id: "deck", title: "Deck", format: "article", origin: "archive-deck", plainText: "Old", updatedAt: 1,
+    assets: [asset("cover"), asset("slide")], articleLangs: ["original", "en"],
+    deckManuscripts: { original: { ...en, title: "Other edition" }, en },
+  });
+  assert.ok(draft);
+  const material = { ref: "deck", id: "deck", kind: "deck" as const, pool: "archive" as const, title: "Deck", deckPages: 2, at: 1 };
+  const requests: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>["req"][] = [];
+  const unexpected: string[] = [];
+  const directJobs: Extract<ExtensionRequest, { type: "START_DELIVERY" }>["job"][] = [];
+  let authorized = accounts.slice(1);
+  function reply(message: ExtensionRequest): ExtensionResponse {
+    switch (message.type) {
+      case "GET_CACHED_CITY":
+        return { ...city, ok: true, connected: true, session, drafts: [draft!], materials: [material], schedulableAccounts: authorized };
+      case "GET_DELIVERIES": return { ok: true, runs: [{
+        paused: true, startedAt: 1, receiptCount: 0,
+        job: {
+          origin: "extension", surface: "studio", jobId: "legacy", cityHost: session.cityHost,
+          cityDid: session.cityDid, authorDid: session.viewerDid, entityId, draftId: "previous-id",
+          contentCid: "old", targets: [{ id: "old-east", channel: "x-article", expectedHandle: "@east" }],
+          work: { kind: "article", title: en.title, cleanHtml: "<p>Old</p>", plainText: "Old", figures: [], links: [] },
+        },
+        states: { "old-east": { state: "stopped", code: "dom-changed", detail: "Filling the draft timed out." } },
+      }] };
+      case "PROBE_SESSIONS": return { ok: true, sessions: [] };
+      case "START_DELIVERY": directJobs.push(message.job);return { ok:true, runs: [] };
+      case "SAVE_X_DRAFT": {
+        const { expectedHandle: handle, target: { account } } = message.req;
+        requests.push(message.req);
+        if (handle === "West" && requests.filter((r) => r.expectedHandle === handle).length === 1) {
+          return { ok: false, error: "timeout" };
+        }
+        const id = "888" + account.slice(-1);
+        return { ok: true, draft: { id, account, handle, url: "https://x.com/compose/articles/edit/" + id } };
+      }
+      default:
+        unexpected.push(message.type);
+        return { ok: false, error: "Unexpected message" };
+    }
+  }
+  const runtime = {
+    id: "zupost", onMessage: { addListener() {}, removeListener() {} },
+    sendMessage(message: ExtensionRequest, cb?: (response: ExtensionResponse) => void) {
+      const response = reply(message);
+      return cb ? cb(response) : Promise.resolve(response);
+    },
+  };
+  const keys = [
+    "window", "document", "navigator", "location", "localStorage", "HTMLElement", "HTMLInputElement",
+    "HTMLTextAreaElement", "HTMLButtonElement", "HTMLAnchorElement", "Element", "Node", "Text", "DOMParser",
+    "MutationObserver", "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
+  ] as const;
+  const globals = {
+    ...Object.fromEntries(keys.map((key) => [key, ui[key]])), chrome: { runtime },
+    getComputedStyle: ui.getComputedStyle.bind(ui),
+    requestAnimationFrame: ui.requestAnimationFrame.bind(ui),
+    cancelAnimationFrame: ui.cancelAnimationFrame.bind(ui),
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  try {
+    saveConnectedAccounts(accounts.slice(0, 2).map(({ handle }, i) => ({
+      id: "x::" + handle.toLowerCase(), familyId: "x", defaultChannel: "x-article",
+      kind: "multi", handle, displayName: handle, entityId, ...(i === 1 ? { xDraftVia: "post" as const } : {}), addedAt: i + 1,
+    })));
+    const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+    const { createRoot } = await import("react-dom/client");
+    const host = document.body.appendChild(document.createElement("div"));
+    const statuses = () => Array.from(host.querySelectorAll(".zp-ch-status"), (el) => el.textContent);
+    let manual = localStorage.getItem("zupost_connected_accounts_v1");
+    const assertUnselected = async () => {
+      const rows = Array.from(host.querySelectorAll<HTMLDivElement>(".zp-ch-row"));
+      for (const row of rows.slice(1)) {
+        assert.equal(row.querySelector(".zp-ch-check-hit")?.getAttribute("aria-pressed"),"false");
+        row.click();
+        await waitUntil(() => row.classList.contains("active") ? true : null);
+        assert.equal(host.querySelector(".zp-fmt-row .zp-seg-btn"),null);
+        const single = host.querySelector<HTMLButtonElement>(".zp-pc-foot .zp-link-btn");
+        assert.ok(single?.disabled);
+        single.click();
+      }
+    };
+    const created = () => statuses().filter((s) => s?.includes("Draft created")).length;
+    const disconnected = createRoot(host);
+    try {
+      disconnected.render(createElement(StudioApp));
+      await waitUntil(() => host.querySelectorAll(".ProseMirror img").length === 2 ? true : null);
+      host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+      await waitUntil(() => statuses().length === 3 ? true : null);
+      assert.match(statuses()[0] ?? "", /Save directly in X/);
+      assert.equal(requests.length, 0);
+      const before = new Set(Array.from({length:localStorage.length},(_,i)=>localStorage.key(i)));
+      for (const row of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) row.click();
+      const mixed=await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+      await waitUntil(() => mixed.textContent?.includes("3 X Accounts") ? true : null);
+      mixed.click();
+      await waitUntil(() => directJobs.length===1 && !mixed.disabled ? true : null);
+      const direct = directJobs[0];
+      assert.ok(direct?.directXArticles);
+      assert.deepEqual(direct.targets.map(t=>t.expectedHandle),["North"]);
+      assert.equal(direct.work.kind, "article");
+      assert.equal(direct.work.title,en.title);
+      assert.deepEqual(requests.map(r=>r.expectedHandle),["West"]);
+      mixed.click();
+      await sleep(50);
+      await waitUntil(()=>statuses()[0]?.includes("Check whether X saved") && !mixed.disabled ? true : null);
+      assert.equal(directJobs.length,1);
+      assert.equal(requests.length,1);
+      requests.length=0;
+      for (let i=localStorage.length-1;i>=0;i--) {
+        const key=localStorage.key(i);
+        if(key?.startsWith("zupost.x") && !before.has(key))localStorage.removeItem(key);
+      }
+    } finally {
+      disconnected.unmount();
+      authorized = accounts;
+      saveConnectedAccounts(accounts.slice(0, 2).map(({ handle }, i) => ({
+        id: "x::" + handle.toLowerCase(), familyId: "x", defaultChannel: "x-article",
+        kind: "multi", handle, displayName: handle, entityId, xDraftVia: "post" as const, addedAt: i + 1,
+      })));
+      manual = localStorage.getItem("zupost_connected_accounts_v1");
+    }
+    for (const cycle of [0, 1, 2]) {
+      const root = createRoot(host);
+      try {
+        root.render(createElement(StudioApp));
+        await waitUntil(() => host.querySelectorAll(".ProseMirror img").length === 2 ? true : null);
+        assert.equal(JSON.parse(localStorage.getItem("zupost_local_drafts_v2") ?? "[]").length, 1);
+        host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+        await waitUntil(() => statuses().length === 3 ? true : null);
+        assert.equal(created(), cycle === 0 ? 0 : cycle === 1 ? 2 : 3);
+        await assertUnselected();
+        if (cycle === 0) {
+          host.querySelector<HTMLButtonElement>(".zp-ch-check-hit")?.click();
+          const first = await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+          assert.match(first.textContent ?? "", /1 X Accounts/);
+          first.click();
+          await waitUntil(() => created() === 1 && !first.disabled ? true : null);
+          assert.deepEqual(requests.map(r=>r.expectedHandle),["North"]);
+        }
+        for (const button of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) {
+          button.click();
+        }
+        const save = await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+        assert.match(save.textContent ?? "", /3 X Accounts/);
+        save.click();
+        await sleep(25);
+        if (cycle === 0) {
+          await waitUntil(() => !save.disabled && statuses()[2]?.includes("Check whether X saved") ? true : null);
+          assert.deepEqual(requests.map((r) => r.expectedHandle), ["North", "West"]);
+          assert.match(statuses()[1] ?? "", /Check whether X saved/);
+          const row = host.querySelectorAll(".zp-ch-row")[1];
+          const resume = Array.from(row?.querySelectorAll("button") ?? []).find((b) => b.textContent?.includes("Resume missing"));
+          assert.ok(resume && !resume.disabled);
+          resume.click();
+        }
+        await waitUntil(() => created() === (cycle === 2 ? 3 : 2) && !save.disabled ? true : null);
+        assert.equal(requests.length, cycle === 2 ? 4 : 3);
+        assert.equal(created(), cycle === 2 ? 3 : 2);
+        if (cycle !== 2) assert.match(statuses()[2] ?? "", /Check whether X saved/);
+        if (cycle === 1) {
+          const resume = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes("Resume missing"));
+          assert.ok(resume && !resume.disabled);
+          resume.click();
+          await waitUntil(() => created() === 3 ? true : null);
+        }
+      } finally {
+        root.unmount();
+      }
+    }
+    assert.deepEqual(unexpected, []);
+    ui.happyDOM.setURL("chrome-extension://zupost/studio.html?screen=editor&clip=Local");
+    const localRoot = createRoot(host);
+    try {
+      localRoot.render(createElement(StudioApp));
+      const distribute = await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta:not(:disabled)"));
+      distribute.click();
+      await waitUntil(() => statuses().length === 3 ? true : null);
+      await assertUnselected();
+    } finally {
+      localRoot.unmount();
+    }
+    assert.equal(localStorage.getItem("zupost_connected_accounts_v1"),manual);
+    assert.deepEqual(requests.map((r) => r.expectedHandle).sort(), ["East", "North", "West", "West"]);
+    for (const { expectedHandle, target, article } of requests) {
+      const selected = accounts.find((account) => account.handle === expectedHandle);
+      assert.equal(target.account, selected?.id);
+      assert.equal(target.owner, selected?.owner);
+      assert.equal(target.holder, selected?.holder);
+      assert.equal(article.title, en.title);
+      assert.equal(article.lead, en.lead);
+      assert.equal(article.cover?.cid, "cover");
+      assert.deepEqual(article.blocks.map((b) => b.kind === "image"
+        ? [b.media.cid, b.caption, b.media.bytesBase64] : [b.kind, b.text]), [
+        ["heading", "Heading"], ["slide", "Slide", TINY_PNG], ["paragraph", "Body"], ["photo", "Photo", TINY_PNG],
+      ]);
+    }
+  } finally {
+    await ui.happyDOM.close();
+    for (const key of Object.keys(globals)) {
+      const desc = saved[key];
       if (desc) Object.defineProperty(globalThis, key, desc);
       else Reflect.deleteProperty(globalThis, key);
     }
@@ -790,6 +999,7 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
   const host = globalThis.document.createElement("div");
   globalThis.document.body.appendChild(host);
   const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+  const { createRoot } = await import("react-dom/client");
   const root = createRoot(host);
 
   try {
@@ -879,6 +1089,118 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
     await uiWin.happyDOM.close();
     for (const key of [...Object.keys(domGlobals), "chrome"]) {
       const desc = savedDescriptors[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("Studio defaults all X accounts to direct browser mode even when Post has matching X handles and recovers unconfirmed Post routes", async () => {
+  const ui = new Window({ url: "chrome-extension://zupost/studio.html?draft=deck&article=en" });
+  const { saveConnectedAccounts } = await import("../src/core/channel-accounts.ts");
+  const { parseDraft } = await import("../src/core/city-bridge-parser.ts");
+  const { routeKey } = await import("../src/core/x-draft-route.ts");
+  const city = buildDemoCityBundle();
+  const session = { ...city.session, cityDid: "did:zu:city", viewerDid: "did:zu:editor", xDraftApi: true };
+  const entityId = session.activeEntityId;
+  const authorized = [
+    { id: "account-1", name: "North", handle: "North", owner: "me" as const, platform: "x" as const, entityIds: ["me:editor"] },
+    { id: "account-2", name: "West", handle: "West", owner: "city" as const, platform: "x" as const, entityIds: [entityId] },
+  ];
+  const asset = (cid: string) => ({
+    cid, name: cid, mime: "image/png", origin: "archive", size: 70,
+    source: { kind: "url", url: "data:image/png;base64," + TINY_PNG },
+  });
+  const en = {
+    title: "Default Direct", lead: "Lead", assets: [],
+    blocks: [{ kind: "paragraph", text: "Direct body" }],
+  };
+  const draft = parseDraft({
+    id: "deck", title: "Deck", format: "article", origin: "archive-deck", plainText: "Old", updatedAt: 1,
+    assets: [asset("cover")], articleLangs: ["en"], deckManuscripts: { en },
+  });
+  assert.ok(draft);
+  const material = { ref: "deck", id: "deck", kind: "deck" as const, pool: "archive" as const, title: "Deck", deckPages: 1, at: 1 };
+  const directJobs: Extract<ExtensionRequest, { type: "START_DELIVERY" }>["job"][] = [];
+  const postRequests: Extract<ExtensionRequest, { type: "SAVE_X_DRAFT" }>["req"][] = [];
+  const runtime = {
+    id: "zupost",
+    onMessage: { addListener() {}, removeListener() {} },
+    sendMessage(message: ExtensionRequest, cb?: (response: ExtensionResponse) => void) {
+      let response: ExtensionResponse = { ok: true, runs: [] };
+      if (message.type === "GET_CACHED_CITY") {
+        response = { ...city, ok: true, connected: true, session, drafts: [draft], materials: [material], schedulableAccounts: authorized };
+      } else if (message.type === "PROBE_SESSIONS") {
+        response = { ok: true, sessions: [{ channel: "x-article", signedIn: true, activeHandle: "North", permissionGranted: true }] };
+      } else if (message.type === "START_DELIVERY") {
+        directJobs.push(message.job);
+        response = { ok: true, runs: [] };
+      } else if (message.type === "SAVE_X_DRAFT") {
+        postRequests.push(message.req);
+        response = { ok: false, error: "Unexpected Post call" };
+      }
+      return cb ? cb(response) : Promise.resolve(response);
+    },
+  };
+  const keys = [
+    "window", "document", "navigator", "location", "localStorage", "HTMLElement", "HTMLInputElement",
+    "HTMLTextAreaElement", "HTMLButtonElement", "HTMLAnchorElement", "Element", "Node", "Text", "DOMParser",
+    "MutationObserver", "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
+  ] as const;
+  const globals = {
+    ...Object.fromEntries(keys.map((key) => [key, ui[key]])),
+    chrome: { runtime },
+    getComputedStyle: ui.getComputedStyle.bind(ui),
+    requestAnimationFrame: ui.requestAnimationFrame.bind(ui),
+    cancelAnimationFrame: ui.cancelAnimationFrame.bind(ui),
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  try {
+    saveConnectedAccounts([
+      { id: "x::north", familyId: "x", defaultChannel: "x-article", kind: "primary", handle: "North", displayName: "North", entityId, addedAt: 1 },
+      { id: "x::south", familyId: "x", defaultChannel: "x-article", kind: "delegated", handle: "South", displayName: "South", entityId, addedAt: 2 },
+    ]);
+    const legacyKey = routeKey(session, JSON.stringify(["deck", "en"]), "North");
+    localStorage.setItem(legacyKey, JSON.stringify({ via: "post", runId: "legacy-post-job" }));
+    const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+    const { createRoot } = await import("react-dom/client");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      root.render(createElement(StudioApp));
+      await waitUntil(() => host.querySelector(".ProseMirror") ? true : null);
+      host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+      await waitUntil(() => host.querySelectorAll(".zp-ch-row").length === 2 ? true : null);
+      const statuses = Array.from(host.querySelectorAll(".zp-ch-status"), (el) => el.textContent ?? "");
+      assert.equal(statuses.length, 2);
+      assert.match(statuses[0] ?? "", /Check whether X saved/);
+      assert.match(statuses[1] ?? "", /Save directly in X/);
+      for (const btn of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) btn.click();
+      const cta = await waitUntil(() => host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"));
+      cta.click();
+      await waitUntil(() => directJobs.length === 1 && !cta.disabled ? true : null);
+      assert.equal(postRequests.length, 0);
+      assert.deepEqual(directJobs[0]?.targets.map((target) => target.expectedHandle), ["South"]);
+      const northRow = host.querySelectorAll(".zp-ch-row")[0];
+      const resumeBtn = Array.from(northRow?.querySelectorAll("button") ?? []).find((btn) =>
+        btn.textContent?.includes("Resume missing"),
+      );
+      assert.ok(resumeBtn && !resumeBtn.disabled);
+      resumeBtn.click();
+      await waitUntil(() => directJobs.length === 2 ? true : null);
+      assert.equal(postRequests.length, 0);
+      assert.deepEqual(directJobs[1]?.targets.map((target) => target.expectedHandle), ["North"]);
+      assert.equal(JSON.parse(localStorage.getItem(legacyKey) ?? "{}").via, "browser");
+    } finally {
+      root.unmount();
+    }
+  } finally {
+    await ui.happyDOM.close();
+    for (const key of Object.keys(globals)) {
+      const desc = saved[key];
       if (desc) Object.defineProperty(globalThis, key, desc);
       else Reflect.deleteProperty(globalThis, key);
     }
