@@ -54,7 +54,7 @@ export function automaticJob(
     !draft.title.trim() ||
     !draft.plainText.trim() ||
     !draft.articleBlocks?.length ||
-    !/^recap-[a-f0-9]{32}-[a-zA-Z0-9-]+$/.test(draft.id) ||
+    !/^(?:recap|article)-[a-f0-9]{32}-[a-zA-Z0-9-]+$/.test(draft.id) ||
     !draft.id.endsWith("-" + draft.lang)
   )
     return;
@@ -104,6 +104,9 @@ export function automaticJob(
     draftId: draft.id,
     eventId: draft.eventId,
     sourceRefs: content.sourceRefs,
+    ...(draft.workKind ? { workKind: draft.workKind } : {}),
+    ...(draft.creator?.length ? { creator: draft.creator } : {}),
+    ...(draft.creditText ? { creditText: draft.creditText } : {}),
     contentCid: proof.revision,
     targets: [rule.target],
     automatic: { rule: rule.id, tab },

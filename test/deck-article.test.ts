@@ -31,13 +31,17 @@ test("normalizeCityAssetUrl resolves relative city media paths against https cit
 
 test("buildResolvedDeckChapters and convertDeckToManuscript produce multi-chapter essay with cover and inline slides", async () => {
   const demo = buildDemoCityBundle();
-  const deckItem = demo.materials.find((m) => m.kind === "deck");
-  assert.ok(deckItem);
+  const replayItem = demo.materials.find((m) => m.workKind === "replay");
+  assert.ok(replayItem);
+  assert.equal(findMatchingCityDraftForDeck(replayItem, demo.drafts), undefined);
 
-  const matched = findMatchingCityDraftForDeck(deckItem, demo.drafts);
+  const recapItem = demo.materials.find((m) => m.workKind === "recap");
+  assert.ok(recapItem);
+
+  const matched = findMatchingCityDraftForDeck(recapItem, demo.drafts);
   assert.ok(matched);
 
-  const chapters = buildResolvedDeckChapters({ item: deckItem, matchedDraft: matched });
+  const chapters = buildResolvedDeckChapters({ item: recapItem, matchedDraft: matched });
   assert.equal(chapters.length, 4);
   assert.equal(chapters[0]?.slide, 1);
   assert.equal(chapters[1]?.slide, 2);
@@ -45,7 +49,7 @@ test("buildResolvedDeckChapters and convertDeckToManuscript produce multi-chapte
   assert.ok(chapters[1]?.heading.includes("餐后两小时"));
 
   const converted = await convertDeckToManuscript({
-    item: deckItem,
+    item: recapItem,
     matchedDraft: matched,
     preloadedChapters: chapters,
   });

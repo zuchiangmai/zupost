@@ -62,7 +62,7 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       {
         channel: "x",
         isLongForm: false,
-        labelZh: "连帖",
+        labelZh: "串推",
         labelEn: "Thread",
       },
       {
@@ -104,8 +104,8 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       {
         channel: "bsky",
         isLongForm: false,
-        labelZh: "短帖",
-        labelEn: "Short Post",
+        labelZh: "帖子",
+        labelEn: "Post",
       },
     ],
   },
@@ -118,7 +118,7 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       {
         channel: "threads",
         isLongForm: false,
-        labelZh: "短帖与串推",
+        labelZh: "帖子与串推",
         labelEn: "Post & Thread",
       },
     ],
@@ -176,7 +176,7 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
       {
         channel: "farcaster",
         isLongForm: false,
-        labelZh: "Cast 与连帖",
+        labelZh: "Cast 与串推",
         labelEn: "Cast & Thread",
       },
     ],

@@ -1,12 +1,14 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChannelId,
+  CityCreatorCredit,
   CityDraftSummary,
   CityEntityOption,
   CityEventOption,
   CityIdentitySession,
   CityMaterialItem,
   CityPostedNote,
+  CityWorkKind,
 } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import {
@@ -23,11 +25,22 @@ import {
 import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
-import { type ArchiveAssetTab, AssetGrid } from "./AssetGrid.tsx";
+import {
+  type ArchiveAssetTab,
+  AssetGrid,
+  type CanonicalArchiveAssetTab,
+  matchesArchiveAssetTab,
+  parseArchiveAssetTab,
+} from "./AssetGrid.tsx";
 import { CalendarEventFilter, type DatePreset, matchMaterialDateFilter } from "./CalendarEventFilter.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { ChannelsModal } from "./ChannelsSettingsView.tsx";
-import type { Locale, MessageKey } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  type Locale,
+  type MessageKey,
+  resolveDraftKindLabel,
+} from "./i18n.ts";
 import {
   formatCompactCount,
   PublishedDetailModal,
@@ -40,6 +53,9 @@ export interface LocalDraftListItem {
   readonly sourceRevision?: number;
   readonly edition?: "story" | "manuscript";
   readonly lang?: string;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
   readonly id: string;
   readonly entityId?: string;
   readonly eventId?: string;
@@ -100,8 +116,16 @@ export interface WorkspaceHubProps {
 }
 
 interface UnifiedDraftCardModel {
+  readonly id: string;
   readonly edition?: "story" | "manuscript";
+  readonly origin?: "draft" | "archive-deck";
   readonly lang?: string;
+  readonly workKind?: CityWorkKind;
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
+  readonly deckSections?: readonly unknown[];
+  readonly deckManuscripts?: Readonly<Record<string, unknown>>;
+  readonly articleBlocks?: readonly unknown[];
   readonly key: string;
   readonly source: "local" | "city";
   readonly format: "article" | "short";
@@ -155,6 +179,15 @@ function DraftBlockCard(props: {
   }, [cityHost, visualItem]);
 
   const isShort = card.format === "short";
+  const baseKindLabel = resolveDraftKindLabel(card, locale);
+  const badgeText = isShort
+    ? card.segmentCount > 1
+      ? `${baseKindLabel} · ${card.segmentCount}`
+      : baseKindLabel
+    : card.lang
+      ? `${baseKindLabel} · ${formatDeckLangLabel(card.lang, locale)}`
+      : baseKindLabel;
+  const attribution = formatCreatorAttribution(card, locale, { includeCreditText: false });
 
   return (
     <div
@@ -172,10 +205,7 @@ function DraftBlockCard(props: {
       <div className="zp-draft-card-top">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span className={`zp-draft-kind-pill ${isShort ? "short" : "article"}`}>
-            {card.lang
-              ? formatDeckLangLabel(card.lang, locale)
-              : t(isShort ? "hub.draftShortBadge" : "hub.draftArticleBadge")}
-            {isShort && card.segmentCount > 1 ? ` · ${card.segmentCount}` : ""}
+            {badgeText}
           </span>
           <span className="zp-draft-date">{formatDate(card.updatedAt)}</span>
         </div>
@@ -214,15 +244,20 @@ function DraftBlockCard(props: {
         ) : null}
       </div>
 
-      {card.eventTitle ? (
-        <div className="zp-draft-card-foot">
-          <span className="zp-draft-event-tag">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <rect x="2" y="3" width="12" height="11" rx="2" />
-              <path d="M5 1.5v3M11 1.5v3M2 6.5h12" />
-            </svg>
-            <span>{card.eventTitle}</span>
-          </span>
+      {card.eventTitle || attribution ? (
+        <div className="zp-draft-card-foot" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {attribution ? (
+            <span style={{ fontSize: 12, color: "var(--zp-ink-2)" }}>{attribution}</span>
+          ) : null}
+          {card.eventTitle ? (
+            <span className="zp-draft-event-tag">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <rect x="2" y="3" width="12" height="11" rx="2" />
+                <path d="M5 1.5v3M11 1.5v3M2 6.5h12" />
+              </svg>
+              <span>{card.eventTitle}</span>
+            </span>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -275,7 +310,27 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
   } = props;
 
   const [query, setQuery] = useState("");
-  const [assetTab, setAssetTab] = useState<ArchiveAssetTab>(initialAssetCategory ?? "all");
+  const [assetTab, setAssetTab] = useState<CanonicalArchiveAssetTab>(
+    () => parseArchiveAssetTab(initialAssetCategory) ?? "all",
+  );
+  const selectAssetTab = (next: CanonicalArchiveAssetTab): void => {
+    setAssetTab(next);
+    if (typeof window !== "undefined" && typeof window.history?.replaceState === "function") {
+      try {
+        const url = new URL(window.location.href);
+        if (url.protocol.startsWith("http") || url.protocol === "chrome-extension:") {
+          if (next === "all") {
+            url.searchParams.delete("cat");
+          } else {
+            url.searchParams.set("cat", next);
+          }
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+      } catch {
+        return;
+      }
+    }
+  };
   const [eventFilter, setEventFilter] = useState(initialEventId || "all");
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [selectedDateKey, setSelectedDateKey] = useState<string>("all");
@@ -405,10 +460,14 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         ? truncateLine(rawLines.slice(1).join(" "), 86)
         : truncateLine(d.lead || d.plainText, 86);
       out.push({
+        id: d.sourceDraftId ?? d.id,
         key: `local:${d.id}`,
         source: "local",
         ...(d.edition ? { edition: d.edition } : {}),
         ...(d.lang ? { lang: d.lang } : {}),
+        ...(d.workKind ? { workKind: d.workKind } : {}),
+        ...(d.creator?.length ? { creator: d.creator } : {}),
+        ...(d.creditText ? { creditText: d.creditText } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,
@@ -441,10 +500,18 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
         ? truncateLine(rawLines.slice(1).join(" "), 86)
         : truncateLine(d.lead || d.plainText, 86);
       out.push({
+        id: d.id,
         key: `city:${d.id}`,
         source: "city",
         ...(d.edition ? { edition: d.edition } : {}),
+        ...(d.origin ? { origin: d.origin } : {}),
         ...(d.lang ? { lang: d.lang } : {}),
+        ...(d.workKind ? { workKind: d.workKind } : {}),
+        ...(d.creator?.length ? { creator: d.creator } : {}),
+        ...(d.creditText ? { creditText: d.creditText } : {}),
+        ...(d.deckSections ? { deckSections: d.deckSections } : {}),
+        ...(d.deckManuscripts ? { deckManuscripts: d.deckManuscripts } : {}),
+        ...(d.articleBlocks ? { articleBlocks: d.articleBlocks } : {}),
         format: isShort ? "short" : "article",
         title: displayTitle,
         excerpt: displayExcerpt,
@@ -470,19 +537,14 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
   const materialsForCategory = useMemo(() => {
     return materials.filter((item) => {
-      if (assetTab === "photos" && item.kind !== "image") return false;
-      if (assetTab === "decks" && item.kind !== "deck") return false;
-      if (assetTab === "audio" && item.kind !== "audio" && item.kind !== "video") return false;
-      if (assetTab === "notes" && item.kind !== "text" && item.kind !== "link" && item.kind !== "file") {
-        return false;
-      }
+      if (!matchesArchiveAssetTab(item, assetTab, cityDrafts)) return false;
       if (q) {
         const hay = `${item.title} ${item.excerpt ?? ""} ${item.eventTitle ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [assetTab, materials, q]);
+  }, [assetTab, cityDrafts, materials, q]);
 
   const filteredMaterials = useMemo(() => {
     return [...materialsForCategory]
@@ -902,36 +964,57 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                   <div className="zp-uline-tabs">
                     <button
                       type="button"
+                      data-cat="all"
                       className={`zp-uline-tab ${assetTab === "all" ? "on" : ""}`}
-                      onClick={() => setAssetTab("all")}
+                      onClick={() => selectAssetTab("all")}
                     >
                       {t("hub.catAll")}
                     </button>
                     <button
                       type="button"
+                      data-cat="recaps"
+                      className={`zp-uline-tab ${assetTab === "recaps" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("recaps")}
+                    >
+                      {t("hub.catRecaps")}
+                    </button>
+                    <button
+                      type="button"
+                      data-cat="articles"
+                      className={`zp-uline-tab ${assetTab === "articles" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("articles")}
+                    >
+                      {t("hub.catArticles")}
+                    </button>
+                    <button
+                      type="button"
+                      data-cat="photos"
                       className={`zp-uline-tab ${assetTab === "photos" ? "on" : ""}`}
-                      onClick={() => setAssetTab("photos")}
+                      onClick={() => selectAssetTab("photos")}
                     >
                       {t("hub.catPhotos")}
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${assetTab === "decks" ? "on" : ""}`}
-                      onClick={() => setAssetTab("decks")}
+                      data-cat="replays"
+                      className={`zp-uline-tab ${assetTab === "replays" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("replays")}
                     >
                       {t("hub.catDecks")}
                     </button>
                     <button
                       type="button"
+                      data-cat="audio"
                       className={`zp-uline-tab ${assetTab === "audio" ? "on" : ""}`}
-                      onClick={() => setAssetTab("audio")}
+                      onClick={() => selectAssetTab("audio")}
                     >
                       {t("hub.catAudio")}
                     </button>
                     <button
                       type="button"
-                      className={`zp-uline-tab ${assetTab === "notes" ? "on" : ""}`}
-                      onClick={() => setAssetTab("notes")}
+                      data-cat="text"
+                      className={`zp-uline-tab ${assetTab === "text" ? "on" : ""}`}
+                      onClick={() => selectAssetTab("text")}
                     >
                       {t("hub.catNotes")}
                     </button>
@@ -990,6 +1073,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
       {detailNote ? (
         <PublishedDetailModal
           note={detailNote}
+          cityDrafts={cityDrafts}
           cityHost={session.cityHost}
           usedMaterials={(detailNote.fromRefs ?? [])
             .map((ref) => materialByRef.get(ref))

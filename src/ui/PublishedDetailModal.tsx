@@ -1,10 +1,19 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
+import type { CityDraftSummary, CityMaterialItem, CityPostedNote } from "../contracts/composer.ts";
+import {
+  findMatchingCityDraftForDeck,
+  resolveEffectiveMaterialWorkKind,
+} from "../core/deck-article.ts";
 import { platformToFamilyId } from "../core/entity-scope.ts";
 import { cleanMaterialTitle, PLATFORM_FAMILIES } from "../core/material-usage.ts";
 import { resolveMaterialPreviewUrl } from "../core/pol-bridge.ts";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import type { MessageKey } from "./i18n.ts";
+import {
+  formatCreatorAttribution,
+  type Locale,
+  type MessageKey,
+  resolveMaterialKindMessageKey,
+} from "./i18n.ts";
 
 export function formatCompactCount(n: number): string {
   if (n >= 10_000) return `${(n / 1000).toFixed(1)}k`;
@@ -64,11 +73,12 @@ export function MaterialThumbChip(props: {
 
 function ModalMaterialRowCard(props: {
   readonly item: CityMaterialItem;
+  readonly cityDrafts: readonly CityDraftSummary[];
   readonly cityHost: string;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onClick: () => void;
 }): ReactNode {
-  const { item, cityHost, t, onClick } = props;
+  const { item, cityDrafts, cityHost, t, onClick } = props;
   const [thumb, setThumb] = useState<string | null>(null);
   const title = cleanMaterialTitle(item.title, t("studio.untitled"));
 
@@ -83,18 +93,36 @@ function ModalMaterialRowCard(props: {
     };
   }, [cityHost, item]);
 
-  const kindLabel =
-    item.kind === "deck"
-      ? item.deckPages
-        ? `${t("kind.deck")} · ${item.deckPages}p`
-        : t("kind.deck")
-      : item.kind === "audio"
-        ? t("kind.audio")
-        : item.kind === "video"
-          ? t("kind.video")
-          : item.kind === "image"
-            ? t("hub.catPhotos")
-            : t("kind.text");
+  const locale: Locale = t("lang.toggle") === "EN" ? "zh-Hans" : "en";
+  const matchedDraft = findMatchingCityDraftForDeck(item, cityDrafts);
+  const effectiveWorkKind = resolveEffectiveMaterialWorkKind(item, matchedDraft);
+  const displayKindItem = effectiveWorkKind
+    ? { kind: item.kind, workKind: effectiveWorkKind }
+    : { kind: item.kind };
+  const baseKindLabel = t(resolveMaterialKindMessageKey(displayKindItem));
+  const isReplay = effectiveWorkKind ? effectiveWorkKind === "replay" : item.kind === "deck";
+  const kindLabel = isReplay && item.deckPages ? `${baseKindLabel} · ${item.deckPages}p` : baseKindLabel;
+  const itemAttribution = formatCreatorAttribution(
+    {
+      ...(effectiveWorkKind ? { workKind: effectiveWorkKind } : {}),
+      ...(item.creator ? { creator: item.creator } : {}),
+      ...(item.creditText ? { creditText: item.creditText } : {}),
+    },
+    locale,
+    { includeCreditText: false },
+  );
+  const glyphLabel =
+    effectiveWorkKind === "recap"
+      ? "RECAP"
+      : effectiveWorkKind === "article"
+        ? "ARTICLE"
+        : effectiveWorkKind === "transcript"
+          ? "TRANSCRIPT"
+          : isReplay
+            ? "REPLAY"
+            : item.kind === "audio"
+              ? "AUDIO"
+              : "TEXT";
 
   const dateText = item.at
     ? `${String(new Date(item.at).getMonth() + 1).padStart(2, "0")}/${String(new Date(item.at).getDate()).padStart(2, "0")}`
@@ -124,14 +152,14 @@ function ModalMaterialRowCard(props: {
           />
         ) : (
           <div className={`zp-pub-mat-glyph kind-${item.kind}`}>
-            {item.kind === "deck" ? "SLIDES" : item.kind === "audio" ? "AUDIO" : "NOTE"}
+            {glyphLabel}
           </div>
         )}
       </div>
       <div className="zp-pub-mat-info">
         <div className="zp-pub-mat-title">{title}</div>
         <div className="zp-pub-mat-meta">
-          {[kindLabel, item.eventTitle, dateText].filter(Boolean).join(" · ")}
+          {[kindLabel, itemAttribution, item.eventTitle, dateText].filter(Boolean).join(" · ")}
         </div>
         {item.inlineQuotes?.[0]?.text ? (
           <div className="zp-pub-mat-quote">“{item.inlineQuotes[0].text.slice(0, 72)}”</div>
@@ -145,6 +173,7 @@ function ModalMaterialRowCard(props: {
 
 export interface PublishedDetailModalProps {
   readonly note: CityPostedNote;
+  readonly cityDrafts?: readonly CityDraftSummary[];
   readonly cityHost?: string;
   readonly usedMaterials: readonly CityMaterialItem[];
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
@@ -166,6 +195,7 @@ function formatFullDate(ts: number): string {
 export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNode {
   const {
     note,
+    cityDrafts = [],
     cityHost = "zuchiangmai.com",
     usedMaterials,
     t,
@@ -184,6 +214,8 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
   }, [onClose]);
 
   const echo = note.echo;
+  const locale: Locale = t("lang.toggle") === "EN" ? "zh-Hans" : "en";
+  const noteAttribution = formatCreatorAttribution(note, locale);
 
   return (
     <div className="zp-modal-scrim" onClick={onClose}>
@@ -202,6 +234,9 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 23, fontWeight: 700, margin: 0, lineHeight: 1.32 }}>
               {note.title || t("studio.untitled")}
             </h2>
+            {noteAttribution ? (
+              <div style={{ fontSize: 12.5, color: "var(--zp-ink-3)", marginTop: 4 }}>{noteAttribution}</div>
+            ) : null}
           </div>
           <button type="button" className="zp-connect-close" onClick={onClose} aria-label="Close">
             ✕
@@ -303,6 +338,7 @@ export function PublishedDetailModal(props: PublishedDetailModalProps): ReactNod
                 <ModalMaterialRowCard
                   key={item.id}
                   item={item}
+                  cityDrafts={cityDrafts}
                   cityHost={cityHost}
                   t={t}
                   onClick={() => onInspectMaterial(item, usedMaterials)}
