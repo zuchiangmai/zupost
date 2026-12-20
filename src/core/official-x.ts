@@ -85,7 +85,7 @@ export async function buildXDraft(work: PublishWork, override?: ChannelOverride,
   const delivery = resolveDeliveryForChannel("x-article", work, { ...(override ? { override } : {}), ...(creator ? { creator } : {}) });
   if (delivery.kind !== "article" || !delivery.title.trim()) throw new Error("Select a titled article.");
   const { title, lead, anchoredHtml, inlineFigures } = delivery;
-  if (title.length > 250 || (lead?.length ?? 0) > 2000) throw new Error("Check the title and introduction length.");
+  if (title.length > 250 || (delivery.opening?.lead.length ?? lead?.length ?? 0) > 2000) throw new Error("Check the title and introduction length.");
   const source = work.kind === "article" ? work : work.kind === "short" ? work.pairedArticle : undefined;
   const raw = override?.bodyHtml ?? source?.cleanHtml ?? "";
   for (const match of raw.matchAll(/<([a-z][a-z0-9:-]*)\b/gi)) {

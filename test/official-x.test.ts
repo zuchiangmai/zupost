@@ -167,16 +167,27 @@ test("unplaced images and conflicting local references cannot silently disappear
   );
 });
 
-test("X recap keeps a separate introduction and the original image positions after the opening", async () => {
-  const article = await buildXDraft({ ...work, workKind: "recap", subtitle: "A closer look" }, undefined, [
+test("X recap puts the subtitle ahead of the intro without repeating the dedicated cover", async () => {
+  const recap = {
+    ...work, workKind: "recap" as const, subtitle: "A closer look",
+    figures: [
+      { asset: image, blockIndex: 0 },
+      { asset: { ...image, cid: "diagram" }, blockIndex: 1, caption: "Diagram" },
+    ],
+  };
+  const article = await buildXDraft(recap, undefined, [
     { name: "Alice", role: "Speaker" },
     { name: "Someone else", role: "Editor" },
   ]);
   assert.equal(article.title, work.title);
-  assert.equal(article.lead, work.lead);
+  assert.equal(article.lead, undefined);
   assert.equal(article.cover?.cid, "img");
   assert.deepEqual(
     article.blocks.map((b) => b.kind === "image" ? b.caption : b.text),
-    ["A closer look", "Based on remarks by Alice.", "Original", "A", "B", "One", "Two", "C"],
+    ["A closer look", work.lead, "Based on remarks by Alice.", "Original", "One", "Diagram", "Two"],
   );
+  await assert.rejects(buildXDraft({ ...recap, lead: "x".repeat(2001) }), /introduction length/);
+  const without = await buildXDraft({ ...recap, subtitle: "" });
+  assert.equal(without.lead, work.lead);
+  assert.ok(!JSON.stringify(without.blocks).includes(work.lead));
 });

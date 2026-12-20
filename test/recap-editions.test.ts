@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
-import { getComposerAdapter } from "../src/adapters/registry.ts";
+import { getComposerAdapter, verifySavedXArticle } from "../src/adapters/registry.ts";
+import type { XArticleCheck } from "../src/adapters/inject-types.ts";
 import type { ArticleWork, PublishJob } from "../src/contracts/composer.ts";
 import { parseDraft } from "../src/core/city-bridge-parser.ts";
 import { cityArticleContent } from "../src/core/city-article.ts";
@@ -200,4 +201,38 @@ test("only unambiguous people with speaking roles appear in a recap", () => {
     { did: "did:zu:private", role: "Speaker" },
     { name: "Other" },
   ]), ["Alice", "Bob", "Carol"]);
+});
+
+test("X draft readback expects subtitle, lead and source in order with no inline copy of the cover", async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  const draftUrl = "https://x.com/compose/articles/edit/9876";
+  const target = { id: "x", channel: "x-article", expectedHandle: "alice" } as const;
+  const checks: XArticleCheck[] = [];
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      scripting: {
+        executeScript: async ({ args }: { args: [XArticleCheck] }) => {
+          checks.push(args[0]);
+          return [{ result: { ok: true, draftUrl, activeHandle: "alice", article: {} } }];
+        },
+      },
+    },
+  });
+  try {
+    await verifySavedXArticle(1, draftUrl, {
+      jobId: "job", origin: "extension", cityHost: "example.com", authorDid: "did:zu:alice",
+      entityId: "city", draftId: "drawing", workKind: "recap", contentCid: "abc", targets: [target],
+      work: { ...work, figures: [{ asset: cover, blockIndex: 0 }] }, creator,
+    }, target, undefined);
+    assert.equal(checks[0]?.title, title);
+    assert.equal(checks[0]?.cover, true);
+    assert.deepEqual(checks[0]?.figures, []);
+    assert.equal(checks[0]?.html,
+      "<p><em>" + subtitle + "</em></p><p>" + lead + "</p><p><em>Based on remarks by Alice.</em></p>" + work.cleanHtml,
+    );
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "chrome", saved);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  }
 });

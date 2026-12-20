@@ -496,10 +496,10 @@ export function buildArticlePayload(
     body: visible, creator: recap.creator,
   }) : undefined;
   const subtitle = recap?.channel === "substack" ? opening?.subtitle : undefined;
-  const separateLead = opening ? recap?.channel === "x-article" && opening.lead : lead;
+  const separateLead = opening ? recap?.channel === "x-article" && !opening.subtitle && opening.lead : lead;
   const prefix = [];
   if (opening?.subtitle && !subtitle) prefix.push({ text: opening.subtitle, italic: true });
-  if (opening?.lead && recap?.channel !== "x-article") prefix.push({ text: opening.lead, italic: false });
+  if (opening?.lead && !separateLead) prefix.push({ text: opening.lead, italic: false });
   if (opening?.source) prefix.push({ text: opening.source, italic: true });
   const sanitizedHtml = prefix.map(({ text, italic }) =>
     italic ? "<p><em>" + escapeHtmlText(text) + "</em></p>" : "<p>" + escapeHtmlText(text) + "</p>",
@@ -511,7 +511,7 @@ export function buildArticlePayload(
   const allAssets: AssetRef[] = cover ? [cover] : [];
   for (const fig of work.figures) {
     const [asset, ...gallery] = [fig.asset, ...(fig.gallery ?? [])].filter(
-      (image) => !excluded.has(image.cid) && image.cid !== inlineCover?.cid,
+      (image) => !excluded.has(image.cid) && (!recap || image.cid !== cover?.cid),
     );
     if (!asset) continue;
     orderedFigures.push({

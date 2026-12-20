@@ -809,9 +809,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             ) : null}
 
             <h1 className="zp-ap-h1">{focusOverride?.title || draftTitle || t("studio.untitled")}</h1>
-            {focusChannel === "x-article" && lead ? <p className="zp-ap-lead">{lead}</p> : null}
             {subtitle ? <p className="zp-ap-lead"><em>{subtitle}</em></p> : null}
-            {focusChannel !== "x-article" && lead ? <p className="zp-ap-lead">{lead}</p> : null}
+            {lead ? <p className="zp-ap-lead">{lead}</p> : null}
             {opening?.source ? <p><em>{opening.source}</em></p> : null}
 
             <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: visibleHtml }} />
