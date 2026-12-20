@@ -19,6 +19,7 @@ import {
   isRunFinished,
   isTargetDone,
   pendingArticle,
+  targetArticleUrl,
   workTitle,
 } from "../core/delivery-run.ts";
 import {
@@ -39,6 +40,7 @@ import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clip
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { progressText, targetName, waitText } from "./delivery-text.ts";
+import { draftEvidence, reviewCounts } from "./panel-status.ts";
 import { useLocale } from "./i18n.ts";
 
 export function SidePanelApp(): ReactNode {
@@ -55,16 +57,21 @@ export function SidePanelApp(): ReactNode {
     loadConnectedAccounts().map((a) => a.id),
   );
   const [preparingQuick, setPreparingQuick] = useState(false);
-  const [materialCount, setMaterialCount] = useState<number>(0);
+  const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState<DeliveryTargetRef>();
+  const [offline, setOffline] = useState(() => navigator.onLine === false);
+  const requestId = useRef(0);
   const [cityConnected, setCityConnected] = useState(false);
   const [copiedId, setCopiedId] = useState<string>("");
   const [syncNotice, setSyncNotice] = useState<string>("");
 
-  const refresh = async (): Promise<void> => {
+  const fetchPanel = async (): Promise<void> => {
+    const id = ++requestId.current;
     const [nextRuns, city] = await Promise.all([
       requestDeliveries({ type: "GET_DELIVERIES" }),
       fetchCityBridgeState(),
     ]);
+    if (id !== requestId.current) return;
     if (nextRuns) {
       setRuns(nextRuns.filter((item) => canAccessDelivery(item.job, city.bundle.session)));
     }
@@ -75,17 +82,32 @@ export function SidePanelApp(): ReactNode {
       void consumeStudioHandoff(city.handoff.handoffId);
     }
     setAccounts(loadConnectedAccounts());
-    setMaterialCount(city.bundle.materials.length);
     setCityConnected(city.connected);
   };
 
+  const refresh = async (): Promise<void> => {
+    try {
+      await fetchPanel();
+    } catch {
+      setSyncNotice(t("sp.syncError"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
+    const connectivity = () => {
+      setOffline(navigator.onLine === false);
+      if (navigator.onLine) void refresh();
+    };
+    window.addEventListener("online", connectivity);
+    window.addEventListener("offline", connectivity);
     void refresh();
     const unsub = subscribeCityBridgeUpdates((bundle) => {
+      ++requestId.current;
       setRuns((prev) => prev.filter((item) => canAccessDelivery(item.job, bundle.session)));
       setCitySession(bundle.session);
       setCityDrafts(bundle.drafts);
-      setMaterialCount(bundle.materials.length);
       setCityConnected(Boolean(bundle.session.viewerDid));
       setSyncNotice("");
     });
@@ -109,6 +131,8 @@ export function SidePanelApp(): ReactNode {
       void refresh();
     }, 2500);
     return () => {
+      window.removeEventListener("online", connectivity);
+      window.removeEventListener("offline", connectivity);
       unsub();
       unsubHandoff();
       unsubSessions();
@@ -119,12 +143,30 @@ export function SidePanelApp(): ReactNode {
     };
   }, []);
 
+  const acceptRuns = (items: readonly ActiveDeliveryRun[]) => {
+    ++requestId.current;
+    setRuns(items.filter((item) => canAccessDelivery(item.job, citySession)));
+  };
+
   const update = async (req: ExtensionRequest): Promise<void> => {
-    const res = await sendExtensionRequest(req);
-    if (res.ok && "runs" in res) {
-      setRuns(res.runs);
-    } else if (!res.ok) {
-      setSyncNotice(res.error);
+    setSyncNotice("");
+    try {
+      const res = await sendExtensionRequest(req);
+      if (res.ok && "runs" in res) acceptRuns(res.runs);
+      else if (!res.ok) setSyncNotice(res.error);
+    } catch {
+      setSyncNotice(t("sp.syncError"));
+    }
+  };
+
+  const review = async (ref: DeliveryTargetRef, capture: boolean): Promise<void> => {
+    if (checking || offline) return;
+    setChecking(ref);
+    setPickedTarget(ref);
+    try {
+      await update({ type: capture ? "INSPECT_TARGET_TAB" : "FOCUS_TARGET_TAB", ref });
+    } finally {
+      setChecking(undefined);
     }
   };
 
@@ -169,7 +211,6 @@ export function SidePanelApp(): ReactNode {
       setFocusedDraftId(res.handoff.draftId);
       void consumeStudioHandoff(res.handoff.handoffId);
     }
-    setMaterialCount(res.bundle.materials.length);
     setCityConnected(res.connected);
     setSyncNotice(
       res.connected
@@ -225,7 +266,7 @@ export function SidePanelApp(): ReactNode {
     setSelectedAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
   const startQuickPrepare = async (): Promise<void> => {
-    if (!quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
+    if (offline || !quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
     setPreparingQuick(true);
     setSyncNotice("");
     try {
@@ -250,7 +291,7 @@ export function SidePanelApp(): ReactNode {
         setSyncNotice(res.error);
         return;
       }
-      setRuns(res.runs);
+      acceptRuns(res.runs);
       setPickedRunId(job.jobId);
     } catch (err) {
       setSyncNotice(err instanceof Error ? err.message : t("dist.prepareFailed"));
@@ -268,20 +309,23 @@ export function SidePanelApp(): ReactNode {
     ?? visibleRuns.at(-1);
   const targets = run?.job.targets ?? [];
   const refOf = (targetId: string): DeliveryTargetRef => ({ runId: run?.job.jobId ?? "", targetId });
-  const publishedTargets = targets.filter((target) => run?.states[target.id]?.state === "published");
-  const finishedCount = targets.filter((target) => isTargetDone(run?.states[target.id])).length;
-  const stoppedTargets = targets.filter((target) => run?.states[target.id]?.state === "stopped");
-  const current = run ? currentTarget(run, pickedTarget) : undefined;
-  const next = current && run?.states[current.id]?.state !== "stopped" ? current : undefined;
-  const nextState = next ? run?.states[next.id] : undefined;
-  const saveWait = run && next && nextState?.state === "draft-ready" ? articleSaveWait(runs, run, next) : undefined;
-  const interrupted = run?.paused ? pendingArticle(run) : undefined;
-  const waitingTargets = targets.filter(
-    (target) =>
-      target.id !== next?.id && !isTargetDone(run?.states[target.id]) && run?.states[target.id]?.state !== "stopped",
+  const counts = reviewCounts(targets, run?.states ?? {}, (target) =>
+    Boolean(offline || run?.paused || (run && articleSaveWait(runs, run, target))),
   );
-  const allDone = Boolean(run && isRunFinished(run) && publishedTargets.length > 0);
-  const publishedUrls = publishedTargets
+  const current = run ? currentTarget(run, pickedTarget) : undefined;
+  const interrupted = run?.paused ? pendingArticle(run) : undefined;
+  const allDone = Boolean(run && isRunFinished(run) && counts.published > 0);
+  const skipAction = (target: DeliveryTarget) => (
+    <details className="zp-sp-options">
+      <summary>{t("sp.skipChannel")}</summary>
+      <div>{t("sp.skipWarning")}</div>
+      <button type="button" className="zp-link-btn clay" disabled={!!checking}
+        onClick={() => void update({ type: "SKIP_TARGET", ref: refOf(target.id) })}>
+        {t("sp.skipChannel")}
+      </button>
+    </details>
+  );
+  const publishedUrls = targets
     .map((target) => {
       const st = run?.states[target.id];
       return st?.state === "published" ? st.publishedUrl : "";
@@ -316,363 +360,197 @@ export function SidePanelApp(): ReactNode {
         </div>
       </div>
 
-      {!cityConnected ? (
-        <div className="zp-sp-focus-card" style={{ marginTop: 8 }}>
-          <div style={{ fontSize: 14, fontWeight: 680, marginBottom: 6 }}>{t("city.connect")}</div>
-          <div style={{ fontSize: 13, color: "var(--zp-ink-2)", marginBottom: 14 }}>
-            {syncNotice || t("hub.emptyAssetsDisconnected")}
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="zp-cta" style={{ flex: 1 }} onClick={() => void handleConnectCity()}>
-              {t("city.connect")}
-            </button>
-            <button type="button" className="zp-ghost" onClick={() => void handleRefreshCity()}>
-              {t("city.sync")}
-            </button>
-          </div>
+      {offline && <div role="status" className="zp-sp-warning">{t("sp.offline")}</div>}
+      {loading ? (
+        <div role="status" className="zp-sp-progress">{t("sp.loading")}</div>
+      ) : cityConnected ? (
+        <div className="zp-sp-done-row">
+          <strong>{citySession.activeEntityName}</strong>
+          <button type="button" className="zp-link-btn" disabled={offline} onClick={() => void handleRefreshCity()}>
+            {t("city.sync")}
+          </button>
         </div>
       ) : (
-        <div className="zp-sp-done-row">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
-            <span className="zp-live-dot" aria-hidden="true" />
-            {citySession.activeEntityName} · {materialCount}
-          </span>
-          <button
-            type="button"
-            className="zp-link-btn"
-            style={{ minHeight: 32, padding: "0 4px" }}
-            onClick={() => void handleRefreshCity()}
-          >
+        <div className="zp-sp-actions">
+          <button type="button" className="zp-ghost on" disabled={offline} onClick={() => void handleConnectCity()}>
+            {t("city.connect")}
+          </button>
+          <button type="button" className="zp-link-btn" disabled={offline} onClick={() => void handleRefreshCity()}>
             {t("city.sync")}
           </button>
         </div>
       )}
 
-      {cityConnected && syncNotice ? (
-        <div
-          role="status"
-          className="zp-sp-notice"
-          style={{
-            marginTop: 8,
-            padding: "8px 11px",
-            borderRadius: 10,
-            background: "var(--zp-surface)",
-            color: "var(--zp-ink-2)",
-            fontSize: 12.5,
-            lineHeight: 1.45,
-          }}
-        >
-          {syncNotice}
-        </div>
-      ) : null}
+      {syncNotice && <div role="status" className="zp-sp-notice">{syncNotice}</div>}
 
-      {run && (openRuns.length > 0 || allDone) ? (
-        <div>
-          {visibleRuns.map((item) => {
-            const picked = item === run;
-            const done = item.job.targets.filter((target) => isTargetDone(item.states[target.id]) ||
-              (target.channel === "x-article" && item.states[target.id]?.state === "draft-ready")).length;
-            return (
-              <button
-                key={item.job.jobId}
-                type="button"
-                className={`zp-sp-run-row ${picked ? "on" : ""}`}
-                aria-pressed={picked}
-                onClick={() => setPickedRunId(item.job.jobId)}
-              >
-                <span className="zp-sp-run-title">{workTitle(item.job.work) || t("studio.untitled")}</span>
-                <span>
-                  {done} / {item.job.targets.length}
-                </span>
-              </button>
-            );
-          })}
-
-          {publishedTargets.map((target) => {
-            const st = run.states[target.id];
-            return (
-              <div key={target.id} className="zp-sp-done-row">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 7, color: "var(--zp-ok)", fontWeight: 620 }}>
-                  <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
-                  <span>{t("sp.doneLine", { name: targetName(target) })}</span>
-                </span>
-                {st?.state === "published" ? (
-                  <a
-                    href={st.publishedUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ fontSize: 12.5, color: "var(--zp-ink-3)" }}
-                  >
-                    {t("sp.syncedMeta")}
-                  </a>
-                ) : null}
-              </div>
-            );
-          })}
-
-          {run.paused ? (
+      {loading ? null : run && (openRuns.length > 0 || allDone) ? (
+        <section key={run.job.jobId}>
+          {visibleRuns.length === 1 ? (
+            <h1 className="zp-sp-title">{workTitle(run.job.work) || t("studio.untitled")}</h1>
+          ) : (
+            <select className="zp-pset-select zp-sp-switch" aria-label={t("sp.quickHead")} value={run.job.jobId}
+              onChange={(event) => setPickedRunId(event.target.value)}>
+              {visibleRuns.map((item) => (
+                <option key={item.job.jobId} value={item.job.jobId}>
+                  {workTitle(item.job.work) || t("studio.untitled")}
+                  {pendingArticle(item) ? " · " + t("sp.needsReview") : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="zp-sp-progress" role="status" aria-atomic="true">
+            {!allDone && <span>{t("sp.readyCount", { count: counts.ready, total: targets.length })}</span>}
+            <span>{t("sp.sentCount", { count: counts.published, total: targets.length })}</span>
+            {counts.skipped > 0 && <span>{t("sp.skippedCount", { count: counts.skipped })}</span>}
+          </div>
+          {run.paused && (
             <div className="zp-sp-focus-card">
               {t("dist.paused")}
               {interrupted && (
                 <div>
                   <p>{t("dist.saveInterrupted", { name: targetName(interrupted) })}</p>
-                  <button
-                    type="button"
-                    className="zp-link-btn"
-                    onClick={() => void update({ type: "SKIP_TARGET", ref: refOf(interrupted.id) })}
-                  >
-                    {t("sp.skipChannel")}
-                  </button>
+                  {skipAction(interrupted)}
                 </div>
               )}
             </div>
-          ) : allDone ? (
-            <div className="zp-sp-focus-card">
-              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-ok)", marginBottom: 6 }}>
-                {t("dist.doneKicker")}
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 14 }}>{t("sp.allDoneTitle")}</div>
-              <button
-                type="button"
-                className="zp-cta"
-                style={{ width: "100%" }}
-                onClick={() => void copyText("all", publishedUrls.join("\n"))}
-              >
-                {copiedId === "all" ? t("sp.copied") : t("dist.copyAllLinks")}
-              </button>
-            </div>
-          ) : next ? (
-            <div className="zp-sp-focus-card">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                <ChannelBrandIcon familyOrChannel={next.channel} size="sm" />
-                <span style={{ fontSize: 12, fontWeight: 650, color: "var(--zp-accent)" }}>
-                  {t("sp.nextLabel", { cur: targets.indexOf(next) + 1, total: targets.length })}
-                </span>
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 6 }}>
-                {nextState?.state === "draft-ready"
-                  ? t(next.channel === "x-article" ? "dist.savedArticleTitle" : "sp.nextTitle", { name: targetName(next) })
-                  : nextState?.state === "running"
-                    ? t("dist.runFillingTitle", { name: targetName(next) })
-                    : t("dist.runQueuedTitle", { name: targetName(next) })}
-              </div>
-              <div style={{ fontSize: 13.5, color: "var(--zp-ink-2)", marginBottom: 16 }}>
-                {nextState?.state === "draft-ready"
-                  ? saveWait ? waitText(saveWait, t) : t("sp.nextDesc")
-                  : nextState?.state === "queued"
-                    ? waitText(nextState.waitingOn, t)
-                    : nextState?.state === "running" ? progressText(next, nextState, t) : null}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {nextState?.state === "draft-ready" ? (
-                  <>
-                    {nextState.inspection ? (
-                      <div
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: 10,
-                          background: "var(--zp-bg-2, rgba(0,0,0,0.04))",
-                          fontSize: 12,
-                          color: "var(--zp-ink-2)",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 6,
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                          <span>
-                            {t("sp.auditSummary", {
-                              chars: nextState.inspection.domAudit.bodyChars,
-                              images: nextState.inspection.domAudit.imageCount,
-                            })}
-                          </span>
-                          <button
-                            type="button"
-                            className="zp-link-btn"
-                            style={{ minHeight: 24, padding: "0 4px", fontSize: 11.5 }}
-                            onClick={() => void update({ type: "INSPECT_TARGET_TAB", ref: refOf(next.id) })}
-                          >
-                            {t("sp.recheckTab")}
-                          </button>
-                        </div>
-                        {nextState.inspection.domAudit.warningText ? (
-                          <div role="alert" style={{ color: "var(--zp-clay, #b45309)", fontWeight: 600 }}>
-                            {nextState.inspection.domAudit.warningText}
-                          </div>
-                        ) : null}
-                        {nextState.inspection.screenshotDataUrl ? (
-                          <img
-                            src={nextState.inspection.screenshotDataUrl}
-                            alt={targetName(next)}
-                            style={{ width: "100%", borderRadius: 8, maxHeight: 150, objectFit: "cover" }}
-                          />
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="zp-cta"
-                      style={{ width: "100%" }}
-                      disabled={Boolean(saveWait)}
-                      onClick={() => void update({ type: "FOCUS_TARGET_TAB", ref: refOf(next.id) })}
-                    >
-                      {t("sp.openTab", { name: targetName(next) })}
-                    </button>
-                    <PublicationConfirmation
-                      key={run.job.jobId + next.id}
-                      compact
-                      t={t}
-                      targetRef={refOf(next.id)}
-                      last={finishedCount + 1 >= targets.length}
-                      onConfirmed={setRuns}
-                    />
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  className="zp-link-btn"
-                  style={{ width: "100%" }}
-                  onClick={() => void copyDraft(`draft-${next.id}`, next)}
-                >
-                  {copiedId === `draft-${next.id}` ? t("sp.copied") : t("dist.copyFallback")}
-                </button>
-                <button
-                  type="button"
-                  className="zp-link-btn"
-                  style={{ width: "100%" }}
-                  onClick={() => void update({ type: "SKIP_TARGET", ref: refOf(next.id) })}
-                >
-                  {t("sp.skipChannel")}
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {!run.paused && waitingTargets.map((target) => {
-            const st = run.states[target.id];
-            return (
-              <div key={target.id} className="zp-sp-muted-row">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 620 }}>
-                  <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
-                  <span>{targetName(target)}</span>
-                </span>
-                {st?.state === "draft-ready" ? (
-                  <button
-                    type="button"
-                    className="zp-link-btn accent"
-                    disabled={Boolean(articleSaveWait(runs, run, target))}
-                    aria-label={t("sp.openTab", { name: targetName(target) })}
-                    onClick={() => {
-                      const ref = refOf(target.id);
-                      setPickedTarget(ref);
-                      void update({ type: "FOCUS_TARGET_TAB", ref });
-                    }}
-                  >
-                    {t(target.channel === "x-article" ? "dist.savedArticle" : "dist.statusReady")} ↗
-                  </button>
-                ) : (
-                  <span>
-                    {st?.state === "queued" ? waitText(st.waitingOn, t)
-                      : st?.state === "running" ? progressText(target, st, t) : ""}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-
-          {!run.paused && stoppedTargets.map((target) => {
-            const st = run.states[target.id];
-            const isMismatch = st?.state === "stopped" && st.code === "account-mismatch";
-            const retry = (ignoreExpectedHandle: boolean): void => {
-              void requestChannelHostPermissions([target.channel]).then((granted) => {
-                if (!granted) return;
-                return update({
-                  type: "RETRY_TARGET",
-                  ref: refOf(target.id),
-                  ...(ignoreExpectedHandle ? { ignoreExpectedHandle } : {}),
-                });
-              });
-            };
-            return (
-              <div
-                key={target.id}
-                className="zp-sp-muted-row"
-                style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 620 }}>
-                  <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
-                  <span>{targetName(target)}</span>
-                </div>
-                {st?.state === "stopped" ? (
-                  <div style={{ fontSize: 12, color: "var(--zp-ink-3)", lineHeight: 1.4 }}>
-                    {st.code === "tab-closed" ? t("dist.tabClosed") : st.detail}
-                  </div>
-                ) : null}
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  {!run.job.automatic && <button type="button" className="zp-link-btn accent" onClick={() => retry(false)}>
-                    {t("sp.retry")}
-                  </button>}
-                  {isMismatch && !run.job.automatic ? (
-                    <>
-                      {target.channel !== "x-article" && <button type="button" className="zp-link-btn" onClick={() => retry(true)}>
-                        {t("sp.useCurrentAccount")}
-                      </button>}
-                      <button
-                        type="button"
-                        className="zp-link-btn"
-                        onClick={() =>
-                          void openChannelBrowserTab(
-                            FAMILY_SWITCH_URLS[familyOfChannel(target.channel)] ?? "https://x.com/home",
-                          )
-                        }
-                      >
-                        {t("sp.switchInX")}
+          )}
+          <ul className="zp-sp-list">
+            {targets.map((target) => {
+              const name = targetName(target);
+              const ref = refOf(target.id);
+              const st = run.states[target.id];
+              const selected = target === current && !run.paused;
+              const ready = st?.state === "draft-ready";
+              const inspection = ready ? st.inspection : undefined;
+              const evidence = ready ? draftEvidence(target, st) : undefined;
+              const blocking = ready ? articleSaveWait(runs, run, target) : undefined;
+              const opening = checking?.runId === ref.runId && checking.targetId === target.id;
+              const mismatch = st?.state === "stopped" && st.code === "account-mismatch";
+              const interruptedSave = st?.state === "stopped" && st.code === "save-pending";
+              const needsCheck = st?.state === "stopped" || evidence === "sp.needsReview";
+              const unavailable = Boolean(checking || blocking || offline);
+              const retry = async (ignoreExpectedHandle: boolean): Promise<void> => {
+                if (!await requestChannelHostPermissions([target.channel])) {
+                  setSyncNotice(t("dist.permDeclined"));
+                  return;
+                }
+                await update({ type: "RETRY_TARGET", ref, ...(ignoreExpectedHandle ? { ignoreExpectedHandle } : {}) });
+              };
+              const status = opening && target.channel === "x-article" ? t("sp.checking")
+                : st?.state === "running" ? progressText(target, st, t)
+                : st?.state === "queued" ? waitText(st.waitingOn, t)
+                : st?.state === "published" ? t("sp.published")
+                : st?.state === "skipped" ? t("sp.skipped")
+                : interruptedSave ? t("sp.blockedSave")
+                : blocking ? t("sp.blocked", { account: blocking.handle ? "@" + blocking.handle : "X" })
+                : t(evidence ?? "sp.needsReview");
+              return (
+                <li key={target.id} className={selected ? "zp-sp-task zp-sp-focus-card" : "zp-sp-task"}>
+                  <div className="zp-sp-account">
+                    <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
+                    <div className="zp-sp-identity">
+                      <strong>{name}</strong>
+                      <span role="status" className={needsCheck || blocking ? "warn" : st?.state === "published" ? "done" : ""}>
+                        {status}
+                      </span>
+                    </div>
+                    {!run.paused && ready && !run.job.automatic && (
+                      <button type="button" className={selected ? "zp-cta" : "zp-ghost on"}
+                        data-review={target.id} aria-label={opening ? t("sp.opening") + " " + name : t("sp.openTab", { name })}
+                        aria-disabled={unavailable} aria-busy={opening}
+                        onClick={() => { if (!unavailable) void review(ref, false); }}>
+                        {opening ? t("sp.opening") : t("sp.review")}
+                        <span className="zp-sp-sr">{name}</span>
                       </button>
+                    )}
+                    {st?.state === "published" && (
+                      <a className="zp-sp-link" href={st.publishedUrl} target="_blank" rel="noopener noreferrer">
+                        {t("sp.syncedMeta")}
+                      </a>
+                    )}
+                  </div>
+                  {!run.paused && inspection?.domAudit.warningText && (
+                    <div role="alert" className="zp-sp-warning">{inspection.domAudit.warningText}</div>
+                  )}
+                  {!run.paused && selected && inspection && (
+                    <div className="zp-sp-preview">
+                      <span>{t("sp.auditSummary", { chars: inspection.domAudit.bodyChars, images: inspection.domAudit.imageCount })}</span>
+                      {!run.job.automatic && (
+                        <button type="button" className="zp-link-btn accent" disabled={unavailable}
+                          onClick={() => void review(ref, true)}>
+                          {t("sp.recheckTab")}
+                        </button>
+                      )}
+                      {inspection.screenshotDataUrl && <img src={inspection.screenshotDataUrl} alt={name} />}
+                    </div>
+                  )}
+                  {!run.paused && st?.state === "stopped" && (
+                    <>
+                      <div role="alert" className="zp-sp-warning">
+                        {st.code === "tab-closed" ? t("dist.tabClosed") : st.detail}
+                      </div>
+                      <div className="zp-sp-actions">
+                        {interruptedSave && !targetArticleUrl(target, st) && (
+                          <button type="button" className="zp-link-btn accent"
+                            onClick={() => void openChannelBrowserTab("https://x.com/compose/articles")}>
+                            {t("dist.xInspect")}
+                          </button>
+                        )}
+                        {!run.job.automatic && <button type="button" className="zp-link-btn accent"
+                          disabled={offline || !!checking} onClick={() => void retry(false)}>
+                          {t("sp.retry")}
+                        </button>}
+                        {mismatch && !run.job.automatic && (
+                          <>
+                            <button type="button" className="zp-link-btn" onClick={() =>
+                              void openChannelBrowserTab(FAMILY_SWITCH_URLS[familyOfChannel(target.channel)] ?? "https://x.com/home")}>
+                              {t("sp.switchInX")}
+                            </button>
+                            {target.channel !== "x-article" && <button type="button" className="zp-link-btn"
+                              disabled={offline || !!checking} onClick={() => void retry(true)}>
+                              {t("sp.useCurrentAccount")}
+                            </button>}
+                          </>
+                        )}
+                      </div>
                     </>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="zp-link-btn"
-                    onClick={() => void update({ type: "SKIP_TARGET", ref: refOf(target.id) })}
-                  >
-                    {t("sp.skipChannel")}
-                  </button>
-                  <button
-                    type="button"
-                    className="zp-link-btn"
-                    onClick={() => void copyDraft(`stopped-${target.id}`, target)}
-                  >
-                    {copiedId === `stopped-${target.id}` ? t("sp.copied") : t("dist.copyFallback")}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {publishedUrls.length > 0 && !allDone ? (
-            <div className="zp-sp-muted-row">
-              <span>{t("sp.linksCount", { count: publishedUrls.length })}</span>
-              <button
-                type="button"
-                className="zp-link-btn accent"
-                onClick={() => void copyText("part", publishedUrls.join("\n"))}
-              >
-                {copiedId === "part" ? t("sp.copied") : t("sp.copyAll")}
-              </button>
-            </div>
-          ) : null}
-
-          {!allDone ? (
-            <button
-              type="button"
-              className="zp-link-btn"
-              style={{ width: "100%", marginTop: 10 }}
-              onClick={() => void update({ type: "END_DELIVERY", runId: run.job.jobId })}
-            >
-              {t("sp.endRun")}
+                  )}
+                  {!run.paused && !isTargetDone(st) && (selected || st?.state === "stopped") && (
+                    <details className="zp-sp-options">
+                      <summary aria-label={t("sp.more") + " · " + name}>{t("sp.more")}</summary>
+                      {ready && (
+                        <PublicationConfirmation compact t={t} targetRef={ref}
+                          last={counts.published + counts.skipped + 1 >= targets.length}
+                          onConfirmed={acceptRuns} />
+                      )}
+                      <button type="button" className="zp-link-btn" onClick={() => void copyDraft(ref.runId + target.id, target)}>
+                        {copiedId === ref.runId + target.id ? t("sp.copied") : t("sp.copy")}
+                      </button>
+                      {skipAction(target)}
+                    </details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {publishedUrls.length > 0 && (
+            <button type="button" className={allDone ? "zp-cta" : "zp-link-btn accent"}
+              onClick={() => void copyText("links", publishedUrls.join("\n"))}>
+              {copiedId === "links" ? t("sp.copied") : t("dist.copyAllLinks")}
             </button>
-          ) : null}
-        </div>
+          )}
+          {!allDone && (
+            <details className="zp-sp-options">
+              <summary>{t("sp.manage")}</summary>
+              <div>{t("sp.endWarning")}</div>
+              <button type="button" className="zp-link-btn clay" disabled={!!checking}
+                onClick={() => void update({ type: "END_DELIVERY", runId: run.job.jobId })}>
+                {t("sp.endRun")}
+              </button>
+            </details>
+          )}
+        </section>
+
       ) : liveRuns.length !== runs.length ? (
         <div className="zp-sp-focus-card">
           <button className="zp-link-btn accent" type="button"
@@ -693,6 +571,7 @@ export function SidePanelApp(): ReactNode {
           </div>
           {importableDrafts.length > 0 ? (
             <select
+              aria-label={t("sp.quickHead")}
               className="zp-pset-select"
               style={{ width: "100%", marginBottom: 10 }}
               value={focusedDraftId}
@@ -720,11 +599,10 @@ export function SidePanelApp(): ReactNode {
           <div style={{ fontSize: 11.5, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 4 }}>
             {t("sp.quickHead")}
           </div>
-          <div style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 10 }}>
-            {quickDraft.title || t("studio.untitled")}
-          </div>
+          {importableDrafts.length === 1 && <h1 className="zp-sp-title">{quickDraft.title || t("studio.untitled")}</h1>}
           {importableDrafts.length > 1 ? (
             <select
+              aria-label={t("sp.quickHead")}
               className="zp-pset-select"
               style={{ width: "100%", marginBottom: 10 }}
               value={quickDraft.id}
@@ -778,7 +656,7 @@ export function SidePanelApp(): ReactNode {
                 type="button"
                 className="zp-cta"
                 style={{ width: "100%", marginTop: 4 }}
-                disabled={pickedQuickAccounts.length === 0 || preparingQuick}
+                disabled={offline || pickedQuickAccounts.length === 0 || preparingQuick}
                 onClick={() => void startQuickPrepare()}
               >
                 {preparingQuick

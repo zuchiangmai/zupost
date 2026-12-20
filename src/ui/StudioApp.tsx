@@ -868,15 +868,20 @@ export function StudioApp(): ReactNode {
 
   const attachMaterialAsset = useCallback(
     async (item: CityMaterialItem, asCover: boolean): Promise<void> => {
+      const generation = draftGeneration.current;
+      const preview = item.kind === "image" && item.asset
+        ? await resolveMaterialPreviewUrl(item, 640, citySession.cityHost).catch(() => null)
+        : null;
+      if (generation !== draftGeneration.current) return;
+      if (item.kind === "image" && (!item.asset || !preview)) {
+        showToast(t("studio.photoUnavailable"));
+        return;
+      }
       setSourceRefs((prev) => (prev.includes(item.ref) ? prev : [...prev, item.ref]));
       if (item.eventId) {
         setActiveEventId((prev) => prev || item.eventId || "");
       }
       if (item.kind === "image" && item.asset) {
-        const generation = draftGeneration.current;
-        const preview =
-          (await resolveMaterialPreviewUrl(item, 640, citySession.cityHost)) ?? undefined;
-        if (generation !== draftGeneration.current) return;
         const entry: AttachedMediaItem = {
           asset: { ...item.asset, fromRef: item.ref },
           ...(preview ? { previewUrl: preview } : {}),
@@ -2380,6 +2385,7 @@ export function StudioApp(): ReactNode {
                     key={fmt}
                     type="button"
                     className={`zp-seg-btn ${composerFormat === fmt ? "on" : ""}`}
+                    aria-pressed={composerFormat === fmt}
                     onClick={() => setComposerFormat(fmt)}
                   >
                     {label}
@@ -2503,6 +2509,8 @@ export function StudioApp(): ReactNode {
               ) : null}
               <button
                 type="button"
+                aria-expanded={rightPanel === "media"}
+                aria-label={t("studio.mediaDrawer")}
                 className={`zp-ghost ${rightPanel === "media" ? "on" : ""}`}
                 onClick={() => setRightPanel((p) => (p === "media" ? null : "media"))}
               >
@@ -2511,6 +2519,8 @@ export function StudioApp(): ReactNode {
               {composerFormat === "article" ? (
                 <button
                   type="button"
+                  aria-expanded={rightPanel === "settings"}
+                  aria-label={t("studio.postSettings")}
                   className={`zp-ghost ${rightPanel === "settings" ? "on" : ""}`}
                   onClick={() => setRightPanel((p) => (p === "settings" ? null : "settings"))}
                 >
@@ -2866,6 +2876,7 @@ export function StudioApp(): ReactNode {
                     type="search"
                     value={drawerQuery}
                     onChange={(ev) => setDrawerQuery(ev.target.value)}
+                    aria-label={t("hub.searchAssets", { count: materials.length })}
                     placeholder={t("hub.searchAssets", { count: materials.length })}
                   />
                 </div>
@@ -2875,6 +2886,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "all" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "all"}
                       onClick={() => setDrawerAssetTab("all")}
                     >
                       {t("hub.catAll")}
@@ -2882,6 +2894,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "recaps" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "recaps"}
                       onClick={() => setDrawerAssetTab("recaps")}
                     >
                       {t("hub.catRecaps")}
@@ -2889,6 +2902,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "articles" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "articles"}
                       onClick={() => setDrawerAssetTab("articles")}
                     >
                       {t("hub.catArticles")}
@@ -2896,6 +2910,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "photos" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "photos"}
                       onClick={() => setDrawerAssetTab("photos")}
                     >
                       {t("hub.catPhotos")}
@@ -2903,6 +2918,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "replays" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "replays"}
                       onClick={() => setDrawerAssetTab("replays")}
                     >
                       {t("hub.catDecks")}
@@ -2910,6 +2926,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "audio" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "audio"}
                       onClick={() => setDrawerAssetTab("audio")}
                     >
                       {t("kind.audio")}
@@ -2917,6 +2934,7 @@ export function StudioApp(): ReactNode {
                     <button
                       type="button"
                       className={`zp-uline-tab ${drawerAssetTab === "text" ? "on" : ""}`}
+                      aria-pressed={drawerAssetTab === "text"}
                       onClick={() => setDrawerAssetTab("text")}
                     >
                       {t("kind.text")}

@@ -1062,6 +1062,11 @@ test("Plugin UI simulated clicks: Assets tab Deck Convert-to-Article and multi-m
     for (const tile of pickOrder) {
       const pickBtn = tile.querySelector(".zp-pick-hit");
       assert.ok(pickBtn instanceof HTMLElement);
+      assert.equal(tile.getAttribute("role"), null);
+      assert.ok(tile.querySelector("button.zp-mat-primary"));
+      assert.equal(pickBtn.tagName, "BUTTON");
+      assert.equal(pickBtn.getAttribute("aria-pressed"), "false");
+      assert.equal(pickBtn.closest("[role=button]"), null);
       pickBtn.click();
     }
 

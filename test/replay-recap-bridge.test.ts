@@ -969,7 +969,10 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       null,
       "Replay cards must have zero Convert/Import Article button",
     );
-    replayTileInAll.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const replayTileInAllPreview = replayTileInAll.querySelector("button.zp-mat-primary");
+    assert.ok(replayTileInAllPreview instanceof HTMLElement);
+    assert.match(replayTileInAllPreview.getAttribute("aria-label") ?? "", /Preview/);
+    replayTileInAllPreview.click();
 
     const replayModal = await wait(() => host.querySelector(".zp-replay-viewer-modal"));
     const replayModalButtons = Array.from(replayModal.querySelectorAll("button")).map(
@@ -1007,7 +1010,10 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       return tiles.length === 1 && tiles[0]?.classList.contains("work-article") ? tiles[0] : null;
     });
     assert.equal(articleTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Article");
-    articleTile.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const articleTilePreview = articleTile.querySelector("button.zp-mat-primary");
+    assert.ok(articleTilePreview instanceof HTMLElement);
+    assert.match(articleTilePreview.getAttribute("aria-label") ?? "", /Preview/);
+    articleTilePreview.click();
 
     const articleReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
     assert.match(articleReaderModal.textContent ?? "", /为什么单点数值会制造假警报/);
@@ -1041,7 +1047,10 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       return tiles.length === 1 && tiles[0]?.classList.contains("work-recap") ? tiles[0] : null;
     });
     assert.equal(recapTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Recap");
-    recapTile.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const recapTilePreview = recapTile.querySelector("button.zp-mat-primary");
+    assert.ok(recapTilePreview instanceof HTMLElement);
+    assert.match(recapTilePreview.getAttribute("aria-label") ?? "", /Preview/);
+    recapTilePreview.click();
 
     const recapReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
     assert.match(recapReaderModal.textContent ?? "", /Speaker: Dr\. Lin · Editor: Alice/);
