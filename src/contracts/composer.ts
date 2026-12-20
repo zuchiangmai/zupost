@@ -64,6 +64,21 @@ export interface CityCreatorCredit {
   readonly handle?: string;
 }
 
+export interface CityAgentContribution {
+  readonly name?: string;
+  readonly model?: string;
+  readonly operator?: Pick<CityCreatorCredit, "did" | "name" | "type" | "url">;
+  readonly url?: string;
+  readonly roleName: string;
+  readonly with?: readonly string[];
+}
+
+export interface CityContributions {
+  readonly contributor?: readonly CityCreatorCredit[];
+  readonly translator?: readonly CityCreatorCredit[];
+  readonly agent?: readonly CityAgentContribution[];
+}
+
 export interface CityEntityOption {
   readonly id: string;
   readonly kind: "city" | "delegated" | "me";
@@ -91,6 +106,7 @@ export interface CityDeckSection {
 export type CityDeckSectionSummary = CityDeckSection;
 
 export interface CityArticleBlock {
+  readonly alt?: string;
   readonly kind: "heading" | "paragraph" | "quote" | "image" | "divider";
   readonly cover?: boolean;
   readonly text?: string;
@@ -104,8 +120,9 @@ export interface CityArticleBlock {
   readonly assetCids?: readonly string[];
 }
 
-export interface CityManuscript {
+export interface CityManuscript extends CityContributions {
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly blocks: readonly CityArticleBlock[];
   readonly assets?: readonly AssetRef[];
@@ -123,7 +140,15 @@ export interface CityDraftTarget {
   readonly account: string;
 }
 
-export interface CityDraftSummary {
+export interface CityDraftSummary extends CityContributions {
+  readonly subtitle?: string;
+  readonly editionIds?: readonly string[];
+  readonly targetEditions?: readonly (CityDraftTarget & {
+    readonly handle?: string;
+    readonly draftId: string;
+    readonly lang: string;
+    readonly updatedAt: number;
+  })[];
   readonly autoFill?: {
     readonly bot: string;
     readonly source: string;
@@ -376,6 +401,7 @@ export interface ArticleFigure {
 
 export interface ArticleWork {
   readonly kind: "article";
+  readonly subtitle?: string;
   readonly workKind?: CityWorkKind;
   readonly title: string;
   readonly lead?: string;
@@ -445,14 +471,25 @@ export interface ChannelOverride {
 
 export type JobOrigin = "extension" | "web" | "agent";
 
+export interface TargetEdition extends CityContributions {
+  readonly draftId: string;
+  readonly lang: string;
+  readonly revision: number;
+  readonly work: ArticleWork;
+  readonly sourceRefs?: readonly string[];
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
+}
+
 export interface DeliveryTarget {
+  readonly edition?: TargetEdition;
   readonly id: string;
   readonly channel: ChannelId;
   readonly expectedHandle?: string;
   readonly destinationSubtarget?: string;
 }
 
-export interface PublishJob {
+export interface PublishJob extends CityContributions {
   readonly directXArticles?: true;
   readonly automatic?: { readonly rule: string; readonly tab: number };
   readonly sourceRevision?: number;
@@ -561,6 +598,11 @@ export type ChannelRunState =
     };
 
 export interface UpsertReceiptRequest {
+  readonly edition?: {
+    readonly lang: string;
+    readonly revision: number;
+    readonly contentDigest: string;
+  };
   readonly cityDid?: string;
   readonly viewerDid?: string;
   readonly cityHost: string;

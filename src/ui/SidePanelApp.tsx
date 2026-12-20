@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
+import { articleSourceId, readRoute, routeKey } from "../core/x-draft-route.ts";
 import {
   coerceAccountForWorkKind,
   type ConnectedChannelAccount,
@@ -11,6 +12,8 @@ import {
 import { canAccessDelivery } from "../core/city-scope.ts";
 import { requestChannelHostPermissions } from "../core/channel-permissions.ts";
 import { FAMILY_SWITCH_URLS } from "../core/channel-settings.ts";
+import { assignedEdition, editionChoices } from "../core/edition-picker.ts";
+import { hydrateVenueDraftPair, resolveVenueDraftPair } from "../core/format-engine.ts";
 import { buildSidePanelQuickJob } from "../core/draft-inspector.ts";
 import {
   articleSaveWait,
@@ -39,12 +42,13 @@ import {
 import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
+import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { progressText, targetName, waitText } from "./delivery-text.ts";
 import { draftEvidence, reviewCounts } from "./panel-status.ts";
 import { useLocale } from "./i18n.ts";
 
 export function SidePanelApp(): ReactNode {
-  const { toggleLocale, t } = useLocale();
+  const { locale, toggleLocale, t } = useLocale();
 
   const [runs, setRuns] = useState<readonly ActiveDeliveryRun[]>([]);
   const [pickedTarget, setPickedTarget] = useState<DeliveryTargetRef>();
@@ -247,6 +251,27 @@ export function SidePanelApp(): ReactNode {
     () => quickEntityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
     [quickEntityAccounts, selectedAccountIds],
   );
+  const quickEditions = useMemo(() => {
+    if (!quickDraft || (!quickDraft.editionIds && !quickDraft.targetEditions &&
+      Object.keys(quickDraft.deckManuscripts ?? {}).length < 2)) return;
+    const pair = resolveVenueDraftPair(cityDrafts, quickDraft.id);
+    if (!pair) return;
+    const choices = editionChoices(pair.primary, cityDrafts, hydrateVenueDraftPair(pair).articleWork);
+    return new Map(quickEntityAccounts.map((account) =>
+      [account.id, assignedEdition(pair.primary, choices, account)]));
+  }, [cityDrafts, quickDraft, quickEntityAccounts]);
+  const needsSelection = quickEditions && pickedQuickAccounts.some((account) => !quickEditions.get(account.id));
+  const reviewInStudio = quickDraft && pickedQuickAccounts.some((account) => {
+    if (account.defaultChannel !== "x-article") return false;
+    if (account.xDraftVia === "post") return true;
+    const primary = quickDraft.lang && !quickDraft.edition ? JSON.stringify([quickDraft.id, quickDraft.lang]) : quickDraft.id;
+    const selected = articleSourceId(primary, quickEditions?.get(account.id));
+    try {
+      return [primary, selected, quickDraft.id].some((id) => readRoute(localStorage, routeKey(citySession, id, account.handle)));
+    } catch {
+      return true;
+    }
+  });
   const userToggledAccounts = useRef(false);
   const prevEntityAccountCount = useRef<number>(entityAccounts.length);
   useEffect(() => {
@@ -267,6 +292,10 @@ export function SidePanelApp(): ReactNode {
   };
   const startQuickPrepare = async (): Promise<void> => {
     if (offline || !quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
+    if (needsSelection || reviewInStudio) {
+      await sendExtensionRequest({ type: "OPEN_STUDIO", draftId: quickDraft.id });
+      return;
+    }
     setPreparingQuick(true);
     setSyncNotice("");
     try {
@@ -386,7 +415,9 @@ export function SidePanelApp(): ReactNode {
       {loading ? null : run && (openRuns.length > 0 || allDone) ? (
         <section key={run.job.jobId}>
           {visibleRuns.length === 1 ? (
-            <h1 className="zp-sp-title">{workTitle(run.job.work) || t("studio.untitled")}</h1>
+            <h1 className="zp-sp-title" lang={current?.edition?.lang} dir="auto">
+              {workTitle(current?.edition?.work ?? run.job.work) || t("studio.untitled")}
+            </h1>
           ) : (
             <select className="zp-pset-select zp-sp-switch" aria-label={t("sp.quickHead")} value={run.job.jobId}
               onChange={(event) => setPickedRunId(event.target.value)}>
@@ -450,6 +481,9 @@ export function SidePanelApp(): ReactNode {
                     <ChannelBrandIcon familyOrChannel={target.channel} size="sm" />
                     <div className="zp-sp-identity">
                       <strong>{name}</strong>
+                      {target.edition && (
+                        <span>{formatDeckLangLabel(target.edition.lang, locale)} · {t("dist.editionLocked")}</span>
+                      )}
                       <span role="status" className={needsCheck || blocking ? "warn" : st?.state === "published" ? "done" : ""}>
                         {status}
                       </span>
@@ -506,7 +540,7 @@ export function SidePanelApp(): ReactNode {
                               void openChannelBrowserTab(FAMILY_SWITCH_URLS[familyOfChannel(target.channel)] ?? "https://x.com/home")}>
                               {t("sp.switchInX")}
                             </button>
-                            {target.channel !== "x-article" && <button type="button" className="zp-link-btn"
+                            {!target.edition && target.channel !== "x-article" && <button type="button" className="zp-link-btn"
                               disabled={offline || !!checking} onClick={() => void retry(true)}>
                               {t("sp.useCurrentAccount")}
                             </button>}
@@ -633,6 +667,7 @@ export function SidePanelApp(): ReactNode {
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {quickEntityAccounts.map((acc) => {
                 const checked = selectedAccountIds.includes(acc.id);
+                const edition = quickEditions?.get(acc.id);
                 return (
                   <label
                     key={acc.id}
@@ -648,7 +683,10 @@ export function SidePanelApp(): ReactNode {
                       <ChannelBrandIcon familyOrChannel={acc.defaultChannel} size="sm" />
                       <span>{acc.displayName || (acc.handle ? `@${acc.handle}` : acc.defaultChannel)}</span>
                     </span>
-                    <span style={{ fontSize: 11.5, color: "var(--zp-ink-3)" }}>{acc.defaultChannel}</span>
+                    <span style={{ fontSize: 12.5, color: "var(--zp-ink-2)" }}>
+                      {edition ? formatDeckLangLabel(edition.lang, locale)
+                        : quickEditions ? t("dist.pickEdition") : acc.defaultChannel}
+                    </span>
                   </label>
                 );
               })}
@@ -661,6 +699,8 @@ export function SidePanelApp(): ReactNode {
               >
                 {preparingQuick
                   ? t("dist.preparing")
+                  : needsSelection ? t("sp.pickEditions")
+                  : reviewInStudio ? t("sp.openStudio")
                   : t("sp.quickPrepare", { count: pickedQuickAccounts.length })}
               </button>
             </div>

@@ -43,6 +43,7 @@ import { extractInlineFiguresFromHtml } from "../src/core/article-figures.ts";
 import {
   type ConnectedChannelAccount,
   saveConnectedAccounts,
+  loadConnectedAccounts,
 } from "../src/core/channel-accounts.ts";
 import { cityArticleContent, renderMarkedInlineHtml } from "../src/core/city-article.ts";
 import { parseDraft } from "../src/core/city-bridge-parser.ts";
@@ -50,6 +51,7 @@ import { convertDeckToManuscript } from "../src/core/deck-article.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { buildSidePanelQuickJob } from "../src/core/draft-inspector.ts";
 import { hydrateVenueDraftPair, resolveDeliveryForChannel, resolveVenueDraftPair } from "../src/core/format-engine.ts";
+import { validDirectArticles } from "../src/core/x-draft-history.ts";
 import { buildXDraft } from "../src/core/official-x.ts";
 import { previewDelivery, runChannelPreflight } from "../src/core/preflight.ts";
 import { buildServerScheduleRequests, matchSchedulableTargets } from "../src/core/server-schedule.ts";
@@ -615,19 +617,58 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
     updatedAt: 5000,
   };
 
+  const { entityId: sourceEntity, ...scopeByOwner } = bilingualRecap;
+  const separateVersions: CityDraftSummary = {
+    ...scopeByOwner,
+    id: "recap-split",
+    title: "Round Table",
+    subtitle: "One spare seat",
+    lead: "An open invitation.",
+    articleLangs: ["en", "zh-Hans"],
+    deckManuscripts: {
+      en: {
+        title: "Round Table",
+        subtitle: "One spare seat",
+        lead: "An open invitation.",
+        blocks: [
+          { kind: "paragraph", text: "The room grew quiet." },
+          { kind: "image", assetCids: ["scene"] },
+          { kind: "paragraph", text: "Then someone spoke." },
+        ],
+        assets: [makePngAsset("scene", "scene.png")],
+      },
+      "zh-Hans": {
+        title: "圆桌",
+        subtitle: "一把空椅",
+        lead: "开放的邀请。",
+        blocks: [
+          { kind: "paragraph", text: "房间安静下来。" },
+          { kind: "paragraph", text: "然后有人开口了。" },
+          { kind: "image", assetCids: ["slide"], caption: "课件" },
+        ],
+        assets: [makePngAsset("slide", "slide.png")],
+      },
+    },
+    targetEditions: [
+      { owner: "city", platform: "x", account: "city-x-1", handle: "ZuChiangMai", lang: "en", draftId: "recap-split", updatedAt: 5000 },
+      { owner: "city", platform: "substack", account: "substack::zuchiangmai", handle: "zuchiangmai", lang: "zh-Hans", draftId: "recap-split", updatedAt: 5000 },
+      { owner: "city", platform: "x", account: "city-x-2", handle: "reading", lang: "en", draftId: "recap-split", updatedAt: 4999 },
+    ],
+  };
   const startedJobs: PublishJob[] = [];
+  let queue: ExtensionResponse = { ok: true, runs: [] };
   const runtime = {
     id: "zupost",
     onMessage: { addListener() {}, removeListener() {} },
     sendMessage(message: ExtensionRequest, cb?: (response: ExtensionResponse) => void) {
-      let response: ExtensionResponse = { ok: true, runs: [] };
+      let response: ExtensionResponse = message.type === "GET_DELIVERIES" ? queue : { ok: true, runs: [] };
       if (message.type === "GET_CACHED_CITY") {
         response = {
           ...city,
           ok: true,
           connected: true,
           session,
-          drafts: [bilingualArticle, bilingualRecap],
+          drafts: [bilingualArticle, bilingualRecap, separateVersions],
           materials: [],
           schedulableAccounts: [
             {
@@ -636,6 +677,14 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
               owner: "city",
               handle: "ZuChiangMai",
               name: "ZuChiangMai",
+              entityIds: ["city:zuchiangmai"],
+            },
+            {
+              id: "city-x-2",
+              platform: "x",
+              owner: "city",
+              handle: "reading",
+              name: "Reading X",
               entityIds: ["city:zuchiangmai"],
             },
           ],
@@ -651,7 +700,14 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
         };
       } else if (message.type === "START_DELIVERY") {
         startedJobs.push(message.job);
-        response = { ok: true, runs: [] };
+        response = { ok: true, runs: message.job.draftId === separateVersions.id ? [{
+          job: message.job,
+          startedAt: Date.now(),
+          receiptCount: 0,
+          states: Object.fromEntries(message.job.targets.map((target) =>
+            [target.id, { state: "stopped" as const, code: "account-mismatch" as const, detail: "Switch accounts" }])),
+        }] : [] };
+        queue = response;
       }
       return cb ? cb(response) : Promise.resolve(response);
     },
@@ -760,6 +816,100 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
       assert.equal(startedJobs[1]?.canonicalSourceChannel, "substack");
     } finally {
       recapRoot.unmount();
+    }
+
+    saveConnectedAccounts([...loadConnectedAccounts(), {
+      id: "x::reading", entityId: "city:zuchiangmai", familyId: "x", defaultChannel: "x-article",
+      handle: "reading", displayName: "Reading X", kind: "multi", addedAt: 3,
+    }]);
+    ui.happyDOM.setURL("chrome-extension://zupost/studio.html?draft=recap-split");
+    const splitHost = document.body.appendChild(document.createElement("div"));
+    const splitRoot = createRoot(splitHost);
+    try {
+      splitRoot.render(createElement(StudioApp));
+      await waitUntil(() => splitHost.querySelector(".ProseMirror")?.textContent?.includes("The room grew quiet.") || null);
+      splitHost.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
+      const rows = await waitUntil(() => {
+        const list = [...splitHost.querySelectorAll<HTMLElement>(".zp-ch-row")];
+        return list.length === 3 ? list : null;
+      });
+      const row = (name: string) => rows.find((item) => item.querySelector(".zp-ch-name")?.textContent?.includes(name))!;
+      const primary = row("ZuChiangMai X");
+      const second = row("Reading X");
+      const newsletter = row("Substack");
+      const picked = (item: HTMLElement) => item.querySelector(".zp-edition-picker summary")?.textContent;
+      const choose = (item: HTMLElement, lang: string) => {
+        item.querySelector<HTMLElement>("summary")?.click();
+        const button = item.querySelector<HTMLButtonElement>('button span[lang="' + lang + '"]')?.closest("button");
+        assert.ok(button);
+        button.click();
+      };
+      const title = () => splitHost.querySelector(".zp-ap-h1")?.textContent;
+      const subtitle = () => splitHost.querySelector(".zp-ap-subtitle")?.textContent;
+      const body = () => splitHost.querySelector(".zp-ap-body")?.textContent ?? "";
+      const image = () => splitHost.querySelector(".zp-ap-body img")?.getAttribute("data-cid");
+      const submit = () => splitHost.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta");
+      assert.equal(picked(primary), "English");
+      assert.equal(picked(newsletter), "中文");
+      assert.equal(picked(second), "Choose a version");
+      assert.equal(splitHost.querySelectorAll('.zp-ch-check-hit[aria-pressed="true"]').length, 3);
+      second.click();
+      await waitUntil(() => submit()?.disabled && !splitHost.querySelector(".zp-edition-preview") || null);
+      assert.equal(splitHost.querySelector(".zp-dist-cta-box input[type=datetime-local]"), null);
+      assert.equal(splitHost.querySelector(".zp-edition-preview"), null);
+      choose(second, "zh-Hans");
+      await waitUntil(() => title() === "圆桌" || null);
+      assert.equal(subtitle(), "一把空椅");
+      assert.match(body(), /房间安静下来/);
+      assert.doesNotMatch(body(), /The room grew quiet/);
+      assert.equal(image(), "slide");
+      splitHost.querySelector<HTMLButtonElement>(".zp-attach-rm")?.click();
+      await waitUntil(() => !image() || null);
+      choose(second, "en");
+      await waitUntil(() => title() === "Round Table" || null);
+      assert.equal(image(), "scene");
+      assert.equal(subtitle(), "One spare seat");
+      assert.match(body(), /The room grew quiet/);
+      choose(second, "zh-Hans");
+      await waitUntil(() => image() === "slide" || null);
+      assert.equal(picked(primary), "English");
+      assert.equal(picked(newsletter), "中文");
+      primary.click();
+      await waitUntil(() => image() === "scene" || null);
+      const share = splitHost.querySelector<HTMLInputElement>(".zp-edition-share input");
+      assert.ok(share);
+      share.click();
+      newsletter.click();
+      await waitUntil(() => splitHost.querySelectorAll(".zp-ap-body img").length === 2 || null);
+      assert.equal(title(), "圆桌");
+      assert.equal(submit()?.disabled, false);
+      submit()?.click();
+      await waitUntil(() => startedJobs.length === 3 || null);
+      const job = startedJobs[2]!;
+      assert.equal(job.targets.length, 3);
+      assert.equal(job.entityId, sourceEntity);
+      const english = job.targets.find((item) => item.id === "x::zuchiangmai")?.edition;
+      const chinese = job.targets.find((item) => item.id === "x::reading")?.edition;
+      assert.equal(english?.lang, "en");
+      assert.equal(english?.work.subtitle, "One spare seat");
+      assert.equal(chinese?.lang, "zh-Hans");
+      assert.equal(chinese?.work.subtitle, "一把空椅");
+      assert.doesNotMatch(chinese?.work.plainText ?? "", /The room grew quiet/);
+      assert.deepEqual(chinese?.work.figures.map(({ asset }) => asset.cid), ["scene", "slide"]);
+      assert.equal(job.targets.find((item) => item.channel === "substack")?.edition?.lang, "zh-Hans");
+      assert.equal(job.canonicalSourceChannel, undefined);
+      assert.equal(job.automatic, undefined);
+      assert.equal(job.overrides, undefined);
+      assert.equal(validDirectArticles(job), true);
+      await waitUntil(() => splitHost.querySelectorAll(".zp-edition-line strong").length === 3 || null);
+      assert.equal(splitHost.querySelector(".zp-edition-picker"), null);
+      assert.doesNotMatch(splitHost.textContent ?? "", /Use current account/i);
+      primary.click();
+      await waitUntil(() => splitHost.querySelector(".zp-edition-snapshot strong")?.textContent === "Round Table" || null);
+      second.click();
+      await waitUntil(() => splitHost.querySelector(".zp-edition-snapshot strong")?.textContent === "圆桌" || null);
+    } finally {
+      splitRoot.unmount();
     }
   } finally {
     await ui.happyDOM.close();

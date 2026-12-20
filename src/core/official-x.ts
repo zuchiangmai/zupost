@@ -84,8 +84,10 @@ function richText(el: Element): string {
 export async function buildXDraft(work: PublishWork, override?: ChannelOverride): Promise<XDraftRequest["article"]> {
   const delivery = resolveDeliveryForChannel("x-article", work, override ? { override } : {});
   if (delivery.kind !== "article" || !delivery.title.trim()) throw new Error("Select a titled article.");
-  const { title, lead, anchoredHtml, inlineFigures } = delivery;
-  if (title.length > 250 || (lead?.length ?? 0) > 2000) throw new Error("Check the title and introduction length.");
+  const { title, subtitle, anchoredHtml, inlineFigures } = delivery;
+  const lead = subtitle || delivery.lead;
+  if (title.length > 250 || (subtitle?.length ?? 0) > 2000 || (delivery.lead?.length ?? 0) > 2000)
+    throw new Error("Check the title and introduction length.");
   const source = work.kind === "article" ? work : work.kind === "short" ? work.pairedArticle : undefined;
   const raw = override?.bodyHtml ?? source?.cleanHtml ?? "";
   for (const match of raw.matchAll(/<([a-z][a-z0-9:-]*)\b/gi)) {
@@ -144,6 +146,11 @@ export async function buildXDraft(work: PublishWork, override?: ChannelOverride)
   }
   if (index !== inlineFigures.length || !blocks.length || blocks.length > 500)
     throw new Error("Check the article blocks and media.");
+  if (subtitle && delivery.lead) {
+    if (blocks.length === 500 || length + delivery.lead.length > 100_000)
+      throw new Error("Check the article blocks and introduction.");
+    blocks.unshift({ kind: "paragraph", text: delivery.lead });
+  }
   return { title, ...(lead ? { lead } : {}), ...(cover ? { cover } : {}), blocks };
 }
 

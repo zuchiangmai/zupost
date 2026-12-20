@@ -1,3 +1,4 @@
+import { jobForTarget } from "./target-edition.ts";
 import type {
   CityBridgeBundle,
   CityEntityOption,
@@ -181,11 +182,11 @@ function recordDemoPublished(ref: DeliveryTargetRef, explicitUrl: string | undef
   const run = demoRuns.find((item) => item.job.jobId === ref.runId);
   const target = run?.job.targets.find((item) => item.id === ref.targetId);
   if (!run || !target) return;
-  const { job } = run;
+  const job = jobForTarget(run.job, target);
   const publishedUrl =
     explicitUrl ?? `https://${target.channel}.example.com/zuchiangmai/${Date.now().toString(36)}`;
   const handle = cleanHandle(target.expectedHandle) || "zuchiangmai";
-  const noteKey = run.noteKey ?? `demo-note-${job.jobId}`;
+  const noteKey = target.edition ? `demo-note-${job.jobId}-${target.id}` : run.noteKey ?? `demo-note-${job.jobId}`;
   const receipt = {
     platform: target.channel,
     url: publishedUrl,
@@ -218,7 +219,7 @@ function recordDemoPublished(ref: DeliveryTargetRef, explicitUrl: string | undef
     ref.runId,
     (item) => ({
       ...item,
-      noteKey,
+      ...(target.edition ? {} : { noteKey }),
       receiptCount: item.receiptCount + 1,
       ...(canonicalTargetId(job) === target.id ? { canonicalUrl: publishedUrl } : {}),
     }),

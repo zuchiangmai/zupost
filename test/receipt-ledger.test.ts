@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { receiptPermalink } from "../src/core/runner.ts";
+import { receiptPermalink, SequentialRunner } from "../src/core/runner.ts";
+import { buildSidePanelQuickJob } from "../src/core/draft-inspector.ts";
+import { parseDraft } from "../src/core/city-bridge-parser.ts";
+import type { PublishJob } from "../src/contracts/composer.ts";
 import { canAccessDelivery } from "../src/core/city-scope.ts";
 import { createReceiptLedger, mergeLocalReceiptsIntoPosted, visibleReceipts, type StoredLocalReceipt } from "../src/core/receipt-ledger.ts";
 
@@ -185,4 +188,73 @@ test("receipts with a named author must match the selected and observed publishi
     "https://city.substack.com/p/story");
   assert.equal(receiptPermalink("x-article", "https://x.com/i/articles/123", "@alice", "alice"),
     "https://x.com/i/articles/123");
+});
+
+test("one Archive manuscript retains separate receipts per language, revision and local edit", async () => {
+  const session = {
+    cityHost: "city.example", cityDid: "did:zu:city", viewerDid: "did:zu:viewer",
+    activeEntityId: "me", activeEntityKind: "me", activeEntityName: "Me", expectedHandles: {}, autoCredit: false,
+  } as const;
+  const accounts = ["east", "west", "north"].map((handle) => ({
+    id: "local-" + handle, familyId: "x", handle, displayName: handle,
+    kind: "multi", addedAt: 0, defaultChannel: "x-article",
+  } as const));
+  const manuscript = (lang: string) => ({
+    title: lang + " title", lead: lang + " introduction",
+    blocks: [{ kind: "paragraph", text: lang + " body" }],
+  });
+  const draftId = "one-archive-source";
+  const quick = async (updatedAt: number) => {
+    const draft = parseDraft({
+      id: draftId, entityId: "me", owner: "me", updatedAt, format: "article", workKind: "recap", lang: "en",
+      ...manuscript("en"), deckManuscripts: { en: manuscript("en"), zh: manuscript("zh") },
+      editionIds: [draftId], targetEditions: accounts.map(({ handle }, i) => ({
+        platform: "x", account: handle, handle, owner: "me", lang: i === 1 ? "zh" : "en", draftId, updatedAt,
+      })),
+    });
+    assert.ok(draft);
+    const prepared = await buildSidePanelQuickJob({ session, draftId, drafts: [draft], accounts });
+    assert.ok(prepared);
+    return prepared;
+  };
+  let stored: readonly StoredLocalReceipt[] = [];
+  const ledger = createReceiptLedger({
+    read: async () => stored,
+    write: async (entries) => { stored = entries; },
+    deliver: async () => null,
+  });
+  const record = async (job: PublishJob, start: number) => {
+    const runner = new SequentialRunner({
+      onReceipt: (entry) => ledger.record(entry),
+      loadRuns: async () => [{
+        job, startedAt: start, noteKey: "shared-key", receiptCount: 0,
+        states: Object.fromEntries(job.targets.map(({ id, expectedHandle }, idx) => [id, {
+          state: "draft-ready" as const, draftUrl: "https://x.com/compose/articles/edit/" + (start + idx),
+          activeHandle: expectedHandle!,
+        }])),
+      }],
+    });
+    for (const [idx, target] of job.targets.entries()) {
+      await runner.confirmTargetPublished(
+        { runId: job.jobId, targetId: target.id },
+        "https://x.com/" + target.expectedHandle + "/status/" + (start + idx),
+      );
+    }
+  };
+  const first = await quick(1);
+  await record(first, 100);
+  await record(first, 100);
+  assert.equal(stored.length, 3);
+  const notes = mergeLocalReceiptsIntoPosted([], stored);
+  assert.equal(notes.length, 2);
+  assert.deepEqual(notes.find((n) => n.title === "en title")?.receipts.map((r) => r.handle), ["east", "north"]);
+  assert.deepEqual(notes.find((n) => n.title === "zh title")?.receipts.map((r) => r.handle), ["west"]);
+  const revised = await quick(2);
+  const target = revised.targets[0]!;
+  await record({ ...revised, targets: [target] }, 200);
+  await record({ ...revised, targets: [target], overrides: {
+    [target.id]: { mode: "customized", bodyHtml: "<p>New text without a title change</p>" },
+  } }, 300);
+  assert.ok(stored.every((entry) => entry.draftId === draftId && entry.noteKey !== "shared-key"));
+  assert.equal(mergeLocalReceiptsIntoPosted(notes, stored).length, 4);
 });

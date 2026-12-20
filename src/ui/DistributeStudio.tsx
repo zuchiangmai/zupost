@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { getComposerAdapter } from "../adapters/registry.ts";
 import { isPolDraftRow } from "../core/x-draft-accounts.ts";
 import type {
@@ -9,9 +9,12 @@ import type {
   CityDraftSummary,
   DeliveryTarget,
   PublishWork,
+  TargetEdition,
 } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo, DeliveryTargetRef } from "../contracts/messages.ts";
 import { currentTarget, familyOfChannel, isRunFinished, isTargetDone } from "../core/delivery-run.ts";
+import { editionKey } from "../core/edition-picker.ts";
+import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { previewDelivery } from "../core/preflight.ts";
 import { editThreadSegments, resolveWorkCityKind, THREAD_SEPARATOR } from "../core/format-engine.ts";
 import { buildTargetClipboardParts } from "../core/rich-clipboard.ts";
@@ -33,6 +36,7 @@ import {
   type PlatformFormatOption,
   resolveFamilyFormatsForWorkKind,
 } from "../core/material-usage.ts";
+import { draftEvidence } from "./panel-status.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { DraftRule } from "./DraftRule.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
@@ -56,6 +60,14 @@ export interface DistributeStudioProps {
   readonly sourceDraft?: CityDraftSummary | undefined;
   readonly draftLead: string;
   readonly draftHtml: string;
+  readonly editions?: readonly TargetEdition[];
+  readonly targetEditions?: ReadonlyMap<string, TargetEdition | null>;
+  readonly onEditionChange?: (id: string, edition: TargetEdition) => void;
+  readonly sourceUnavailable?: boolean;
+  readonly shareFigures?: boolean;
+  readonly canShareFigures?: boolean;
+  readonly onShareFigures?: (checked: boolean) => void;
+  readonly resolvePreview?: (asset: AssetRef) => Promise<string | null | undefined>;
   readonly work: PublishWork;
   readonly coverMedia: AttachedMediaItem | null;
   readonly extraMedia: readonly AttachedMediaItem[];
@@ -116,16 +128,78 @@ function estimateReadMinutes(text: string): number {
   return Math.max(1, Math.round(words / 360));
 }
 
+function editionAssets(edition: TargetEdition, override?: ChannelOverride): readonly AssetRef[] {
+  const { cover, figures } = edition.work;
+  const assets = [
+    ...(cover ? [cover] : []),
+    ...figures.flatMap((figure) => [figure.asset, ...(figure.gallery ?? [])]),
+    ...(override?.extraAssets ?? []),
+  ].filter((asset) => !override?.excludedCids?.includes(asset.cid));
+  return [...new Map(assets.map((asset) => [asset.cid, asset])).values()];
+}
+
+function useEditionMedia(
+  edition: TargetEdition | undefined,
+  override: ChannelOverride | undefined,
+  { attachedMedia, extraMedia, coverMedia, resolvePreview }: DistributeStudioProps,
+) {
+  const assets = useMemo(() => edition ? editionAssets(edition, override) : [], [edition, override]);
+  const [urls, setUrls] = useState<ReadonlyMap<string, string>>(new Map());
+  const known = useMemo(() => new Map([...attachedMedia, ...extraMedia, ...(coverMedia ? [coverMedia] : [])]
+    .map((media) => [media.asset.cid, media.previewUrl])), [attachedMedia, extraMedia, coverMedia]);
+  useEffect(() => {
+    if (!resolvePreview) return;
+    let live = true;
+    for (const asset of assets) {
+      if (known.get(asset.cid)) continue;
+      void resolvePreview(asset).then((url) => {
+        if (live && url) setUrls((prev) => new Map(prev).set(asset.cid, url));
+      }).catch(() => undefined);
+    }
+    return () => { live = false; };
+  }, [assets, known, resolvePreview]);
+  return useMemo(() => assets.map((asset): AttachedMediaItem => {
+    const previewUrl = known.get(asset.cid) ?? urls.get(asset.cid);
+    return previewUrl ? { asset, previewUrl } : { asset };
+  }), [assets, known, urls]);
+}
+
+function articlePreview(
+  delivery: Extract<ReturnType<typeof previewDelivery>["delivery"], { kind: "article" }>,
+  media: readonly AttachedMediaItem[],
+): string {
+  const template = document.createElement("template");
+  template.innerHTML = delivery.anchoredHtml;
+  const placements = new Map(delivery.inlineFigures.map((item) => [item.anchorToken, item]));
+  const urls = new Map(media.map(({ asset, previewUrl }) => [asset.cid, previewUrl]));
+  for (const paragraph of template.content.querySelectorAll("p")) {
+    const item = placements.get(paragraph.textContent ?? "");
+    if (!item) continue;
+    const figure = document.createElement("figure");
+    const img = document.createElement("img");
+    img.dataset.cid = item.asset.cid;
+    img.alt = item.asset.alt ?? (item.caption || item.asset.name);
+    const url = urls.get(item.asset.cid);
+    if (url) img.src = url;
+    figure.append(img);
+    if (item.caption) {
+      const caption = document.createElement("figcaption");
+      caption.textContent = item.caption;
+      figure.append(caption);
+    }
+    paragraph.replaceWith(figure);
+  }
+  return template.innerHTML;
+}
+
 export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const {
     locale,
-    draftTitle,
-    draftLead,
     draftHtml,
-    work,
-    coverMedia: draftCover,
+    work: baseWork,
+    editions = [],
+    targetEditions,
     extraMedia,
-    attachedMedia,
     activeEntityName,
     connectedAccounts,
     selectedAccountIds,
@@ -170,7 +244,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     return `${nextHour.getFullYear()}-${pad(nextHour.getMonth() + 1)}-${pad(nextHour.getDate())}T${pad(nextHour.getHours())}:${pad(nextHour.getMinutes())}`;
   });
 
-  const effectiveWorkKind = resolveWorkCityKind(work) ?? props.sourceDraft?.workKind;
+  const effectiveWorkKind = resolveWorkCityKind(baseWork) ?? props.sourceDraft?.workKind;
 
   const accountEntries = useMemo(
     () =>
@@ -222,7 +296,26 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const focusSession = focusChannel && !focusViaPost ? sessions[focusChannel] : undefined;
   const focusExpected = focusAccount?.handle ? `@${focusAccount.handle}` : undefined;
   const focusKey = focusAccount ? accountOverrideKey(focusAccount) : "";
+  const lockedEdition = (account: ConnectedChannelAccount) => {
+    const saved = account.defaultChannel === "x-article" && props.xDraftResults?.[account.id];
+    return saved && (saved.state === "saving" || saved.state === "created" || saved.state === "unknown")
+      ? saved.edition : undefined;
+  };
+  const focusLocked = focusAccount && lockedEdition(focusAccount);
+  const focusEdition = focusAccount && (focusLocked ?? targetEditions?.get(focusAccount.id));
   const focusOverride = overrides[focusKey];
+  const work = focusEdition?.work ?? baseWork;
+  const draftTitle = focusEdition ? focusEdition.work.title : props.draftTitle;
+  const draftLead = focusEdition ? focusEdition.work.lead : props.draftLead;
+  const hasEditions = Boolean(targetEditions?.size || props.sourceUnavailable);
+  const unbound = (account: ConnectedChannelAccount) =>
+    Boolean(targetEditions?.has(account.id) && !account.handle.trim() && !account.subtarget?.trim());
+  const missingEdition = selectedAccounts.some((acc) => targetEditions?.get(acc.id) === null);
+  const missingAccount = selectedAccounts.some(unbound);
+  const editionMedia = useEditionMedia(activeRun ? undefined : focusEdition ?? undefined, focusOverride, props);
+  const attachedMedia = focusEdition ? editionMedia : props.attachedMedia;
+  const draftCover = focusEdition
+    ? editionMedia.find(({ asset }) => asset.cid === focusEdition.work.cover?.cid) ?? null : props.coverMedia;
 
   const isRunningView = Boolean(activeRun);
   const publishedCount = activeRun
@@ -232,8 +325,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const runTarget = activeRun ? currentTarget(activeRun, pickedTarget) : undefined;
 
   const preview = useMemo(
-    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride, effectiveWorkKind) : undefined,
-    [effectiveWorkKind, focusAdapter, focusOverride, work],
+    () => !activeRun && focusAdapter ? previewDelivery(work, focusAdapter, focusOverride, effectiveWorkKind) : undefined,
+    [activeRun, effectiveWorkKind, focusAdapter, focusOverride, work],
   );
   const resolvedPreview = preview?.delivery;
   const previewIssue = preview?.issues[0];
@@ -241,10 +334,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const excludedSet = new Set(focusOverride?.excludedCids ?? []);
   const coverMedia = draftCover && !excludedSet.has(draftCover.asset.cid) ? draftCover : null;
   const extraCids = new Set(focusOverride?.extraAssets?.map((item) => item.cid));
-  const media = [...attachedMedia, ...extraMedia.filter((m) => extraCids.has(m.asset.cid))];
+  const media = focusEdition ? [...attachedMedia] : [...attachedMedia, ...extraMedia.filter((m) => extraCids.has(m.asset.cid))];
   if (coverMedia && !media.some((m) => m.asset.cid === coverMedia.asset.cid)) media.unshift(coverMedia);
   const visibleMedia = media.filter((m) => !excludedSet.has(m.asset.cid));
   const visibleHtml = useMemo(() => {
+    if (focusEdition && resolvedPreview?.kind === "article") return articlePreview(resolvedPreview, editionMedia);
     if (!focusOverride?.excludedCids?.length) return draftHtml;
     const template = document.createElement("template");
     template.innerHTML = draftHtml;
@@ -255,7 +349,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       else image.remove();
     }
     return template.innerHTML;
-  }, [draftHtml, focusOverride?.excludedCids]);
+  }, [draftHtml, editionMedia, focusEdition, focusOverride?.excludedCids, resolvedPreview]);
 
   const renderAccountRow = (entry: (typeof accountEntries)[number]): ReactNode => {
     const { account, family, summary } = entry;
@@ -272,6 +366,12 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
 
     const runState = activeRun?.states[account.id];
     const target = activeRun?.job.targets.find((item) => item.id === account.id);
+    const locked = target?.edition ?? lockedEdition(account);
+    const edition = locked ?? (!activeRun ? targetEditions?.get(account.id) : undefined);
+    const canChoose = !isRunningView && !locked && (editions.length > 1 || (edition === null && editions.length > 0));
+    const override = target?.edition ? activeRun?.job.overrides?.[account.id] : overrides[accountOverrideKey(account)];
+    const imageCount = edition ? editionAssets(edition, override).length : 0;
+    const langLabel = edition ? formatDeckLangLabel(edition.lang, locale) : t("dist.pickEdition");
     const isDone = runState?.state === "published";
     const isSkipped = runState?.state === "skipped";
     const isCurrent = isRunningView && runTarget?.id === account.id;
@@ -323,8 +423,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
         subText = t("dist.statusSkippedRun");
         statusCls = "off";
       } else if (runState?.state === "draft-ready") {
-        subText = t(target?.channel === "x-article" ? "dist.savedArticle" : "dist.statusReady");
-        statusCls = "";
+        const evidence = target && draftEvidence(target, runState);
+        subText = t(evidence ?? "dist.statusReady");
+        statusCls = evidence === "sp.needsReview" ? "warn" : "";
       } else if (runState?.state === "running") {
         if (target) subText = progressText(target, runState, t);
         statusCls = "";
@@ -357,7 +458,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             className="zp-ch-check-hit"
             aria-label={account.displayName}
             aria-pressed={checked}
-            disabled={Boolean(sess && !signedIn && !needsAuth && !checked)}
+            disabled={preparing || Boolean(sess && !signedIn && !needsAuth && !checked)}
             onClick={(ev) => {
               ev.stopPropagation();
               onToggleAccount(account.id);
@@ -376,18 +477,58 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
         )}
         <div className="zp-ch-meta">
-          <div className="zp-ch-top">
+          <button type="button" className="zp-ch-top zp-edition-focus" aria-pressed={isActive}
+            disabled={isRunningView && (!runState || isDone || isSkipped)}>
             <span className="zp-ch-name" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
               <ChannelBrandIcon familyOrChannel={family.id} size="sm" />
               <span>{account.displayName}</span>
             </span>
             <span className="zp-ch-fmt">{formatLabel(fmt, locale)}</span>
-          </div>
+          </button>
           <div className={`zp-ch-status ${saved ? saved.state === "created" ? "" : "warn" : statusCls}`} role="status">
             {saved ? "@" + saved.handle + " · " + t(({
               connect: "dist.xConnect", created: "dist.xCreated", unknown: "dist.xUnknown", saving: "dist.xSaving", failed: "dist.xFailed", review: "dist.xReview",
             } as const)[saved.state]) : subText}
           </div>
+          {(edition !== undefined && !props.sourceUnavailable) || locked ? (
+            <div className="zp-edition-line">
+              {canChoose ? (
+                <details className="zp-edition-picker" onBlur={(ev) => {
+                  if (!ev.currentTarget.contains(ev.relatedTarget)) ev.currentTarget.open = false;
+                }} onKeyDown={(ev) => {
+                  if (ev.key === "Escape") {
+                    ev.currentTarget.open = false;
+                    ev.currentTarget.querySelector("summary")?.focus();
+                  }
+                }}>
+                  <summary aria-label={t("dist.accountEdition", { account: account.displayName }) + " · " + langLabel}>
+                    {langLabel}
+                  </summary>
+                  <div role="group" aria-label={t("dist.accountEdition", { account: account.displayName })}>
+                    {editions.map((option) => {
+                      const selected = Boolean(edition && editionKey(edition) === editionKey(option));
+                      return (
+                        <button type="button" key={editionKey(option)} aria-pressed={selected}
+                          disabled={preparing} onClick={(event) => {
+                            const details = event.currentTarget.closest("details");
+                            if (details) {
+                              details.open = false;
+                              details.querySelector("summary")?.focus();
+                            }
+                            if (!selected) props.onEditionChange?.(account.id, option);
+                          }}>
+                          <span>{formatDeckLangLabel(option.lang, locale)}</span>
+                          <span lang={option.lang} dir="auto">{option.work.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </details>
+              ) : <span>{langLabel}</span>}
+              {edition && <span>{t("dist.photoCount", { count: imageCount })}</span>}
+              {locked && <strong>{t("dist.editionLocked")}</strong>}
+            </div>
+          ) : null}
           {saved?.state === "connect" && props.onOpenPost ? (
             <button className="zp-link-btn accent" type="button" onClick={(ev) => {
               ev.stopPropagation();
@@ -504,10 +645,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       const waitsForLink = curState?.state === "queued" && curState.waitingOn?.reason === "link";
       const articles = activeRun.job.targets.filter((item) => item.channel === "x-article");
       const savedCount = articles.filter((item) => {
-        const state = activeRun.states[item.id]?.state;
-        return state === "draft-ready" || state === "published";
+        const result = activeRun.states[item.id];
+        return result?.state === "published" || (result?.state === "draft-ready" &&
+          draftEvidence(item, result) === "dist.savedArticle");
       }).length;
       const isArticle = current.channel === "x-article";
+      const ready = curState?.state === "draft-ready" ? curState : undefined;
+      const needsReview = ready && draftEvidence(current, ready) === "sp.needsReview";
 
       return (
         <div className="zp-dist-stage">
@@ -515,9 +659,16 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             <div style={{ fontSize: 12.5, fontWeight: 680, color: "var(--zp-accent)", marginBottom: 8 }}>
               {t("dist.runStepTag", { cur: curIdx, total: activeRun.job.targets.length, name: curName })}
             </div>
+            {current.edition && (
+              <div className="zp-edition-snapshot">
+                <span>{formatDeckLangLabel(current.edition.lang, locale)} · {t("dist.editionLocked")}</span>
+                <strong lang={current.edition.lang} dir="auto">{current.edition.work.title}</strong>
+              </div>
+            )}
             <h2 style={{ fontFamily: "var(--zp-serif)", fontSize: 24, fontWeight: 700, margin: "0 0 8px" }}>
               {curState?.state === "draft-ready"
-                ? t(isArticle ? "dist.savedArticleTitle" : "dist.runReadyTitle", { name: curName })
+                ? t(needsReview || (current.edition && !isArticle)
+                  ? "dist.reviewDraft" : isArticle ? "dist.savedArticleTitle" : "dist.runReadyTitle", { name: curName })
                 : curState?.state === "queued"
                   ? !waitsForLink
                     ? t("dist.runQueuedTitle", { name: curName })
@@ -538,6 +689,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   ? progressText(current, curState, t)
                   : curState?.state === "queued"
                     ? waitText(curState.waitingOn, t)
+                    : needsReview || (current.edition && !isArticle)
+                      ? ready?.inspection?.domAudit.warningText || t("dist.reviewReminder")
                     : isArticle
                       ? t("dist.savedArticleCount", { count: savedCount, total: articles.length })
                       : t("dist.runReadyDesc", { name: curName })}
@@ -569,7 +722,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   {!activeRun.job.automatic && <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     {curState.code === "account-mismatch" ? (
                       <>
-                        {!isArticle && <button
+                        {!isArticle && !current.edition && <button
                           type="button"
                           className="zp-ghost"
                           onClick={() => onRetryTarget(curRef, current.channel, { ignoreExpectedHandle: true })}
@@ -592,7 +745,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       >
                         {t("ch.openLogin")}
                       </button>
-                    ) : current.channel === "x-article" && effectiveWorkKind !== "recap" && /X Premium/i.test(curState.detail) ? (
+                    ) : !current.edition && current.channel === "x-article" && effectiveWorkKind !== "recap" && /X Premium/i.test(curState.detail) ? (
                       <button
                         type="button"
                         className="zp-cta"
@@ -639,6 +792,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                         {t("dist.focusTab", { name: curName })}
                       </button>
                       <PublicationConfirmation
+                        compact={Boolean(current.edition)}
                         key={activeRun.job.jobId + current.id}
                         targetRef={curRef}
                         t={t}
@@ -651,6 +805,21 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (!focusLocked && (props.sourceUnavailable || focusEdition === null)) {
+      return (
+        <div className="zp-dist-stage">
+          <div className="zp-run-card" role="alert">
+            <p>{t(props.sourceUnavailable ? "dist.sourceUnavailable" : "dist.editionUnavailable")}</p>
+            {props.sourceUnavailable && (
+              <button type="button" className="zp-ghost on" onClick={() => onBackToHub("drafts")}>
+                {t("studio.backHub")}
+              </button>
+            )}
           </div>
         </div>
       );
@@ -685,17 +854,18 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     const focusSaved = focusChannel === "x-article" && !activeRun?.states[focusAccount.id]
       ? props.xDraftResults?.[focusAccount.id]
       : undefined;
-    const canFill = !(focusViaPost && props.xDraftResults?.[focusAccount.id]?.state === "connect") &&
+    const canFill = !focusLocked && !unbound(focusAccount) && !(focusViaPost && props.xDraftResults?.[focusAccount.id]?.state === "connect") &&
       !preparing && !scheduling && !previewIssue && (!mustSelect || selectedAccountIds.includes(focusAccount.id));
     const fmtBar = (
       <div className="zp-fmt-row">
-        {focusFamily.formats.length > 1 && !isPolDraftRow(focusAccount.id) ? (
+        {focusFamily.formats.length > 1 && !focusLocked && !isPolDraftRow(focusAccount.id) ? (
           <div className="zp-seg" role="group">
             {focusFamily.formats.map((opt) => (
               <button
                 key={opt.channel}
                 type="button"
                 className={`zp-seg-btn ${focusFormat.channel === opt.channel ? "on" : ""}`}
+                disabled={preparing}
                 onClick={() => onChangeAccountFormat(focusAccount.id, opt.channel)}
               >
                 {formatLabel(opt, locale)}
@@ -711,7 +881,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               {t("dist.recheck")}
             </button>
           ) : null}
-          {focusOverride ? (
+          {focusOverride && !focusLocked ? (
             <button type="button" className="zp-link-btn" onClick={() => onUpdateOverride(focusKey, undefined)}>
               {t("dist.resetDefault")}
             </button>
@@ -748,6 +918,10 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </h2>
           </div>
           {fmtBar}
+          {focusEdition && <div className="zp-edition-heading" role="status">
+            {formatDeckLangLabel(focusEdition.lang, locale)} · {t("dist.photoCount", { count: visibleMedia.length })}
+            {focusLocked && " · " + t("dist.editionLocked")}
+          </div>}
 
           <div className="zp-preview-card">
             <div className="zp-pc-head">
@@ -801,12 +975,14 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               </div>
             ) : null}
 
-            <h1 className="zp-ap-h1">{draftTitle || t("studio.untitled")}</h1>
-            {draftLead ? <p className="zp-ap-lead">{draftLead}</p> : null}
+            <div lang={focusEdition?.lang} dir="auto" className="zp-edition-preview">
+              <h1 className="zp-ap-h1">{draftTitle || t("studio.untitled")}</h1>
+              {work.kind === "article" && work.subtitle && <p className="zp-ap-subtitle">{work.subtitle}</p>}
+              {draftLead ? <p className="zp-ap-lead">{draftLead}</p> : null}
+              <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: visibleHtml }} />
+            </div>
 
-            <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: visibleHtml }} />
-
-            <div className="zp-attach-row">
+            {!focusLocked && <div className="zp-attach-row">
               {visibleMedia.map((m) => (
                 <div key={m.asset.cid} style={{ position: "relative" }}>
                   <button type="button" className="zp-attach-thumb" onClick={() => onAddLocalPhoto(focusKey)}>
@@ -844,9 +1020,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               <button type="button" className="zp-attach-add" onClick={() => onAddLocalPhoto(focusKey)}>
                 {t("dist.addPhoto")}
               </button>
-            </div>
+            </div>}
 
-            {focusChannel === "substack" ? (
+            {!focusEdition && focusChannel === "substack" ? (
               <input
                 className="zp-subtarget-input"
                 type="text"
@@ -1003,7 +1179,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </button>
           </div>
 
-          {focusChannel === "reddit" || focusChannel === "farcaster" ? (
+          {!focusEdition && (focusChannel === "reddit" || focusChannel === "farcaster") ? (
             <input
               className="zp-subtarget-input"
               type="text"
@@ -1054,7 +1230,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </button>
           <span className="zp-bar-sep" aria-hidden="true" />
           <span style={{ fontSize: 13.5, fontWeight: 620 }}>
-            {t("dist.headerTitle")} · {draftTitle || t("studio.untitled")}
+            {t("dist.headerTitle")} · {runTarget?.edition?.work.title || draftTitle || t("studio.untitled")}
           </span>
         </div>
         <div className="zp-bar-side">
@@ -1121,7 +1297,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
 
           <div className="zp-dist-cta-box">
-            {props.fillScope ? (
+            {props.fillScope && !hasEditions && !isRunningView ? (
               <DraftRule
                 key={props.fillScope}
                 scope={props.fillScope}
@@ -1131,6 +1307,16 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                 t={t}
               />
             ) : null}
+            {!isRunningView && props.canShareFigures && (
+              <label className="zp-edition-share">
+                <input type="checkbox" checked={props.shareFigures} disabled={preparing}
+                  onChange={(event) => props.onShareFigures?.(event.currentTarget.checked)} />
+                {t("dist.shareFigures")}
+              </label>
+            )}
+            {!isRunningView && (missingAccount || missingEdition) && !props.sourceUnavailable && (
+              <span role="alert" className="zp-saved-hint">{t(missingAccount ? "dist.bindAccount" : "dist.pickEdition")}</span>
+            )}
             {prepareTogether && !isRunningView ? (
               <span className="zp-saved-hint">{t("dist.reviewReminder")}</span>
             ) : null}
@@ -1140,13 +1326,13 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                   type="button"
                   className="zp-cta"
                   style={{ width: "100%" }}
-                  disabled={preparing || scheduling || selectedAccounts.length === 0}
+                  disabled={preparing || scheduling || props.sourceUnavailable || missingEdition || missingAccount || !selectedAccounts.length}
                   onClick={() => onStartDelivery(selectedAccounts)}
                 >
                   {preparing ? t("dist.preparing") : props.useXApi && selectedAccounts.every(a => a.defaultChannel === "x-article")
                     ? t("dist.xCreate", { count: selectedAccounts.length }) : t("dist.fillQueue", { count: selectedAccounts.length })}
                 </button>
-                {onScheduleOnServer && scheduleLabels.length > 0 ? (
+                {!hasEditions && onScheduleOnServer && scheduleLabels.length > 0 ? (
                   showSchedulePicker ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                       <span className="zp-saved-hint" style={{ overflowWrap: "anywhere" }}>

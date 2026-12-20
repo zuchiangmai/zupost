@@ -1,3 +1,4 @@
+import { hasTargetEditions, jobForTarget, sameTargetEdition, validTargetEditions } from "./target-edition.ts";
 import type { ChannelRunState, CityIdentitySession, PublishJob } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import type { CityDraftSource } from "./city-article.ts";
@@ -37,7 +38,7 @@ export function isPreviousArticle(ids: ReadonlySet<string> | null, id: string, s
 }
 
 export function validDirectArticles(job: PublishJob): boolean {
-  if (job.directXArticles !== true || job.automatic || job.origin !== "extension" ||
+  if (!validTargetEditions(job) || job.directXArticles !== true || job.automatic || job.origin !== "extension" ||
     (job.surface !== "studio" && job.surface !== "side-panel") ||
     typeof job.draftId !== "string" || !job.draftId.trim() || typeof job.jobId !== "string" || !job.jobId.trim() ||
     !Array.isArray(job.targets)) return false;
@@ -57,6 +58,7 @@ export function validDirectArticles(job: PublishJob): boolean {
 
 export function oldArticleQueue(job: PublishJob, session?: CityIdentitySession) {
   if (job.directXArticles !== undefined) return !validDirectArticles(job);
+  if (!validTargetEditions(job) || (hasTargetEditions(job) && job.targets.some((target) => target.channel === "x-article"))) return true;
   return manualCityArticleQueue(job) && (job.targets.length > 1 || Boolean(session?.xDraftApi));
 }
 
@@ -78,14 +80,22 @@ export function inspectPastArticles(
   let blocked = false;
   let hasRecord = false;
   const urls = new Set<string>();
+  const account = cleanHandle(handle).toLowerCase();
+  const target = job.targets.find((item) => item.channel === "x-article" && cleanHandle(item.expectedHandle).toLowerCase() === account);
+  const current = target ? jobForTarget(job, target) : job;
+  let conflict = false;
   for (const { job: prev, states, paused } of history) {
-    if (!canAccessDelivery(prev, session) ||
-      (prev.draftId !== job.draftId && workTitle(prev.work).trim() !== workTitle(job.work).trim())) continue;
+    if (!canAccessDelivery(prev, session) || prev.entityId !== job.entityId || prev.authorDid !== job.authorDid) continue;
     for (const item of prev.targets) {
-      if (item.channel !== "x-article" || cleanHandle(item.expectedHandle).toLowerCase() !== cleanHandle(handle).toLowerCase()) continue;
+      if (item.channel !== "x-article" || cleanHandle(item.expectedHandle).toLowerCase() !== account) continue;
+      const previous = jobForTarget(prev, item);
+      if (prev.draftId !== job.draftId && previous.draftId !== current.draftId &&
+        workTitle(previous.work).trim() !== workTitle(current.work).trim()) continue;
       const state = states[item.id];
       const url = targetArticleUrl(item, state);
       if (url) urls.add(url);
+      if ((url || state?.state === "draft-ready" || state?.state === "published") &&
+        (target ? !sameTargetEdition(prev, item, job, target) : item.edition)) conflict = true;
       if (state?.state === "draft-ready" || state?.state === "published") hasRecord = true;
       if (state?.state === "running" ||
         (state?.state === "queued" && !paused)) blocked = true;
@@ -93,5 +103,5 @@ export function inspectPastArticles(
     }
   }
   hasRecord ||= urls.size > 0;
-  return { blocked: blocked || hasRecord, hasRecord, url: urls.size === 1 ? [...urls][0] : undefined, uncertain };
+  return { blocked: blocked || hasRecord, hasRecord, url: urls.size === 1 && !conflict ? [...urls][0] : undefined, uncertain: uncertain || conflict };
 }

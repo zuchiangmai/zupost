@@ -768,7 +768,7 @@ export async function convertDeckToManuscript(input: {
     lang &&
     (available.length > 0 || (matchedDraft?.articleLangs?.length ?? 0) > 0) &&
     !available.includes(lang) &&
-    !(available.length === 0 && matchedDraft?.articleBlocks?.length && lang === matchedDraft.lang)
+    !(matchedDraft?.articleBlocks?.length && lang === matchedDraft.lang)
   ) {
     throw new Error("This language edition is not loaded. Open it again in Archive.");
   }
@@ -786,7 +786,7 @@ export async function convertDeckToManuscript(input: {
         : undefined;
   if (matchedDraft && structuredBlocks && structuredBlocks.length > 0) {
     const msTitle = cleanMaterialTitle(
-      msHit?.manuscript.title || matchedDraft.title || item.title,
+      msHit ? msHit.manuscript.title : matchedDraft.title || item.title,
       untitledFallback,
     );
     const neededSlides = [
@@ -903,8 +903,8 @@ export async function convertDeckToManuscript(input: {
     const plainLines = structuredBlocks
       .map((b) => (b.text ?? "").trim())
       .filter(Boolean);
-    const plainText = plainLines.join("\n\n") || matchedDraft.plainText.trim() || msTitle;
-    const msLead = (msHit?.manuscript.lead || matchedDraft.lead || "").trim();
+    const plainText = plainLines.join("\n\n") || (msHit ? msTitle : matchedDraft.plainText.trim() || msTitle);
+    const msLead = (msHit?.manuscript.lead ?? matchedDraft.lead).trim();
     const shortSegments = plainLines.slice(0, 8).map((line, i) =>
       (i === 0 && !line.startsWith(msTitle) ? `${msTitle}\n\n${line}` : line).slice(0, 265),
     );

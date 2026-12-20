@@ -1,3 +1,4 @@
+import { editionAccount, hasTargetEditions, jobForTarget, validTargetEditions } from "./target-edition.ts";
 import type {
   ChannelId,
   ChannelOverride,
@@ -45,6 +46,7 @@ import {
   workTitle,
 } from "./delivery-run.ts";
 import { resolveDeliveryForChannel } from "./format-engine.ts";
+import { receiptEdition } from "./receipt-ledger.ts";
 import { inspectPastArticles, stoppedBeforeArticleCreate, validDirectArticles } from "./x-draft-history.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 import { navigateTabAndWait, waitForTabComplete, withDeadline } from "./scripting-deadline.ts";
@@ -159,8 +161,8 @@ function interruptedState(target: DeliveryTarget, state: ChannelRunState, tabId?
 }
 
 function resolveTargetOverride(job: PublishJob, target: DeliveryTarget): ChannelOverride | undefined {
-  const base = job.overrides?.[target.id] ?? job.overrides?.[target.channel];
-  const { destinationSubtarget } = target;
+  const base = job.overrides?.[target.id] ?? (target.edition ? undefined : job.overrides?.[target.channel]);
+  const destinationSubtarget = target.edition && target.channel === "substack" ? editionAccount(target) : target.destinationSubtarget;
   if (!base && !destinationSubtarget) return undefined;
   return { mode: "synced", ...base, ...(destinationSubtarget ? { destinationSubtarget } : {}) };
 }
@@ -531,8 +533,13 @@ export class SequentialRunner {
     return { signedIn: true, accounts: [account] };
   }
 
-  async start(job: PublishJob): Promise<readonly ActiveDeliveryRun[]> {
+  async start(input: PublishJob): Promise<readonly ActiveDeliveryRun[]> {
+    if (!validTargetEditions(input)) throw new Error("Check the selected account and article version for each destination.");
+    const locked = hasTargetEditions(input);
+    const job = locked ? structuredClone(input) : input;
     await this.ready;
+    if (locked && ((!job.directXArticles && job.targets.some((target) => target.channel === "x-article")) ||
+      this.runs.some((run) => run.job.jobId === job.jobId))) throw new Error("Check the existing delivery in Studio.");
     if (job.directXArticles !== undefined) {
       if (!validDirectArticles(job)) throw new Error("Check the selected X accounts in Studio.");
       const scope = { cityHost: job.cityHost, ...(job.cityDid ? { cityDid: job.cityDid } : {}), viewerDid: job.authorDid };
@@ -560,6 +567,7 @@ export class SequentialRunner {
     await this.ready;
     const found = this.locate(ref);
     if (!found || found.run.paused || found.run.job.automatic || found.state?.state === "running" || isTargetDone(found.state)) return this.runs;
+    if (found.target.edition && (options?.ignoreExpectedHandle || options?.nextChannel)) return this.runs;
     const article = found.target.channel === "x-article";
     if (found.run.job.directXArticles && (article || options?.nextChannel === "x-article")) {
       if (options?.nextChannel) return this.runs;
@@ -572,7 +580,7 @@ export class SequentialRunner {
         return this.runs;
       }
     }
-    if (article && found.state?.state === "draft-ready") return this.focusTargetTab(ref);
+    if ((article || found.target.edition) && found.state?.state === "draft-ready") return this.focusTargetTab(ref);
     if (article && found.state?.state === "stopped" && found.state.code === "save-pending" && options?.nextChannel) return this.runs;
     this.interrupt(ref.runId, ref.targetId);
     const ignoreHandle = options?.ignoreExpectedHandle && !article && options.nextChannel !== "x-article";
@@ -657,12 +665,12 @@ export class SequentialRunner {
     const { draftUrl } = state;
     let tabId = state.tabId;
     const adapter = getComposerAdapter(target.channel);
-    const expected = normalizeChannelHandle(target.channel, target.expectedHandle ?? state.activeHandle);
+    const expected = target.edition ? editionAccount(target) : normalizeChannelHandle(target.channel, target.expectedHandle ?? state.activeHandle);
     const saved = targetArticleUrl(target, state);
     try {
       if (target.channel === "x-article") {
         if (!saved || !adapter) throw new AdapterStopError("Check this article and its original X account.", "account-mismatch");
-        const { job } = found.run;
+        const job = jobForTarget(found.run.job, target);
         const verify = (id: number) => verifySavedXArticle(id, saved, job, target, resolveTargetOverride(job, target));
         const old = tabId !== undefined ? await chrome.tabs.get(tabId).catch(() => undefined) : undefined;
         if (signal.aborted || this.locate(ref)?.state !== state) return;
@@ -695,6 +703,10 @@ export class SequentialRunner {
         return;
       }
       if (tabId === undefined) throw new AdapterStopError("The tab is closed.", "tab-closed");
+      if (target.edition && adapter && !adapter.switchAccount) {
+        await this.useExpectedAccount(adapter, target, tabId, draftUrl, signal);
+        if (signal.aborted || this.locate(ref)?.state !== state) return;
+      }
       const tab = await chrome.tabs.update(tabId, { active: true });
       if (signal.aborted) return;
       if (tab?.windowId !== undefined) {
@@ -762,12 +774,14 @@ export class SequentialRunner {
     const inspection = await this.captureInspection({
       tabId: found.state.tabId,
       channel: found.target.channel,
-      draftId: found.run.job.draftId,
+      draftId: found.target.edition?.draftId ?? found.run.job.draftId,
       draftUrl: found.state.draftUrl,
       ...(found.state.activeHandle ? { activeHandle: found.state.activeHandle } : {}),
     }).catch(() => undefined);
     const latest = this.locate(ref);
-    if (inspection && latest?.state?.state === "draft-ready") {
+    if (inspection && latest?.state === found.state && (!found.target.edition ||
+      (inspection.draftId === found.target.edition.draftId && inspection.channel === found.target.channel &&
+        inspection.draftUrl === found.state.draftUrl))) {
       this.commit(patchTarget(this.runs, ref, { ...latest.state, inspection }));
     }
     return this.runs;
@@ -936,7 +950,8 @@ export class SequentialRunner {
       const found = this.locate(ref);
       if (!found || found.run.paused) return;
       if (focusing && articleSaveWait(this.runs, found.run, found.target)) return;
-      if (this.canRun && !await checkAuthorization(found.run.job, this.canRun).catch(() => false)) {
+      if (!validTargetEditions(found.run.job) ||
+        (this.canRun && !await checkAuthorization(found.run.job, this.canRun).catch(() => false))) {
         if (!signal.aborted) await this.pauseRun(ref.runId);
         return;
       }
@@ -977,8 +992,8 @@ export class SequentialRunner {
     if (!found || found.run.paused || found.state?.state !== "draft-ready") return;
     if (found.run.job.automatic && !inferHandleFromPublishedUrl(found.target.channel, publishedUrl)) return;
     const { run, target, state } = found;
-    const { job } = run;
-    if (this.canRun && !await checkAuthorization(job, this.canRun).catch(() => false)) return;
+    const job = jobForTarget(run.job, target);
+    if (this.canRun && !await checkAuthorization(run.job, this.canRun).catch(() => false)) return;
     if (this.locate(ref)?.state !== state || this.locate(ref)?.run.paused) return;
     const activeHandle =
       (state && "activeHandle" in state ? state.activeHandle : undefined) ??
@@ -1016,7 +1031,7 @@ export class SequentialRunner {
       ...(job.cityDid ? { cityDid: job.cityDid } : {}),
       viewerDid: job.authorDid,
       draftId: job.draftId,
-      ...(run.noteKey ? { noteKey: run.noteKey } : {}),
+      ...(target.edition ? { edition: await receiptEdition(target.edition, override) } : run.noteKey ? { noteKey: run.noteKey } : {}),
       title: delivery.title || workTitle(job.work) || "Published Post",
       excerpt,
       channel: target.channel,
@@ -1036,7 +1051,8 @@ export class SequentialRunner {
       patchRun(
         patchTarget(this.runs, ref, { ...published, noteKey: receipt.noteKey }),
         ref.runId,
-        (item) => ({ ...item, noteKey: receipt.noteKey, receiptCount: receipt.receiptCount }),
+        (item) => target.edition ? { ...item, receiptCount: item.receiptCount + 1 }
+          : { ...item, noteKey: receipt.noteKey, receiptCount: receipt.receiptCount },
       ),
     );
     this.pump();
@@ -1077,8 +1093,8 @@ export class SequentialRunner {
     composeUrl: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
-    if (!expected || !needsOwnBrowserAccount(target.channel)) return;
+    const expected = target.edition ? editionAccount(target) : normalizeChannelHandle(target.channel, target.expectedHandle);
+    if (!expected || (!target.edition && !needsOwnBrowserAccount(target.channel))) return;
     const family = familyOfChannel(target.channel);
     const seen = await waitForActiveHandle(
       tabId,
@@ -1093,7 +1109,7 @@ export class SequentialRunner {
       this.browserAccount.set(family, expected);
       return;
     }
-    if (!active && !adapter.switchAccount) return;
+    if (!active && !adapter.switchAccount && !target.edition) return;
     if (await adapter.switchAccount?.(tabId, expected, signal)) {
       signal.throwIfAborted();
       this.browserAccount.set(family, expected);
@@ -1160,7 +1176,11 @@ export class SequentialRunner {
 
     let tabId: number | undefined;
     try {
-      const { job } = this.locate(ref)?.run ?? found.run;
+      const job = jobForTarget((this.locate(ref)?.run ?? found.run).job, target);
+      if (target.edition && !await this.savedSnapshot()) {
+        throw new AdapterStopError("ZuPost couldn’t save this version. Check local storage and retry.", "dom-changed");
+      }
+      signal.throwIfAborted();
       const override = resolveTargetOverride(job, target);
       const composeUrl = buildComposeUrl(adapter, job, override);
       const manualArticle = article && !job.automatic;
@@ -1289,8 +1309,9 @@ export class SequentialRunner {
       if (signal.aborted) return;
       const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
       const actual = normalizeChannelHandle(target.channel, res.activeHandle);
-      if ((article || adapter.switchAccount) && expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
-        throw new AdapterStopError(`Expected @${expected}, but X is using @${actual}.`, "account-mismatch", actual);
+      if ((article || adapter.switchAccount || (target.edition && needsOwnBrowserAccount(target.channel))) &&
+        expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
+        throw new AdapterStopError(`Expected @${expected}, but ${adapter.label} is using @${actual}.`, "account-mismatch", actual);
       }
       if (article) {
         if (!actual) throw new AdapterStopError("X didn’t confirm this article’s account.", "account-mismatch");

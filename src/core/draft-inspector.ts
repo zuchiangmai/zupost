@@ -12,6 +12,7 @@ import {
   type ConnectedChannelAccount,
 } from "./channel-accounts.ts";
 import { hasStructuredCityArticle } from "./city-article.ts";
+import { assignedEdition, editionChoices } from "./edition-picker.ts";
 import { buildVenuePublishJob, hydrateVenueDraftPair, resolveVenueDraftPair } from "./format-engine.ts";
 import { prepareSlideImages } from "./recap-media.ts";
 
@@ -172,11 +173,18 @@ export async function buildSidePanelQuickJob(input: {
       ? resolveVenueDraftPair(input.drafts, fallback.id)
       : null;
   if (!pair || input.accounts.length === 0) return null;
+  if (pair.primary.targetEditions || pair.primary.editionIds) {
+    const entity = input.session.activeEntityId;
+    if (!entity || (pair.primary.entityId && pair.primary.entityId !== entity) ||
+        (pair.primary.owner && pair.primary.owner !== input.session.activeEntityKind) ||
+        input.accounts.some((a) => a.entityId && a.entityId !== entity)) return null;
+  }
 
   const hydrated = hydrateVenueDraftPair(pair);
   const effectiveAccounts = input.accounts.map((acc) =>
     coerceAccountForWorkKind(acc, hydrated.workKind),
   );
+  if (effectiveAccounts.some((acc) => acc.defaultChannel === "x-article" && acc.xDraftVia === "post")) return null;
   const channels = [...new Set(effectiveAccounts.map((acc) => acc.defaultChannel))];
   const substackAcc = effectiveAccounts.find((acc) => acc.familyId === "substack" && acc.subtarget);
   const redditAcc = effectiveAccounts.find((acc) => acc.familyId === "reddit" && acc.subtarget);
@@ -186,16 +194,24 @@ export async function buildSidePanelQuickJob(input: {
     targets: channels,
     session: input.session,
     surface: "side-panel",
+    ...(pair.primary.targetEditions?.length ? { relayCanonical: false } : {}),
     ...(substackAcc?.subtarget ? { substackPub: substackAcc.subtarget } : {}),
     ...(redditAcc?.subtarget ? { redditSub: redditAcc.subtarget } : {}),
   });
 
-  const targets: DeliveryTarget[] = effectiveAccounts.map((acc) => ({
-    id: acc.id,
-    channel: acc.defaultChannel,
-    ...(acc.handle ? { expectedHandle: acc.handle } : {}),
-    ...(acc.subtarget ? { destinationSubtarget: acc.subtarget } : {}),
-  }));
+  const choices = editionChoices(pair.primary, input.drafts, hydrated.articleWork);
+  const targets: DeliveryTarget[] = [];
+  for (const acc of effectiveAccounts) {
+    const assigned = assignedEdition(pair.primary, choices, acc);
+    if (assigned === null || (!assigned && (choices.length > 1 || pair.primary.editionIds))) return null;
+    targets.push({
+      id: acc.id,
+      channel: acc.defaultChannel,
+      ...(assigned ? { edition: assigned } : {}),
+      ...(acc.handle ? { expectedHandle: acc.handle } : {}),
+      ...(acc.subtarget ? { destinationSubtarget: acc.subtarget } : {}),
+    });
+  }
   const hasDirectXArticle = targets.some((t) => t.channel === "x-article");
 
   const withTargets: PublishJob = {

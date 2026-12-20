@@ -1,3 +1,4 @@
+import { jobForTarget } from "./target-edition.ts";
 import type {
   ChannelId,
   ChannelOverride,
@@ -24,9 +25,10 @@ export function runChannelPreflight(input: {
   readonly session?: ChannelSessionInfo;
   readonly hooks?: readonly PreflightHook[];
 }): readonly PreflightIssue[] {
-  const { job, adapter, session, hooks = [] } = input;
+  const { adapter, session, hooks = [] } = input;
   const channel: ChannelId = adapter.channel;
-  const target = input.target ?? job.targets.find((item) => item.channel === channel);
+  const target = input.target ?? input.job.targets.find((item) => item.channel === channel);
+  const job = target ? jobForTarget(input.job, target) : input.job;
   const override = (target && job.overrides?.[target.id]) ?? job.overrides?.[channel];
   const issues: PreflightIssue[] = [];
 

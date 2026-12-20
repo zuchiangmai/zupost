@@ -3,6 +3,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 import { buildXDraft, draftKey, matchXAccount, saveOneDraft } from "../src/core/official-x.ts";
 import type { XDraftRequest } from "../src/core/x-draft-rpc.ts";
+import { articleSourceId } from "../src/core/x-draft-route.ts";
 
 const win = new Window();
 Object.defineProperty(globalThis, "DOMParser", { value: win.DOMParser, configurable: true });
@@ -45,6 +46,18 @@ const req: XDraftRequest = {
   expectedHandle: "Alpha",
   article: { title: "Title", blocks: [{ kind: "paragraph", text: "Text" }] },
 };
+test("X keeps a full introduction after a subtitle and uses the selected source for retries", async () => {
+  const lead = "文".repeat(2000);
+  const article = await buildXDraft({ ...work, lead, subtitle: "题" });
+  assert.equal(article.lead, "题");
+  assert.deepEqual(article.blocks[0], { kind: "paragraph", text: lead });
+  assert.equal(article.blocks[1]?.kind, "heading");
+  const edition = { lang: "en", draftId: "article-en", revision: 2, work };
+  const key = (root: string) => draftKey({ ...req, sourceId: articleSourceId(root, edition) });
+  assert.equal(key("article-zh"), key("article-en"));
+  assert.equal(articleSourceId("other", edition), JSON.stringify(["article-en", "en"]));
+});
+
 test("official drafts bind one authorized target without account fallback", () => {
   assert.equal(matchXAccount([remote], "entity", "alpha")?.account, "23");
   assert.equal(matchXAccount([remote], "other", "Alpha"), undefined);

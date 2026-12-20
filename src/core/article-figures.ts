@@ -275,7 +275,7 @@ export function extractInlineFiguresFromHtml(
         const rawSrc = readHtmlAttr(imgTag, "src");
         const dataSrc = readHtmlAttr(imgTag, "data-src") || readHtmlAttr(imgTag, "data-original");
         const src = dataSrc && (!rawSrc || rawSrc.startsWith("data:image/svg+xml")) ? dataSrc : rawSrc || dataSrc;
-        const alt = readHtmlAttr(imgTag, "alt") || readHtmlAttr(imgTag, "title");
+        const alt = stripTagsToText(readHtmlAttr(imgTag, "alt") || readHtmlAttr(imgTag, "title"));
         const caption = figCaptionText || stripTagsToText(readHtmlAttr(imgTag, "data-caption"));
         const cid = attrCid || inferCidFromUrl(src);
         if (!cid) continue;
@@ -284,7 +284,9 @@ export function extractInlineFiguresFromHtml(
         inlineUsedCids.add(resolvedAsset.cid);
         pendingInlineFigures.push({
           afterTextBlockCount: cleanBlocks.length,
-          asset: resolvedAsset,
+          asset: alt && alt !== resolvedAsset.name && alt !== resolvedAsset.alt
+            ? { ...resolvedAsset, alt }
+            : resolvedAsset,
           ...(caption ? { caption } : {}),
         });
       }

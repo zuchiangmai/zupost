@@ -22,6 +22,12 @@ Multi-platform creator studio and draft composer Chrome extension (WXT + Manifes
 3. Open **Distribute**, choose signed-in channels and prepare the drafts together. ZuPost renders SVG slides as PNG before handoff. Review and publish each draft on its platform.
 4. Check **Published** for the links. If ZuPost cannot detect a link, paste the published URL when prompted. Pending receipts stay in this browser and retry when the same city and viewer sync again.
 
+### Choose a version for each account
+
+In Post, select a saved language version for each connected account. Open ZuPost and check the title, introduction, images and captions for that account. Only explicitly linked editions appear together. A different article from the same event stays separate. If a version changed or a connection expired, return to Post to confirm it again.
+
+Each queued draft keeps its own text, media and credits. A retry uses that snapshot. For a task with several versions, update an older extension before opening the task. Unconnected users can still edit and store their work.
+
 ### Save an illustrated article to several X accounts
 
 In **Distribute**, choose **X Article** for each signed-in account. Keep the X editor open while ZuPost adds the cover, body images and captions. ZuPost checks the account again after switching and reopens each saved article before advancing. **Saved in X** means the draft has passed that check. Publishing remains a separate action in X.
