@@ -921,3 +921,67 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
     }
   }
 });
+
+test("each selected account has an independent, reversible permission for future editorial drafts", async () => {
+  const ui = new Window({ url: "chrome-extension://zupost/studio.html" });
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  const storage: Record<string, unknown> = {};
+  const globals = {
+    window: ui, document: ui.document, HTMLElement: ui.HTMLElement, Node: ui.Node, navigator: ui.navigator,
+    chrome: { storage: { local: {
+      get: async () => storage,
+      set: async (values: object) => Object.assign(storage, values),
+      remove: async (key: string) => { delete storage[key]; },
+    } } },
+  };
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
+  try {
+    const { createRoot } = await import("react-dom/client");
+    const { DraftRule } = await import("../src/ui/DraftRule.tsx");
+    const { fillRules } = await import("../src/core/auto-fill.ts");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      const account = { id: "editor", entityId: "me:reader", familyId: "x", defaultChannel: "x-article",
+        handle: "author", kind: "primary" as const, displayName: "Author", addedAt: 1 };
+      const publication = { ...account, id: "journal", familyId: "substack", kind: "publication" as const,
+        defaultChannel: "substack", handle: "weekly", subtarget: "weekly" };
+      const verified = { channel: "x-article", activeHandle: "author", signedIn: true, permissionGranted: true };
+      const scope = "personal";
+      const draft = parseDraft({
+        id: "recap-" + "a".repeat(32) + "-en", owner: "me", entityId: "me:reader", format: "article", workKind: "recap",
+        lang: "en", eventId: "event", title: "Example", lead: "", plainText: "Example body", updatedAt: 1,
+        autoFill: { bot: "main", source: "editorial", revision: "a".repeat(64), received: 1 },
+        articleBlocks: [{kind: "paragraph", text: "Example body"}],
+      });
+      assert.ok(draft);
+      root.render(createElement(DraftRule, {
+        scope, draft, accounts: [account, publication, { ...account, id: "other", kind: "delegated" },
+          { ...account, id: "wrong", handle: "missing" }, { ...account, id: "overlap", entityId: "city:example" }],
+        sessions: { "x-article": verified, substack: { ...verified, channel: "substack", activeHandle: "weekly" } },
+        t: (_key, vars) => String(vars?.channel),
+      }));
+      const boxes = () => [...host.querySelectorAll<HTMLInputElement>("input:not(:disabled)")];
+      const rules = () => fillRules(scope, storage);
+      await waitUntil(() => boxes().length === 2 || null);
+      assert.equal(rules().length, 0);
+      boxes()[0]?.click();
+      await waitUntil(() => rules().length === 1 && boxes().some((b) => b.checked) || null);
+      boxes().find((b) => !b.checked)?.click();
+      await waitUntil(() => rules().length === 2 && boxes().filter((b) => b.checked).length === 2 || null);
+      assert.deepEqual(rules().map(({rule}) => rule.target.channel), ["x-article","substack"]);
+      boxes()[0]?.click();
+      await waitUntil(() => rules().length === 1 || null);
+      assert.equal(rules()[0]?.rule.target.channel, "substack");
+    } finally {
+      root.unmount();
+    }
+  } finally {
+    await ui.happyDOM.close();
+    for (const key of Object.keys(globals)) {
+      const desc = saved[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

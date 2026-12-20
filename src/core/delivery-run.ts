@@ -297,6 +297,7 @@ export function enqueueJob(
     if (other.draftId !== job.draftId || other.authorDid !== job.authorDid || other.entityId !== job.entityId ||
       other.cityHost !== job.cityHost || other.cityDid !== job.cityDid || other.sourceRevision !== job.sourceRevision ||
       Boolean(other.automatic) !== Boolean(job.automatic)) return false;
+    if (job.automatic && job.jobId !== other.jobId) return false;
     if (other.directXArticles) return canResumeMixed(run, job);
     if (hasTargetEditions(other) || hasTargetEditions(job)) {
       return !isRunFinished(run) && other.owner === job.owner && other.targets.length === job.targets.length &&

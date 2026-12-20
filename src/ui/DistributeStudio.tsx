@@ -1295,13 +1295,19 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           </div>
 
           <div className="zp-dist-cta-box">
-            {props.fillScope && !hasEditions && !isRunningView ? (
+            {props.fillScope && !isRunningView ? (
               <DraftRule
                 key={props.fillScope}
                 scope={props.fillScope}
-                draft={props.sourceDraft}
-                account={selectedAccounts.length === 1 && !(props.useXApi && selectedAccounts[0]?.defaultChannel === "x-article" && !props.directXIds?.has(selectedAccounts[0].id)) ? selectedAccounts[0] : undefined}
-                session={selectedAccounts[0] ? sessions[selectedAccounts[0].defaultChannel] : undefined}
+                draft={props.sourceUnavailable ? undefined : props.sourceDraft}
+                accounts={selectedAccounts.filter((account) => {
+                  if (props.useXApi && account.defaultChannel === "x-article" && !props.directXIds?.has(account.id)) return false;
+                  if (!hasEditions) return true;
+                  const chosen = targetEditions?.get(account.id);
+                  return chosen && chosen.draftId === props.sourceDraft?.id && chosen.lang === props.sourceDraft.lang &&
+                    chosen.revision === props.sourceDraft.updatedAt;
+                })}
+                sessions={sessions}
                 t={t}
               />
             ) : null}

@@ -33,7 +33,7 @@ import {
   serializeWireCreators,
 } from "../src/core/city-bridge-parser.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
-import { automaticJob, matchesAccount, ruleKey, serializedFills, type FillRule } from "../src/core/auto-fill.ts";
+import { automaticJob, canQueueFill, matchesAccount, readFillRules, serializedFills } from "../src/core/auto-fill.ts";
 import { canAccessDelivery, cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
 import { EMPTY_CITY_SESSION } from "../src/core/pol-bridge.ts";
 import {
@@ -680,21 +680,9 @@ export default defineBackground(() => {
     return item?.scope && item.scope === cityScopeKey(session) ? item : null;
   }
 
-  const readRule = async (session: CityIdentitySession) => {
+  const readRules = async (session: CityIdentitySession) => {
     const scope = cityScopeKey(session);
-    if (!scope) return;
-    const key = ruleKey(scope);
-    const rule = (await chrome.storage.local.get<Record<string, FillRule>>(key))[key];
-    if (
-      rule?.scope === scope &&
-      rule.target?.expectedHandle &&
-      rule.id &&
-      rule.bot &&
-      rule.lang &&
-      Number.isSafeInteger(rule.after) &&
-      (rule.target.channel === "x-article" || rule.target.channel === "medium")
-    )
-      return rule;
+    return scope ? (await readFillRules(scope)).map((entry) => entry.rule) : [];
   };
 
   async function stillCurrent(job: PublishJob): Promise<boolean> {
@@ -722,10 +710,11 @@ export default defineBackground(() => {
       !cache.drafts.some((item) => item.id === draft.id && item.autoFill?.revision === job.contentCid)
     )
       return false;
-    const rule = await readRule(cache.session);
-    if (!rule || rule.id !== job.automatic.rule) return false;
+    const rule = (await readRules(cache.session)).find((item) => item.id === job.automatic?.rule);
+    if (!rule) return false;
     const live = automaticJob(cache.session, rule, draft, job.automatic.tab);
-    return live?.jobId === job.jobId && JSON.stringify(live.work) === JSON.stringify(job.work);
+    return live?.jobId === job.jobId && JSON.stringify(live.targets) === JSON.stringify(job.targets) &&
+      JSON.stringify(live.work) === JSON.stringify(job.work);
   }
 
   const runner = new SequentialRunner({
@@ -794,7 +783,7 @@ export default defineBackground(() => {
     (key) => chrome.storage.local.set({ [key]: true }),
     async (job) => {
       const target = job.targets[0];
-      if (!target || (await runner.getRuns()).some((item) => item.job.draftId === job.draftId)) return false;
+      if (!target || !canQueueFill(await runner.getRuns(), job)) return false;
       const [account] = await runner.probeSessions([target.channel]);
       return matchesAccount(target, account) && (await stillCurrent(job));
     },
@@ -1063,8 +1052,7 @@ export default defineBackground(() => {
           new URL(sender.url).host === req.session.cityHost &&
           normalizedDrafts.some((draft) => draft.autoFill)
         ) {
-          const rule = await readRule(req.session);
-          if (rule) {
+          for (const rule of await readRules(req.session)) {
             for (const draft of normalizedDrafts) {
               const job = automaticJob(req.session, rule, draft, tab);
               if (job && !mergedPosted.some((note) => note.eventId === job.eventId)) await enqueue(job);
