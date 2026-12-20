@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
+import { createArticleFixture } from "../scripts/x-article-bundle.mjs";
 import type { DeliveryTarget, PublishJob } from "../src/contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
 import { currentTarget, enqueueJob, nextFillable, runForDraft } from "../src/core/delivery-run.ts";
@@ -657,4 +658,157 @@ test("the confirmed receipt summarizes the selected account's edited text", asyn
   await runner.settled();
   await runner.confirmTargetPublished({ runId: "job-story", targetId: "acc-alice" }, "https://x.com/alice/status/321");
   assert.equal(excerpt, "Edited for this account");
+});
+
+test("locked accounts switch, reopen and retry with only their own edition, including after a restart", async () => {
+  const browser = installBrowser("alice");
+  const messages = [["alice", "es", "La mesa redonda."], ["bob", "en", "The round table."]] as const;
+  const targets = messages.map(([handle, lang, body]) => ({
+    ...xAccount(handle),
+    edition: {
+      draftId: "draft-" + lang, lang, revision: 7,
+      work: {
+        kind: "article" as const, title: lang, plainText: body, cleanHtml: "<p>" + body + "</p>", links: [], figures: [],
+        shortSegments: [{ text: String(body), media: [] }],
+      },
+    },
+  }));
+  const seen: string[] = [];
+  let saved: readonly ActiveDeliveryRun[] = [];
+  const runner = new SequentialRunner({
+    saveRuns: async (runs) => { saved = structuredClone(runs); },
+    captureInspection: async (input) => { seen.push(input.draftId); return undefined; },
+    onReceipt: async () => { throw new Error("Unexpected receipt"); },
+  });
+  const task = runner.start(job("story", targets));
+  targets[0]!.edition.work.shortSegments[0]!.text = "A later edit in Studio";
+  await task;
+  await runner.settled();
+  assert.deepEqual(seen.slice(0, 2), ["draft-es", "draft-en"]);
+  const restored = new SequentialRunner({
+    loadRuns: async () => saved,
+    onReceipt: async () => { throw new Error("Unexpected receipt"); },
+  });
+  for (const [handle] of messages.toReversed()) {
+    const ref = { runId: "job-story", targetId: xAccount(handle).id };
+    await restored.retryTarget(ref, { ignoreExpectedHandle: true, nextChannel: "medium" });
+    await restored.focusTargetTab(ref);
+    assert.equal(browser.session.active, handle);
+    assert.deepEqual(browser.opened, [100, 101]);
+    for (const [index, [owner, , body]] of messages.entries()) {
+      assert.equal(text(browser.tabs.get(index + 100)), owner + ": filled " + body);
+      assert.equal((await restored.getRuns())[0]?.states[xAccount(owner).id]?.state, "draft-ready");
+    }
+  }
+});
+
+test("locked X articles verify their own language and images after writing, closing and reopening", async () => {
+  const rows = [
+    ["alice", "es", "La plaza", "Una silla libre"],
+    ["bob", "en", "The square", "An empty chair"],
+  ] as const;
+  const browser = installBrowser("alice", async (id) => {
+    const win = browser.tabs.get(id);
+    if (win && !win.document.querySelector("main")) articles.mount(win, win.location.href);
+  });
+  const articles = createArticleFixture(browser.session);
+  const targets = rows.map(([handle, lang, title, plainText]): DeliveryTarget => ({
+    ...xAccount(handle), channel: "x-article",
+    edition: {
+      draftId: "story-" + lang, lang, revision: 1,
+      work: {
+        kind: "article", title, subtitle: lang + " subtitle", lead: lang + " lead",
+        plainText, cleanHtml: "<p>" + plainText + "</p>", links: [],
+        figures: ["photo", "slide"].map((name) => ({
+          blockIndex: 0, caption: lang + " " + name,
+          asset: {
+            cid: name + "-" + lang, name: name + "-" + lang + ".png", mime: "image/png", size: 1,
+            source: { kind: "inline", bytes: Uint8Array.of(lang.charCodeAt(0)) },
+          },
+        })),
+      },
+    },
+  }));
+  const runner = new SequentialRunner({ onReceipt: async () => { throw new Error("Unexpected receipt"); } });
+  await runner.start({ ...job("story", targets), directXArticles: true });
+  await runner.settled();
+  const saved: ActiveDeliveryRun | undefined = (await runner.getRuns())[0];
+  assert.ok(saved);
+  const urls = new Map<string, string>();
+  for (const target of targets) {
+    const state: ActiveDeliveryRun["states"][string] | undefined = saved.states[target.id];
+    assert.equal(state?.state, "draft-ready", JSON.stringify(state));
+    urls.set(target.id, state.draftUrl);
+    assert.ok(state.tabId !== undefined);
+    await chrome.tabs.remove(state.tabId);
+    await runner.handleTabRemoved(state.tabId);
+  }
+  assert.equal(new Set(urls.values()).size, 2);
+  for (const [handle, lang, title, body] of rows.toReversed()) {
+    const targetId = xAccount(handle).id;
+    const runs = await runner.focusTargetTab({ runId: saved.job.jobId, targetId });
+    const state = runs[0]?.states[targetId];
+    assert.equal(state?.state, "draft-ready", JSON.stringify(state));
+    assert.equal(browser.session.active, handle);
+    assert.ok(state.tabId !== undefined);
+    const win = browser.tabs.get(state.tabId);
+    assert.ok(win);
+    assert.equal(win.location.href, urls.get(targetId));
+    assert.equal(win.document.querySelector("textarea")?.value, title);
+    const editor = win.document.querySelector('[data-article-part="body"]');
+    assert.ok(editor);
+    assert.deepEqual(Array.from(editor.querySelectorAll("p"), (p) => p.textContent),
+      [lang + " subtitle", lang + " lead", body]);
+    assert.deepEqual(Array.from(editor.querySelectorAll("img"), (img) => img.src.split("/").pop()),
+      ["photo-" + lang + ".png", "slide-" + lang + ".png"]);
+    assert.deepEqual(Array.from(editor.querySelectorAll("textarea"), (caption) => caption.value),
+      [lang + " photo", lang + " slide"]);
+  }
+  assert.deepEqual(articles.violations, []);
+});
+
+test("two locked publications retain their own article introduction when the second editor has no subtitle field", async () => {
+  const browser = installBrowser("alice", async (tabId) => {
+    const win = browser.tabs.get(tabId);
+    if (!win || win.document.getElementById("post-title")) return;
+    win.document.body.innerHTML = '<textarea id="post-title"></textarea>' +
+      (tabId === 100 ? '<textarea id="post-subtitle"></textarea>' : "") +
+      '<div class="ProseMirror" contenteditable="true"></div>';
+    const editor = win.document.querySelector(".ProseMirror");
+    assert.ok(editor);
+    editor.addEventListener("paste", (event) => {
+      if (event instanceof win.ClipboardEvent) editor.innerHTML = event.clipboardData?.getData("text/html") ?? "";
+    });
+  });
+  const targets = ["en", "es"].map((lang): DeliveryTarget => ({
+    id: "pub-" + lang, channel: "substack", expectedHandle: "editor", destinationSubtarget: "pub-" + lang,
+    edition: {
+      draftId: "draft-" + lang, lang, revision: 3,
+      work: {
+        kind: "article", title: lang + " title", subtitle: lang + " subtitle", lead: lang + " lead",
+        cleanHtml: "<p>" + lang + " body</p>", plainText: lang + " body", links: [], figures: [],
+      },
+    },
+  }));
+  const runner = makeRunner();
+  await runner.start(job("news", targets));
+  await runner.settled();
+  for (const [index, lang] of ["en", "es"].entries()) {
+    const targetId = "pub-" + lang;
+    await runner.focusTargetTab({ runId: "job-news", targetId });
+    const state = (await runner.getRuns())[0]?.states[targetId];
+    assert.equal(state?.state, "draft-ready", JSON.stringify(state));
+    const win = browser.tabs.get(100 + index);
+    assert.equal(win?.location.hostname, targetId + ".substack.com");
+    assert.equal(win?.document.querySelector("textarea")?.value, lang + " title");
+    if (index === 0) {
+      assert.ok(win);
+      const subtitle = win.document.getElementById("post-subtitle");
+      assert.ok(subtitle instanceof win.HTMLTextAreaElement);
+      assert.equal(subtitle.value, lang + " subtitle");
+    }
+    const paragraphs = Array.from(win?.document.querySelectorAll(".ProseMirror p") ?? [], (p) => p.textContent);
+    assert.deepEqual(paragraphs, [...(index ? [lang + " subtitle"] : []), lang + " lead", lang + " body"]);
+  }
+  assert.deepEqual(browser.opened, [100, 101]);
 });

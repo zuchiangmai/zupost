@@ -36,6 +36,7 @@ export function hasStructuredCityArticle(draft: CityDraftSummary): boolean {
 export function cityDraftSource(draft: CityDraftSummary, session: CityScope): CityDraftSource | undefined {
   const scope = cityScopeKey(session);
   if (!scope) return undefined;
+  const credits = (draft.lang ? draft.deckManuscripts?.[draft.lang] : undefined) ?? draft;
   return {
     draftId: draft.id,
     scope,
@@ -45,8 +46,8 @@ export function cityDraftSource(draft: CityDraftSummary, session: CityScope): Ci
     ...(draft.edition ? { edition: draft.edition } : {}),
     ...(draft.lang ? { lang: draft.lang } : {}),
     ...(draft.workKind ? { workKind: draft.workKind } : {}),
-    ...(draft.creator?.length ? { creator: draft.creator } : {}),
-    ...(draft.creditText ? { creditText: draft.creditText } : {}),
+    ...(credits.creator?.length ? { creator: credits.creator } : {}),
+    ...(credits.creditText ? { creditText: credits.creditText } : {}),
     structured: hasStructuredCityArticle(draft),
   };
 }
@@ -55,6 +56,7 @@ export function canReopenCityEdit(
   source: CityDraftSource | undefined,
   draft: CityDraftSummary,
   session: CityScope,
+  allowSiblingLanguage = false,
 ): boolean {
   if (!source || source.draftId !== draft.id) return false;
   const lang = source.lang;
@@ -68,7 +70,8 @@ export function canReopenCityEdit(
   return Boolean(source.scope === cityScopeKey(session) &&
     source.structured === hasStructuredCityArticle(draft) &&
     source.owner === draft.owner && source.entityId === draft.entityId &&
-    source.edition === draft.edition && lang === (draft.lang ?? (edition ? lang : undefined)) &&
+    source.edition === draft.edition && ((allowSiblingLanguage && edition) ||
+      lang === (draft.lang ?? (edition ? lang : undefined))) &&
     source.revision === draft.updatedAt);
 }
 
@@ -169,6 +172,11 @@ export function resolveDraftManuscript(
   if (!map) return undefined;
   const keys = Object.keys(map);
   if (keys.length === 0) return undefined;
+  const requested = preferredLang ?? draft.lang;
+  if (requested && (draft.targetEditions || draft.editionIds || draft.articleBlocks?.length || keys.length > 1)) {
+    const hit = Object.hasOwn(map, requested) ? map[requested] : undefined;
+    return hit ? { langKey: requested, manuscript: hit } : undefined;
+  }
 
   const findKey = (wanted: string | undefined): string | undefined => {
     const clean = wanted?.trim();
@@ -201,14 +209,14 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
       : undefined;
   const activeMsHit = explicitLangHit ?? fallbackMsHit;
   const activeManuscript = activeMsHit?.manuscript;
-  if (activeMsHit && draft.articleRefs?.[activeMsHit.langKey]) {
-    sources.add(draft.articleRefs[activeMsHit.langKey]!);
-  }
+  const lang = activeMsHit?.langKey ?? draft.lang;
+  const ref = lang && draft.articleRefs?.[lang];
+  if (ref) sources.add(ref);
 
   const available = new Map<string, AssetRef>();
   for (const a of draft.assets ?? []) available.set(a.cid, a);
   for (const a of activeManuscript?.assets ?? []) {
-    if (!available.has(a.cid)) available.set(a.cid, a);
+    available.set(a.cid, a);
   }
 
   const blocks = activeManuscript ? activeManuscript.blocks : (draft.articleBlocks ?? []);
@@ -284,7 +292,8 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
         }
         let imageCount = 0;
         for (const cid of cids) {
-          const asset = available.get(cid);
+          const original = available.get(cid);
+          const asset = original && block.alt !== undefined ? { ...original, alt: block.alt } : original;
           if (!asset) {
             missingMedia = true;
             continue;
@@ -303,7 +312,7 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
             "data-caption": caption,
             "data-width": block.width,
             "data-slide": block.slide?.toString(),
-            alt: asset.alt || caption || asset.name,
+            alt: asset.alt ?? caption,
           };
           html.push(
             "<img" +
@@ -327,7 +336,10 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
     assets: [...media.values()],
     sourceRefs: [...sources],
     ...(cover ? { cover } : {}),
-    ...(activeManuscript?.title ? { title: activeManuscript.title } : {}),
-    ...(activeManuscript?.lead ? { lead: activeManuscript.lead } : {}),
+    ...(activeManuscript ? {
+      title: activeManuscript.title,
+      lead: activeManuscript.lead,
+      manuscript: activeManuscript,
+    } : {}),
   };
 }

@@ -1,6 +1,6 @@
 import type { AssetRef, CityDraftSummary, CityMaterialItem, CitySchedulableAccount } from "../contracts/composer.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
-import { normalizeHandle, X_HANDLE } from "./channel-settings.ts";
+import { normalizeHandle, normalizeSubstackSubdomain, X_HANDLE } from "./channel-settings.ts";
 
 export function selectedCityAccounts(
   draft: CityDraftSummary | undefined,
@@ -8,14 +8,25 @@ export function selectedCityAccounts(
   accounts: readonly CitySchedulableAccount[],
   connected: readonly ConnectedChannelAccount[],
 ): string[] {
-  if (!draft?.targets?.length || draft.entityId !== entityId) return [];
+  if (!draft || !entityId || (draft.entityId !== entityId && (draft.entityId || !draft.targetEditions))) return [];
+  const targets = draft.targetEditions ?? draft.targets;
+  if (!targets?.length) return [];
   const selected = new Set<string>();
-  for (const target of draft.targets) {
+  for (const target of targets) {
+    if (target.platform === "substack" && "handle" in target && typeof target.handle === "string") {
+      const publication = normalizeSubstackSubdomain(target.handle);
+      const local = connected.filter((item) => (!item.entityId || item.entityId === entityId) &&
+        item.familyId === "substack" && normalizeSubstackSubdomain(item.subtarget || item.handle) === publication);
+      if (publication && local.length === 1 && local[0]) selected.add(local[0].id);
+      continue;
+    }
     if (draft.owner && draft.owner !== target.owner) return [];
     const matches = accounts.filter((a) => a.platform === target.platform && a.id === target.account &&
       a.owner === target.owner && a.holder === target.holder && a.entityIds.includes(entityId));
     const account = matches[0];
     if (!account?.handle || matches.length !== 1 || (account.platform === "x" && !X_HANDLE.test(account.handle))) return [];
+    if ("handle" in target && typeof target.handle === "string" &&
+      normalizeHandle(account.handle).toLowerCase() !== normalizeHandle(target.handle).toLowerCase()) return [];
     const family = account.platform === "ins" ? "instagram" : account.platform;
     const local = connected.filter((item) => (!item.entityId || item.entityId === entityId) &&
       item.familyId === family && normalizeHandle(item.handle).toLowerCase() === normalizeHandle(account.handle).toLowerCase());

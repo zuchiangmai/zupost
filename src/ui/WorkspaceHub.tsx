@@ -696,34 +696,39 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
             ) : null}
           </div>
 
-          <button type="button" className="zp-cta" style={{ width: "100%", marginBottom: 16 }} onClick={onNewDraft}>
+          <button type="button" className="zp-cta" onClick={onNewDraft}>
             {t("hub.newPost")}
           </button>
 
-          <button
-            type="button"
-            className={`zp-nav-item ${effectiveTab === "drafts" ? "on" : ""}`}
-            onClick={() => onChangeTab("drafts")}
-          >
-            <span>{t("hub.navDrafts")}</span>
-            <span className="zp-nav-count">{totalDraftCount}</span>
-          </button>
-          <button
-            type="button"
-            className={`zp-nav-item ${effectiveTab === "published" ? "on" : ""}`}
-            onClick={() => onChangeTab("published")}
-          >
-            <span>{t("hub.navPublished")}</span>
-            <span className="zp-nav-count">{scopedPosted.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`zp-nav-item ${effectiveTab === "assets" ? "on" : ""}`}
-            onClick={() => onChangeTab("assets")}
-          >
-            <span>{t("hub.navAssets")}</span>
-            <span className="zp-nav-count">{materials.length}</span>
-          </button>
+          <nav className="zp-sections">
+            <button
+              type="button"
+              className={`zp-nav-item ${effectiveTab === "drafts" ? "on" : ""}`}
+              aria-current={effectiveTab === "drafts" ? "page" : undefined}
+              onClick={() => onChangeTab("drafts")}
+            >
+              <span>{t("hub.navDrafts")}</span>
+              <span className="zp-nav-count">{totalDraftCount}</span>
+            </button>
+            <button
+              type="button"
+              className={`zp-nav-item ${effectiveTab === "published" ? "on" : ""}`}
+              aria-current={effectiveTab === "published" ? "page" : undefined}
+              onClick={() => onChangeTab("published")}
+            >
+              <span>{t("hub.navPublished")}</span>
+              <span className="zp-nav-count">{scopedPosted.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`zp-nav-item ${effectiveTab === "assets" ? "on" : ""}`}
+              aria-current={effectiveTab === "assets" ? "page" : undefined}
+              onClick={() => onChangeTab("assets")}
+            >
+              <span>{t("hub.navAssets")}</span>
+              <span className="zp-nav-count">{materials.length}</span>
+            </button>
+          </nav>
         </div>
 
         <div className="zp-rail-foot">
@@ -784,7 +789,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
           </div>
 
           {!cityConnected ? (
-            <button type="button" className="zp-ghost on" style={{ width: "100%" }} onClick={onConnectCity}>
+            <button type="button" className="zp-ghost on" onClick={onConnectCity}>
               {t("city.connect")}
             </button>
           ) : null}
@@ -793,7 +798,6 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn"
-              style={{ minHeight: 34, minWidth: 34, padding: "0 6px" }}
               onClick={onRefreshCity}
             >
               {t("city.sync")}
@@ -801,7 +805,6 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
             <button
               type="button"
               className="zp-link-btn"
-              style={{ minHeight: 34, minWidth: 34, padding: "0 6px" }}
               onClick={onToggleLocale}
             >
               {langToggleLabel}
@@ -820,6 +823,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                 type="search"
                 value={query}
                 onChange={(ev) => setQuery(ev.target.value)}
+                aria-label={t("hub.searchDrafts")}
                 placeholder={t("hub.searchDrafts")}
               />
             </div>
@@ -854,6 +858,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                 type="search"
                 value={query}
                 onChange={(ev) => setQuery(ev.target.value)}
+                aria-label={t("hub.searchPublished")}
                 placeholder={t("hub.searchPublished")}
               />
             </div>
@@ -934,7 +939,8 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                   type="search"
                   value={query}
                   onChange={(ev) => setQuery(ev.target.value)}
-                  placeholder={t("hub.searchAssets", { count: materials.length })}
+                  aria-label={t("hub.searchAssets", { count: materials.length })}
+                  placeholder={t("hub.searchHint")}
                 />
                 <CalendarEventFilter
                   locale={locale}
@@ -965,6 +971,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="all"
+                      aria-pressed={assetTab === "all"}
                       className={`zp-uline-tab ${assetTab === "all" ? "on" : ""}`}
                       onClick={() => selectAssetTab("all")}
                     >
@@ -973,6 +980,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="recaps"
+                      aria-pressed={assetTab === "recaps"}
                       className={`zp-uline-tab ${assetTab === "recaps" ? "on" : ""}`}
                       onClick={() => selectAssetTab("recaps")}
                     >
@@ -981,6 +989,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="articles"
+                      aria-pressed={assetTab === "articles"}
                       className={`zp-uline-tab ${assetTab === "articles" ? "on" : ""}`}
                       onClick={() => selectAssetTab("articles")}
                     >
@@ -989,6 +998,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="photos"
+                      aria-pressed={assetTab === "photos"}
                       className={`zp-uline-tab ${assetTab === "photos" ? "on" : ""}`}
                       onClick={() => selectAssetTab("photos")}
                     >
@@ -997,6 +1007,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="replays"
+                      aria-pressed={assetTab === "replays"}
                       className={`zp-uline-tab ${assetTab === "replays" ? "on" : ""}`}
                       onClick={() => selectAssetTab("replays")}
                     >
@@ -1005,6 +1016,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="audio"
+                      aria-pressed={assetTab === "audio"}
                       className={`zp-uline-tab ${assetTab === "audio" ? "on" : ""}`}
                       onClick={() => selectAssetTab("audio")}
                     >
@@ -1013,6 +1025,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
                     <button
                       type="button"
                       data-cat="text"
+                      aria-pressed={assetTab === "text"}
                       className={`zp-uline-tab ${assetTab === "text" ? "on" : ""}`}
                       onClick={() => selectAssetTab("text")}
                     >
@@ -1036,7 +1049,7 @@ export function WorkspaceHub(props: WorkspaceHubProps): ReactNode {
 
                 {pickedIds.length > 0 ? (
                   <div className="zp-float-dock">
-                    <span className="zp-dock-label">{t("hub.pickedCount", { count: pickedIds.length })}</span>
+                    <span className="zp-dock-label" role="status">{t("hub.pickedCount", { count: pickedIds.length })}</span>
                     <button type="button" className="zp-link-btn" onClick={onClearPick}>
                       {t("hub.clearPick")}
                     </button>

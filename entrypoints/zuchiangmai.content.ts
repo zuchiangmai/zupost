@@ -46,6 +46,7 @@ export default defineContentScript({
 
     try {
       document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
+      document.documentElement.dataset.zupostEditions = "1";
     } catch {}
 
     const safeRespond = (
@@ -152,7 +153,7 @@ export default defineContentScript({
           }
         }
         if (openType === "OPEN_STUDIO" && (parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
-        const approved = current?.drafts.find(item => item.autoFill && item.id === parsed.draft?.id &&
+        const approved = current?.drafts.find(item => !parsed.draft?.targetEditions && item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
         safeSend({

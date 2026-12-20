@@ -1,3 +1,4 @@
+import { editionAccount, hasTargetEditions, sameTargetEdition } from "./target-edition.ts";
 import type {
   ChannelId,
   ChannelRunState,
@@ -235,7 +236,7 @@ export function retryState(target: DeliveryTarget, state: ChannelRunState | unde
 
 function sameArticle(previous: PublishJob, job: PublishJob, target: DeliveryTarget): boolean {
   const prior = previous.targets.find((item) => item.id === target.id);
-  if (target.channel !== "x-article" || prior?.channel !== target.channel ||
+  if (target.channel !== "x-article" || prior?.channel !== target.channel || !sameTargetEdition(previous, prior, job, target) ||
     cleanHandle(prior.expectedHandle).toLowerCase() !== cleanHandle(target.expectedHandle).toLowerCase() ||
     prior.destinationSubtarget !== target.destinationSubtarget || previous.owner !== job.owner ||
     previous.automatic?.rule !== job.automatic?.rule || previous.canonicalSourceChannel !== job.canonicalSourceChannel) return false;
@@ -250,6 +251,7 @@ function canResumeMixed({ job: prior, states, paused }: ActiveDeliveryRun, job: 
     JSON.stringify(prior.work) !== JSON.stringify(job.work)) return false;
   if (!job.targets.every((target) => target.channel !== "x-article" && prior.targets.some((item) =>
     item.id === target.id && item.channel === target.channel && item.expectedHandle === target.expectedHandle &&
+    sameTargetEdition(prior, item, job, target) &&
     item.destinationSubtarget === target.destinationSubtarget &&
     JSON.stringify(prior.overrides?.[item.id] ?? prior.overrides?.[item.channel]) ===
       JSON.stringify(job.overrides?.[target.id] ?? job.overrides?.[target.channel])))) return false;
@@ -258,6 +260,27 @@ function canResumeMixed({ job: prior, states, paused }: ActiveDeliveryRun, job: 
     if (isTargetDone(state)) return true;
     if (item.channel === "x-article") return state?.state === "draft-ready" && !!targetArticleUrl(item, state);
     return job.targets.some((target) => target.id === item.id);
+  });
+}
+
+function normalizedPublication(target: DeliveryTarget): DeliveryTarget {
+  if (target.channel !== "substack") return target;
+  const publication = editionAccount(target);
+  return { ...target, expectedHandle: publication, destinationSubtarget: publication };
+}
+
+function hasPreparedEdition(runs: readonly ActiveDeliveryRun[], job: PublishJob, target: DeliveryTarget): boolean {
+  if (!target.edition || target.channel === "x-article") return false;
+  const requested = normalizedPublication(target);
+  return runs.some(({ job: prior, states, paused }) => {
+    if (prior.authorDid !== job.authorDid || prior.entityId !== job.entityId || prior.owner !== job.owner ||
+      prior.cityDid !== job.cityDid || prior.cityHost !== job.cityHost) return false;
+    return prior.targets.some((item) => {
+      if (!item.edition || item.channel !== target.channel) return false;
+      const state = states[item.id]?.state;
+      return (state === "draft-ready" || state === "published" || state === "running" ||
+        (state === "queued" && !paused)) && sameTargetEdition(prior, normalizedPublication(item), job, requested);
+    });
   });
 }
 
@@ -275,6 +298,11 @@ export function enqueueJob(
       other.cityHost !== job.cityHost || other.cityDid !== job.cityDid || other.sourceRevision !== job.sourceRevision ||
       Boolean(other.automatic) !== Boolean(job.automatic)) return false;
     if (other.directXArticles) return canResumeMixed(run, job);
+    if (hasTargetEditions(other) || hasTargetEditions(job)) {
+      return !isRunFinished(run) && other.owner === job.owner && other.targets.length === job.targets.length &&
+        job.targets.every((target) => other.targets.some((item) =>
+          item.id === target.id && sameTargetEdition(other, item, job, target)));
+    }
     if (run.paused && manualCityArticleQueue(other) && job.targets.some((item) => item.channel !== "x-article")) return false;
     return !other.targets.some((target) => {
       const state = states[target.id];
@@ -290,17 +318,19 @@ export function enqueueJob(
   }
   const resend = job.targets.filter((target) => {
     const state = previous?.states[target.id]?.state;
-    return state !== "published" && state !== "running";
+    return state !== "published" && state !== "running" && !(target.edition && state === "draft-ready");
   });
 
   if (!previous || isRunFinished(previous)) {
+    const targets = job.targets.filter((target) => !hasPreparedEdition(kept, job, target));
+    if (!targets.length && job.targets.length) return { runs: kept, staleTabIds: [] };
     const states: Record<string, ChannelRunState> = {};
-    for (const target of job.targets) states[target.id] = { state: "queued" };
+    for (const target of targets) states[target.id] = { state: "queued" };
     const run: ActiveDeliveryRun = {
-      job,
+      job: targets.length === job.targets.length ? job : { ...job, targets },
       startedAt: now,
       states,
-      ...(job.noteKey ? { noteKey: job.noteKey } : {}),
+      ...(job.noteKey && !hasTargetEditions(job) ? { noteKey: job.noteKey } : {}),
       receiptCount: 0,
     };
     return { runs: withWaitReasons([...kept, run]), staleTabIds: [] };
@@ -311,7 +341,7 @@ export function enqueueJob(
   const resendIds = new Set(resend.map((target) => target.id));
   const keptTargets = previous.job.targets.filter((target) => {
     const state = previous.states[target.id]?.state;
-    return !resendIds.has(target.id) && (state === "published" || state === "running");
+    return !resendIds.has(target.id) && (state === "published" || state === "running" || Boolean(target.edition && state === "draft-ready"));
   });
   const keptIds = new Set(keptTargets.map((target) => target.id));
   const states: Record<string, ChannelRunState> = {};

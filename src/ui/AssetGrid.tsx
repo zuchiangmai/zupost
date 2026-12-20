@@ -1,3 +1,4 @@
+import { Expand } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { CityDraftSummary, CityMaterialItem } from "../contracts/composer.ts";
 import {
@@ -260,14 +261,9 @@ function MaterialBlockTile(props: {
     [item.id, item.kind],
   );
 
-  const handleTileClick = (): void => {
-    if (editorInsertMode && item.kind !== "deck" && !importWorkKind && onDirectInsert) {
-      onDirectInsert();
-      return;
-    }
-    onOpen();
-  };
-
+  const insert = editorInsertMode && item.kind !== "deck" && !importWorkKind ? onDirectInsert : undefined;
+  const action = insert ? t("modal.insertBody") : t("studio.previewBtn");
+  const selection = pickNumber > 0 ? t("modal.removePick") : t("modal.addPick");
   const locale = inferLocaleFromTranslator(t);
   const attribution = formatCreatorAttribution(
     {
@@ -278,22 +274,19 @@ function MaterialBlockTile(props: {
     locale,
     { includeCreditText: false },
   );
-  const metaParts = [attribution, item.eventTitle ?? item.collectionTitle, formatShortDate(item.at)].filter(Boolean);
+  const metaParts = [attribution, item.eventTitle ?? item.collectionTitle].filter(Boolean);
   const workClass = effectiveWorkKind ? ` work-${effectiveWorkKind}` : "";
 
   return (
     <div
       className={`zp-mat-tile kind-${item.kind}${workClass} ${pickNumber > 0 ? "picked" : ""} ${compact ? "compact" : ""}`}
-      role="button"
-      tabIndex={0}
-      onClick={handleTileClick}
-      onKeyDown={(ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          handleTileClick();
-        }
-      }}
     >
+      <button
+        type="button"
+        className="zp-mat-primary"
+        aria-label={`${action} · ${kindBadgeText} · ${title}`}
+        onClick={insert ?? onOpen}
+      />
       <div className="zp-mat-visual">
         {thumb ? (
           <img
@@ -334,48 +327,42 @@ function MaterialBlockTile(props: {
 
         <span className={`zp-mat-type-pill kind-${item.kind}${workClass}`}>{kindBadgeText}</span>
 
-        {editorInsertMode ? (
+        {insert ? (
           <button
             type="button"
             className="zp-tile-zoom-btn"
-            aria-label={t("studio.previewBtn")}
+            aria-label={`${t("studio.previewBtn")} · ${title}`}
             title={t("studio.previewBtn")}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onOpen();
-            }}
+            onClick={onOpen}
           >
-            ⤢
+            <Expand size={16} aria-hidden="true" />
           </button>
-        ) : (
+        ) : !editorInsertMode ? (
           <button
             type="button"
             className="zp-pick-hit"
-            aria-label={title}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onTogglePick();
-            }}
+            aria-label={`${t("modal.addPick")} · ${title}`}
+            aria-pressed={pickNumber > 0}
+            title={selection}
+            onClick={onTogglePick}
           >
             <span className={`zp-pick-dot ${pickNumber > 0 ? "on" : ""}`}>
               {pickNumber > 0 ? pickNumber : ""}
             </span>
           </button>
-        )}
+        ) : null}
       </div>
 
       <div className="zp-mat-caption">
-        <div className="zp-mat-title">{title}</div>
+        <div className="zp-mat-title" title={title}>{title}</div>
         <div className="zp-mat-foot">
-          <span className="zp-mat-meta">{metaParts.join(" · ") || localizedKindLabel(displayKindItem, t)}</span>
+          {metaParts.length ? <span className="zp-mat-meta" title={metaParts.join(" · ")}>{metaParts.join(" · ")}</span> : null}
           {!compact && importWorkKind && onQuickConvert ? (
             <button
               type="button"
               className="zp-mat-quick-btn"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onQuickConvert();
-              }}
+              aria-label={`${t(importWorkKind === "article" ? "modal.importArticle" : "modal.importRecap")} · ${title}`}
+              onClick={onQuickConvert}
             >
               {t(importWorkKind === "article" ? "modal.importArticle" : "modal.importRecap")}
             </button>
@@ -412,32 +399,26 @@ export function AssetGrid(props: AssetGridProps): ReactNode {
     [items],
   );
 
-  if (sortedItems.length === 0) {
-    return (
-      <div style={{ padding: "32px 12px", textAlign: "center", color: "var(--zp-ink-3)", fontSize: 13 }}>
-        {t("hub.emptyAssets")}
-      </div>
-    );
-  }
-
-  const sliced = sortedItems.slice(0, visibleLimit);
-
   const dateGroups = useMemo(() => {
     const map = new Map<string, CityMaterialItem[]>();
-    for (const item of sliced) {
+    for (const item of sortedItems.slice(0, visibleLimit)) {
       const key = formatCalendarHeading(toDateKey(item.at));
       const bucket = map.get(key) ?? [];
       bucket.push(item);
       map.set(key, bucket);
     }
     return [...map.entries()];
-  }, [sliced]);
+  }, [sortedItems, visibleLimit]);
+
+  if (dateGroups.length === 0) {
+    return <div className="zp-assets-empty" role="status">{t("hub.emptyAssets")}</div>;
+  }
 
   return (
     <div>
       {dateGroups.map(([dateLabel, bucket]) => (
         <section key={dateLabel} className="zp-time-section">
-          <div className="zp-album-date">
+          <div className="zp-album-date" role="heading" aria-level={2}>
             <span>{dateLabel}</span>
             <span className="zp-album-date-cnt">{bucket.length}</span>
           </div>

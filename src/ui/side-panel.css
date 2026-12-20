@@ -1,0 +1,253 @@
+.zp-sp-wrap {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.zp-sp-wrap :where(button, input, summary, select, a):focus-visible {
+  outline: 2px solid var(--zp-accent);
+  outline-offset: 2px;
+}
+
+.zp-sp-wrap button {
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.zp-sp-wrap button:disabled,
+.zp-sp-wrap button[aria-disabled="true"] {
+  background: var(--zp-surface);
+  color: var(--zp-ink-3);
+  cursor: not-allowed;
+}
+
+.zp-sp-wrap .zp-link-btn:disabled {
+  background: transparent;
+}
+
+.zp-sp-wrap button[aria-busy="true"] {
+  cursor: progress;
+  color: var(--zp-accent);
+  background: var(--zp-accent-soft);
+}
+
+.zp-sp-wrap .zp-sp-head,
+.zp-sp-wrap .zp-sp-done-row {
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.zp-sp-wrap .zp-sp-head {
+  flex-wrap: wrap;
+}
+
+.zp-sp-wrap .zp-sp-done-row strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--zp-ink-2);
+}
+
+.zp-sp-title {
+  font-size: 19px;
+  line-height: 1.45;
+  margin: 20px 0 12px;
+  text-wrap: pretty;
+}
+
+.zp-sp-switch {
+  width: 100%;
+  margin: 16px 0 12px;
+}
+
+.zp-sp-progress {
+  display: flex;
+  align-items: center;
+  gap: 4px 18px;
+  flex-wrap: wrap;
+  color: var(--zp-ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  margin: 10px 0 14px;
+}
+
+.zp-sp-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+}
+
+.zp-sp-task {
+  border-top: 1px solid var(--zp-hair-2);
+  padding-block: 16px;
+}
+
+.zp-sp-task.zp-sp-focus-card {
+  background: var(--zp-raised);
+  margin: 0 -8px;
+  border: 1px solid var(--zp-hair-2);
+  border-radius: 12px;
+  padding: 14px 10px 4px;
+  box-shadow: none;
+}
+
+.zp-sp-task.zp-sp-focus-card + .zp-sp-task {
+  border-top-color: transparent;
+}
+
+.zp-sp-account,
+.zp-sp-actions,
+.zp-sp-preview {
+  display: flex;
+  align-items: center;
+  gap: 4px 9px;
+}
+
+.zp-sp-account .zp-brand-icon {
+  flex: none;
+}
+
+.zp-sp-account :is(.zp-cta, .zp-ghost) {
+  min-width: 62px;
+  max-width: 36%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  flex: none;
+}
+
+.zp-sp-actions,
+.zp-sp-preview {
+  flex-wrap: wrap;
+}
+
+.zp-sp-preview {
+  padding-left: 29px;
+  justify-content: space-between;
+  color: var(--zp-ink-2);
+  font-size: 13px;
+}
+
+.zp-sp-preview img {
+  width: 100%;
+  border-radius: 6px;
+  max-height: 164px;
+  object-fit: contain;
+}
+
+.zp-sp-link {
+  max-width: 36%;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.zp-sp-identity {
+  flex: 1;
+  min-width: 0;
+}
+
+.zp-sp-identity :is(strong, span) {
+  display: block;
+}
+
+.zp-sp-identity strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.zp-sp-identity span {
+  font-size: 13px;
+  color: var(--zp-ink-2);
+  margin-top: 3px;
+}
+
+.zp-sp-identity .warn,
+.zp-sp-options details > summary {
+  color: var(--zp-clay);
+}
+
+.zp-sp-identity .done {
+  color: var(--zp-ok);
+}
+
+.zp-sp-notice,
+.zp-sp-warning {
+  margin: 10px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  color: var(--zp-ink-2);
+  background: var(--zp-surface);
+  font-size: 13px;
+}
+
+.zp-sp-warning {
+  color: var(--zp-clay);
+  background: var(--zp-clay-bg);
+}
+
+.zp-sp-options {
+  color: var(--zp-ink-2);
+  font-size: 13px;
+  padding: 0;
+}
+
+.zp-sp-task > .zp-sp-options {
+  margin-top: 4px;
+  border-top: 1px solid var(--zp-hair);
+}
+
+.zp-sp-options > summary {
+  cursor: pointer;
+  min-height: 44px;
+  line-height: 24px;
+  padding: 10px 6px;
+  font-weight: 560;
+}
+
+.zp-sp-options > summary:hover {
+  color: var(--zp-accent);
+}
+
+.zp-sp-options[open] {
+  padding-bottom: 6px;
+}
+
+.zp-sp-options .zp-confirm-link {
+  display: block;
+}
+
+.zp-sp-options .zp-confirm-link button {
+  padding: 0 6px;
+}
+
+.zp-sp-sr {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@container (max-width: 310px) {
+  .zp-sp-preview {
+    padding: 0;
+  }
+  .zp-sp-account :is(.zp-cta, .zp-ghost) {
+    padding-inline: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .zp-sp-account button {
+    transition: background-color 130ms ease, color 130ms ease;
+  }
+  .zp-sp-task.zp-sp-focus-card {
+    animation: zp-sp-current 160ms ease-out;
+  }
+  @keyframes zp-sp-current {
+    from { border-color: var(--zp-accent); }
+  }
+}

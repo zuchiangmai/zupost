@@ -5,6 +5,8 @@ import type {
   CityArticleBlock,
   CityArticleTextMark,
   CityBridgeBundle,
+  CityAgentContribution,
+  CityContributions,
   CityCreatorCredit,
   CityDeckSection,
   CityDraftSummary,
@@ -160,20 +162,16 @@ export function parseCreatorCredit(raw: unknown): CityCreatorCredit | null {
     ...(type ? { type } : {}),
     ...(role ? { role } : {}),
     ...(roleName ? { roleName } : {}),
-    ...(url ? { url } : {}),
+    ...(url && isValidHttpCreditUrl(url) ? { url } : {}),
     ...(handle ? { handle } : {}),
   };
 }
 
-export function parseCreatorCredits(raw: unknown): {
-  readonly creator?: readonly CityCreatorCredit[];
-  readonly creditText?: string;
-} {
-  if (!isRecord(raw)) return {};
+function parsePeople(raw: unknown): CityCreatorCredit[] {
   const seen = new Set<string>();
   const creator: CityCreatorCredit[] = [];
-  if (Array.isArray(raw.creator)) {
-    for (const entry of raw.creator) {
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
       if (creator.length >= 50) break;
       const parsed = parseCreatorCredit(entry);
       if (!parsed) continue;
@@ -190,12 +188,55 @@ export function parseCreatorCredits(raw: unknown): {
       creator.push(parsed);
     }
   }
+  return creator;
+}
+
+function parseAgent(raw: unknown): CityAgentContribution | undefined {
+  if (!isRecord(raw)) return;
+  const field = (v: unknown, limit: number) => typeof v === "string" ? v.trim().slice(0, limit) : "";
+  const name = field(raw.name, 160);
+  const model = field(raw.model, 512);
+  const roleName = field(raw.roleName, 160);
+  const url = field(raw.url, 2000);
+  if (!roleName || (!name && !model) || (url && !isValidHttpCreditUrl(url))) return;
+  const person = parseCreatorCredit(raw.operator);
+  if (raw.operator !== undefined && !person?.did && !person?.name) return;
+  const partners = raw.with;
+  if (partners !== undefined && (!Array.isArray(partners) || !partners.length || partners.length > 150 ||
+    partners.some((p) => typeof p !== "string" || !p.startsWith("did:") || p.length > 512) ||
+    new Set(partners).size !== partners.length)) return;
+  const { role, roleName: label, handle, ...operator } = person ?? {};
+  return {
+    roleName, ...(name ? { name } : {}), ...(model ? { model } : {}), ...(url ? { url } : {}),
+    ...(person ? { operator } : {}), ...(partners ? { with: partners } : {}),
+  };
+}
+
+export function parseCreatorCredits(raw: unknown): CityContributions & {
+  readonly creator?: readonly CityCreatorCredit[];
+  readonly creditText?: string;
+} {
+  if (!isRecord(raw)) return {};
+  const creator = parsePeople(raw.creator);
+  const contributor = parsePeople(raw.contributor);
+  const translator = parsePeople(raw.translator);
+  const agents = new Map<string, CityAgentContribution>();
+  if (Array.isArray(raw.agent)) {
+    for (const item of raw.agent) {
+      const parsed = parseAgent(item);
+      if (parsed) agents.set(JSON.stringify(parsed), parsed);
+      if (agents.size === 50) break;
+    }
+  }
   const creditText =
     typeof raw.creditText === "string" && raw.creditText.trim()
       ? raw.creditText.trim().slice(0, 2000)
       : undefined;
   return {
     ...(creator.length > 0 ? { creator } : {}),
+    ...(contributor.length ? { contributor } : {}),
+    ...(translator.length ? { translator } : {}),
+    ...(agents.size ? { agent: [...agents.values()] } : {}),
     ...(creditText ? { creditText } : {}),
   };
 }
@@ -500,6 +541,7 @@ function parseArticleBlock(raw: unknown, manuscript = false): CityArticleBlock |
       : parsedMarks;
   return {
     kind: normalizedKind,
+    ...(typeof raw.alt === "string" ? { alt: raw.alt } : {}),
     ...(typeof text === "string" ? { text } : {}),
     ...(marks.length > 0 ? { marks } : {}),
     ...(typeof level === "number" && Number.isInteger(level) && level > 0 && level <= 3 ? { level } : {}),
@@ -553,6 +595,7 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
   const credits = parseCreatorCredits(raw);
   return {
     title,
+    ...(typeof raw.subtitle === "string" ? { subtitle: raw.subtitle } : {}),
     lead,
     blocks,
     ...(assets !== undefined ? { assets } : {}),
@@ -564,6 +607,26 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
 export function parseDraft(raw: unknown): CityDraftSummary | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) return null;
   const targets = parseDraftTargets(raw.targets);
+  const ids = raw.editionIds;
+  if (ids !== undefined && (!Array.isArray(ids) || !ids.includes(raw.id) || ids.length > 256 ||
+    ids.some((id) => typeof id !== "string" || !id.trim()) || new Set(ids).size !== ids.length)) return null;
+  const locks: NonNullable<CityDraftSummary["targetEditions"]>[number][] = [];
+  if (raw.targetEditions !== undefined) {
+    if (!ids || !Array.isArray(raw.targetEditions) || !raw.targetEditions.length || raw.targetEditions.length > 256) return null;
+    const used = new Set<string>();
+    for (const row of raw.targetEditions) {
+      const target = parseDraftTargets([row])?.[0];
+      if (!target || !isRecord(row) || typeof row.draftId !== "string" || !ids.includes(row.draftId) ||
+        typeof row.lang !== "string" || !/^[a-zA-Z][a-zA-Z0-9-]{0,34}$/.test(row.lang) ||
+        typeof row.updatedAt !== "number" || !Number.isSafeInteger(row.updatedAt) || row.updatedAt < 0 ||
+        (row.handle !== undefined && (typeof row.handle !== "string" || !row.handle.trim()))) return null;
+      const key = JSON.stringify(target);
+      if (used.has(key) || (targets && !targets.some((t) => JSON.stringify(t) === key))) return null;
+      used.add(key);
+      locks.push({ ...target, draftId: row.draftId, lang: row.lang, updatedAt: row.updatedAt,
+        ...(row.handle ? { handle: row.handle } : {}) });
+    }
+  }
   const segments: { text: string; assetCids: string[] }[] = [];
   if (raw.segments !== undefined) {
     if (!Array.isArray(raw.segments)) return null;
@@ -670,6 +733,8 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
   const articleBlocks = Array.isArray(raw.articleBlocks)
     ? raw.articleBlocks.map((b) => parseArticleBlock(b)).filter((b): b is CityArticleBlock => b !== null)
     : [];
+  if (ids && (typeof raw.updatedAt !== "number" || !Number.isSafeInteger(raw.updatedAt) || raw.updatedAt < 0 ||
+    (Array.isArray(raw.articleBlocks) && raw.articleBlocks.length !== articleBlocks.length))) return null;
   const primaryManuscript = deckManuscripts
     ? (lang ? deckManuscripts[lang] : undefined) ?? deckManuscripts.original ?? Object.values(deckManuscripts)[0]
     : undefined;
@@ -682,6 +747,9 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
 
   return {
     id: raw.id,
+    ...(typeof raw.subtitle === "string" ? { subtitle: raw.subtitle } : {}),
+    ...(ids ? { editionIds: ids } : {}),
+    ...(locks.length ? { targetEditions: locks } : {}),
     ...(isRecord(raw.autoFill) &&
     typeof raw.autoFill.bot === "string" &&
     raw.autoFill.bot &&
@@ -963,6 +1031,18 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
     ? rawDrafts.map(parseDraft).filter((d): d is CityDraftSummary => d !== null)
     : undefined;
   const drafts = parsedDrafts && parsedDrafts.length > 0 ? parsedDrafts : undefined;
+  if (draft?.targetEditions) {
+    const peers = drafts ?? [draft];
+    if (rawDrafts && peers.length !== rawDrafts.length) return null;
+    const candidates = new Map(peers.map((item) => [item.id, item]));
+    if (candidates.size !== peers.length) return null;
+    for (const lock of draft.targetEditions) {
+      const source = lock.draftId === draft.id ? draft : candidates.get(lock.draftId);
+      if (!source || source.updatedAt !== lock.updatedAt || source.owner !== draft.owner ||
+        source.entityId !== draft.entityId || source.eventId !== draft.eventId ||
+        ((source.lang ?? "und") !== lock.lang && !source.deckManuscripts?.[lock.lang])) return null;
+    }
+  }
 
   const bundle =
     parseCityStatePayload(raw.bundle) ??
@@ -1026,6 +1106,11 @@ export function mergeCityDraftLists(
     if (!parsed) continue;
     const prev = byId.get(parsed.id);
     if (prev && prev.updatedAt > parsed.updatedAt) continue;
+    if (prev?.targetEditions && !parsed.targetEditions && prev.updatedAt === parsed.updatedAt &&
+        prev.owner === parsed.owner && prev.entityId === parsed.entityId && prev.lang === parsed.lang) {
+      byId.set(parsed.id, { ...parsed, targetEditions: prev.targetEditions, editionIds: parsed.editionIds ?? prev.editionIds ?? [parsed.id] });
+      continue;
+    }
     byId.set(parsed.id, parsed);
   }
   return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -1108,6 +1193,12 @@ export async function runOpenStudioHandoff(
     const cached = await deps.readCityCache();
     const prevCity = !parsed.bundle || sameCityScope(cached?.session, parsed.bundle.session) ? cached : undefined;
     const mergedDrafts = mergeCityDraftLists(prevCity?.drafts ?? [], incomingDrafts);
+    if (parsed.draft?.targetEditions) {
+      const saved = new Map(mergedDrafts.map((item) => [item.id, item.updatedAt]));
+      if (saved.get(parsed.draft.id) !== parsed.draft.updatedAt ||
+          parsed.draft.targetEditions.some((lock) => saved.get(lock.draftId) !== lock.updatedAt))
+        throw new Error("This draft changed. Review it in Post.");
+    }
     const nextSchedulable = parsed.bundle?.schedulableAccounts ?? prevCity?.schedulableAccounts;
     const nextCity = {
       session: parsed.bundle?.session ?? prevCity?.session ?? deps.defaultSession,

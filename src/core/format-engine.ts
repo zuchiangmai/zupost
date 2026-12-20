@@ -83,6 +83,7 @@ export interface ReverseImagePlacement {
 }
 
 export interface ResolvedArticleDelivery {
+  readonly subtitle?: string;
   readonly kind: "article";
   readonly title: string;
   readonly lead?: string;
@@ -513,6 +514,7 @@ export function buildArticlePayload(
   return {
     kind: "article",
     title: override?.title ?? work.title,
+    ...(work.subtitle ? { subtitle: work.subtitle } : {}),
     ...(lead ? { lead } : {}),
     ...(cover ? { cover } : {}),
     cleanHtml: sanitizedHtml,
@@ -1170,10 +1172,12 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
   const deckSource = independent ? undefined : pair.deckDraft ?? (pair.primary.deckSections ? pair.primary : undefined);
   const deckSections = deckSource?.deckSections ?? [];
 
-  const title = (structured?.title || articleSource.title || deckSource?.title || "").trim();
-  const lead = (structured?.lead || articleSource.lead || deckSource?.lead || "").trim();
+  const manuscript = structured?.manuscript;
+  const title = (structured?.title ?? (articleSource.title || deckSource?.title || "")).trim();
+  const subtitle = manuscript ? manuscript.subtitle : articleSource.subtitle;
+  const lead = (structured?.lead ?? (articleSource.lead || deckSource?.lead || "")).trim();
 
-  const plainText =
+  const plainText = manuscript ? manuscript.blocks.map((b) => b.text?.trim()).filter(Boolean).join("\n\n") :
     (independent || pair.articleDraft) && articleSource.plainText.trim().length > 0
       ? articleSource.plainText.trim()
       : deckSections.length > 0
@@ -1189,6 +1193,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     rawHtml: structured.bodyHtml,
     fallbackHtml: fallback.cleanHtml,
     attachedMedia: curatedAssets,
+    ...(structured.cover ? { coverAsset: structured.cover } : {}),
   }) : undefined;
   const { cleanHtml, blockCount } = extracted ?? fallback;
   const cover = structured ? structured.cover : curatedAssets[0];
@@ -1206,7 +1211,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     };
   });
 
-  const sourceRefSet = new Set<string>();
+  const sourceRefSet = new Set<string>(structured?.sourceRefs);
   for (const r of articleSource.fromRefs ?? []) sourceRefSet.add(r);
   for (const r of deckSource?.fromRefs ?? []) sourceRefSet.add(r);
   for (const r of collectAssetRefs(curatedAssets)) sourceRefSet.add(r);
@@ -1229,12 +1234,13 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
             ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
           }));
 
-  const workKind = articleSource.workKind ?? deckSource?.workKind;
-  const creator = articleSource.creator ?? deckSource?.creator;
-  const creditText = articleSource.creditText ?? deckSource?.creditText;
+  const workKind = manuscript?.workKind ?? articleSource.workKind ?? deckSource?.workKind;
+  const creator = manuscript ? manuscript.creator : articleSource.creator ?? deckSource?.creator;
+  const creditText = manuscript ? manuscript.creditText : articleSource.creditText ?? deckSource?.creditText;
 
   const articleWork: ArticleWork = {
     kind: "article",
+    ...(subtitle ? { subtitle } : {}),
     ...(workKind ? { workKind } : {}),
     title,
     ...(lead ? { lead } : {}),

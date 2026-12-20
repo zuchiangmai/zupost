@@ -6,11 +6,20 @@ export function isSlideVector(asset: AssetRef): boolean {
     (asset.source.kind === "url" && /^data:image\/svg\+xml/i.test(asset.source.url));
 }
 
+function renderedSlide(asset: AssetRef, slide: AssetRef): AssetRef {
+  const { aspectCrops, ...original } = asset;
+  const { cid, name, mime, source, size, width, height } = slide;
+  return {
+    ...original, cid, name, mime, source, size,
+    ...(width ? { width } : {}), ...(height ? { height } : {}),
+  };
+}
+
 const preparing = new Map<string, Promise<AssetRef>>();
 
 export async function renderSlideImage(asset: AssetRef, cityHost: string): Promise<AssetRef> {
   const existing = preparing.get(asset.cid);
-  if (existing) return existing;
+  if (existing) return renderedSlide(asset, await existing);
   const render = async (): Promise<AssetRef> => {
     const cid = "local-slide-png-" + asset.cid;
     const cached = await readLocalMediaObjectUrl(cid);
@@ -70,7 +79,7 @@ export async function prepareSlideImages(
   function image(asset: AssetRef): Promise<AssetRef> {
     if (!isSlideVector(asset)) return Promise.resolve(asset);
     const pending = cached.get(asset.cid);
-    if (pending) return pending;
+    if (pending) return pending.then((slide) => renderedSlide(asset, slide));
     const task = convert(asset, job.cityHost);
     cached.set(asset.cid, task);
     return task;
@@ -114,6 +123,10 @@ export async function prepareSlideImages(
     }
   }
   const work = await prepare(job.work);
+  const targets = await Promise.all(job.targets.map(async (target) => target.edition ? {
+    ...target,
+    edition: { ...target.edition, work: await article(target.edition.work) },
+  } : target));
   const overrides: Record<string, ChannelOverride> = {};
   for (const [channel, entry] of Object.entries(job.overrides ?? {})) {
     if (!entry) continue;
@@ -125,5 +138,5 @@ export async function prepareSlideImages(
         (await cached.get(cid))?.cid ?? cid)) } : {}),
     };
   }
-  return { ...job, work, ...(job.overrides ? { overrides } : {}) };
+  return { ...job, work, targets, ...(job.overrides ? { overrides } : {}) };
 }

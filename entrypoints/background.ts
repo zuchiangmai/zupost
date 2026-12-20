@@ -1,3 +1,4 @@
+import { hasTargetEditions } from "../src/core/target-edition.ts";
 import { withDeadline } from "../src/core/scripting-deadline.ts";
 import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT, verifiedDraftReceipt } from "../src/core/x-draft-rpc.ts";
 import { defineBackground } from "wxt/utils/define-background";
@@ -877,7 +878,7 @@ export default defineBackground(() => {
       if (req.type === "START_DELIVERY" && req.job.automatic) {
         return { ok: false, error: "Automatic delivery requires a verified city draft." };
       }
-      if (req.type === "START_DELIVERY" && req.job.directXArticles !== undefined && !extensionUiSender(sender)) {
+      if (req.type === "START_DELIVERY" && (req.job.directXArticles !== undefined || hasTargetEditions(req.job)) && !extensionUiSender(sender)) {
         return { ok: false, error: "Select your browser accounts in ZuPost Studio." };
       }
       if (req.type === "GET_DELIVERIES") return { ok: true, runs: await runner.getRuns() };

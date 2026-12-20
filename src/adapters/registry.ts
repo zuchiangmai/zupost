@@ -1,3 +1,4 @@
+import { articleIntro } from "./article-intro.ts";
 import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext, PublishJob, ChannelOverride, DeliveryTarget } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
 import { xArticleUrl } from "../core/delivery-run.ts";
@@ -136,12 +137,11 @@ function xArticleEdition(job: PublishJob, target: DeliveryTarget, override?: Cha
   if (delivery.kind !== "article") throw new AdapterStopError("This channel requires an article manuscript.");
   if (!delivery.title.trim()) throw new AdapterStopError("Add an article title before filling X.");
   const clean = delivery.cleanHtml.trim() || manuscriptToCleanHtml(delivery.plainText, delivery.title).cleanHtml;
-  const { anchoredHtml, placements } = buildAnchoredArticleHtml(clean, delivery.orderedFigures, undefined, delivery.lead);
+  const intro = articleIntro(delivery);
+  const { anchoredHtml, placements } = buildAnchoredArticleHtml(clean, delivery.orderedFigures, undefined, intro.plain);
   if (!anchoredHtml) throw new AdapterStopError("Add the article body before filling X.");
   const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  const lead = delivery.lead?.trim();
-  const html = lead && !anchoredHtml.includes(lead) && !anchoredHtml.includes(escape(lead))
-    ? "<p>" + escape(lead) + "</p>" + anchoredHtml : anchoredHtml;
+  const html = intro.html + anchoredHtml;
   let legacyHtml = html;
   const figures = placements.map(({ anchorToken, caption }) => {
     if (caption?.trim()) {
@@ -155,7 +155,7 @@ function xArticleEdition(job: PublishJob, target: DeliveryTarget, override?: Cha
     ...(legacyHtml === html ? {} : { legacyHtml }),
   };
   const payload: ArticleInjectPayload = {
-    expectedHandle, title: delivery.title, htmlContent: html, plainText: delivery.plainText, reverseFigures: [],
+    expectedHandle, title: delivery.title, htmlContent: html, plainText: intro.plain + delivery.plainText, reverseFigures: [],
     ...(job.automatic ? { automatic: true } : {}),
     ...(legacyHtml === html ? {} : { legacyHtml }),
   };
@@ -381,6 +381,7 @@ async function prepareArticleInjectPayload(
   if (delivery.kind !== "article") {
     throw new Error("This channel requires an article manuscript.");
   }
+  const intro = articleIntro(delivery, channel === "substack");
   const substackHeroCover = channel === "substack" ? delivery.cover : undefined;
   const firstInline = delivery.inlineFigures[0];
   const hasBodyText = Boolean(delivery.cleanHtml.trim());
@@ -442,10 +443,12 @@ async function prepareArticleInjectPayload(
   return {
     ...(ctx.job.automatic ? { automatic: true } : {}),
     title: delivery.title,
-    ...(delivery.lead ? { lead: delivery.lead } : {}),
-    htmlContent: delivery.cleanHtml,
-    ...(inlineFigures.length > 0 ? { anchoredHtml: anchoredWithCaptions } : {}),
-    plainText: delivery.plainText,
+    ...(intro.field ? { subtitle: intro.field } : {}),
+    ...(ctx.target.edition && channel === "substack" && ctx.override?.destinationSubtarget
+      ? { expectedPublication: ctx.override.destinationSubtarget } : {}),
+    htmlContent: intro.html + delivery.cleanHtml,
+    ...(inlineFigures.length > 0 ? { anchoredHtml: intro.html + anchoredWithCaptions } : {}),
+    plainText: intro.plain + delivery.plainText,
     ...(expectedHandle ? { expectedHandle } : {}),
     ...(ctx.override?.destinationSubtarget ? { destinationSubtarget: ctx.override.destinationSubtarget } : {}),
     ...(cover ? { cover } : {}),

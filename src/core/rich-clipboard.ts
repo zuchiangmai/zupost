@@ -1,3 +1,5 @@
+import { articleIntro } from "../adapters/article-intro.ts";
+import { jobForTarget } from "./target-edition.ts";
 import { getComposerAdapter } from "../adapters/registry.ts";
 import type { ArticleFigure, AssetRef, DeliveryTarget, PublishWork } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
@@ -68,10 +70,10 @@ function interleaveFiguresForClipboard(cleanHtml: string, figures: readonly Arti
 
 export function buildRichClipboardParts(work: PublishWork): RichClipboardParts {
   if (work.kind === "article") {
-    const leadHtml = work.lead ? `<p>${escapeHtml(work.lead)}</p>` : "";
+    const intro = articleIntro(work);
     const bodyWithFigures = interleaveFiguresForClipboard(work.cleanHtml, work.figures);
-    const html = `<h1>${escapeHtml(work.title)}</h1>${leadHtml}${bodyWithFigures}`;
-    const plain = [work.title, work.lead, work.plainText].filter((part) => Boolean(part && part.trim())).join("\n\n");
+    const html = `<h1>${escapeHtml(work.title)}</h1>${intro.html}${bodyWithFigures}`;
+    const plain = [work.title, intro.plain.trim(), work.plainText].filter((part) => Boolean(part && part.trim())).join("\n\n");
     return { html, plain };
   }
   if (work.kind === "short") {
@@ -109,7 +111,7 @@ function articleBodyText(html: string): string {
 }
 
 export function buildTargetClipboardParts(run: ActiveDeliveryRun, target: DeliveryTarget): RichClipboardParts {
-  const { work, overrides } = run.job;
+  const { work, overrides } = jobForTarget(run.job, target);
   if (work.kind === "audio") return buildRichClipboardParts(work);
   const override = overrides?.[target.id] ?? overrides?.[target.channel];
   const adapter = getComposerAdapter(target.channel);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CityIdentitySession, CitySchedulableAccount, PublishJob } from "../contracts/composer.ts";
+import type { CityIdentitySession, CitySchedulableAccount, PublishJob, TargetEdition } from "../contracts/composer.ts";
+import { jobForTarget } from "../core/target-edition.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import { type ConnectedChannelAccount } from "../core/channel-accounts.ts";
 import { normalizeHandle } from "../core/channel-settings.ts";
@@ -7,12 +8,13 @@ import { cityScopeKey } from "../core/city-scope.ts";
 import { requestDeliveries } from "../core/pol-bridge.ts";
 import { inspectPastArticles } from "../core/x-draft-history.ts";
 import { buildXDraft, draftKey, readDraft, saveOneDraft, type XDraftResult } from "../core/official-x.ts";
-import { clearUnconfirmedRoute, readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../core/x-draft-route.ts";
+import { articleSourceId, clearUnconfirmedRoute, readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../core/x-draft-route.ts";
 import { directArticleIds, resolveArticleAccount } from "../core/x-draft-accounts.ts";
 import { saveCityXDraft } from "../core/x-draft-rpc.ts";
 import { prepareSlideImages } from "../core/recap-media.ts";
 
 export interface XRow extends Omit<XDraftResult, "state"> {
+  readonly edition?: TargetEdition;
   readonly state: XDraftResult["state"] | "connect";
   readonly handle: string;
 }
@@ -22,25 +24,27 @@ export function useOfficialDrafts(
   accounts: readonly CitySchedulableAccount[],
   connected: readonly ConnectedChannelAccount[],
   entity: string,
-  sourceId: string,
+  primaryId: string,
   runs: readonly ActiveDeliveryRun[],
   previousArticle: boolean,
+  editions: ReadonlyMap<string, TargetEdition | null>,
 ) {
-  const scope = JSON.stringify([cityScopeKey(session), entity, sourceId]);
+  const scope = JSON.stringify([cityScopeKey(session), entity, primaryId]);
   const [progress, setProgress] = useState<{ scope: string; rows: Record<string, XRow> }>({ scope, rows: {} });
   const { cityDid, cityHost, viewerDid } = session;
   const direct = useMemo(() => directArticleIds(connected, session.xDraftApi ? accounts : []), [connected, accounts, session.xDraftApi]);
   useEffect(() => {
     try {
-      rememberBrowserUrls(localStorage, session, sourceId, runs);
+      rememberBrowserUrls(localStorage, session, primaryId, runs);
     } catch {
       return;
     }
-  }, [runs, session, sourceId]);
+  }, [runs, session, primaryId]);
   const statuses = useMemo(() => {
     const rows: Record<string, XRow> = {};
     for (const acc of connected) {
       if (acc.defaultChannel !== "x-article") continue;
+      const sourceId = articleSourceId(primaryId, editions.get(acc.id));
       const target = resolveArticleAccount(accounts, cityScopeKey(session), entity, acc.id, acc.handle);
       const handle = normalizeHandle(acc.handle);
       try {
@@ -69,11 +73,13 @@ export function useOfficialDrafts(
     }
     if (progress.scope === scope) {
       for (const [id, row] of Object.entries(progress.rows)) {
-        if (rows[id]?.state !== "connect" && (!rows[id]?.url || row.state === "review")) rows[id] = row;
+        const saved = rows[id];
+        if (row.edition && articleSourceId(primaryId, row.edition) !== articleSourceId(primaryId, editions.get(id))) continue;
+        if (saved?.state !== "connect" && (!saved?.url || saved.url === row.url)) rows[id] = row;
       }
     }
     return rows;
-  }, [accounts, connected, entity, cityDid, cityHost, viewerDid, sourceId, progress, scope, session, runs, direct]);
+  }, [accounts, connected, entity, cityDid, cityHost, viewerDid, primaryId, editions, progress, scope, session, runs, direct]);
 
   const rollback = useCallback(
     (job: PublishJob, approvedIds: ReadonlySet<string>) => {
@@ -83,7 +89,7 @@ export function useOfficialDrafts(
         const handle = normalizeHandle(target.expectedHandle);
         if (!handle) continue;
         try {
-          clearUnconfirmedRoute(localStorage, routeKey(session, sourceId, handle), job.jobId);
+          clearUnconfirmedRoute(localStorage, routeKey(session, articleSourceId(primaryId, target.edition), handle), job.jobId);
         } catch {}
       }
       setProgress((prev) => {
@@ -99,7 +105,7 @@ export function useOfficialDrafts(
         return changed ? { scope, rows } : prev;
       });
     },
-    [scope, session, sourceId],
+    [scope, session, primaryId],
   );
 
   const save = useCallback(
@@ -115,6 +121,7 @@ export function useOfficialDrafts(
       await Promise.allSettled(
         targets.map(async (local) => {
           const handle = normalizeHandle(local.expectedHandle);
+          const sourceId = articleSourceId(primaryId, local.edition);
           const report = (status: XDraftResult) => {
             outcomes.set(local.id, status);
             if (!stillActive()) return;
@@ -122,7 +129,7 @@ export function useOfficialDrafts(
               scope,
               rows: {
                 ...(prev.scope === scope ? prev.rows : {}),
-                [local.id]: { ...status, handle },
+                [local.id]: { ...status, handle, ...(local.edition && status.state !== "review" ? { edition: local.edition } : {}) },
               },
             }));
           };
@@ -134,6 +141,16 @@ export function useOfficialDrafts(
             const key = routeKey(session, sourceId, handle);
             const via = direct.has(local.id) ? "browser" : "post";
             const previous = readRoute(localStorage, key);
+            if (!previous && sourceId !== primaryId) {
+              const older = readRoute(localStorage, routeKey(session, primaryId, handle));
+              const bound = resolveArticleAccount(accounts, cityScopeKey(session), entity, local.id, handle);
+              const oldDraft = bound && readDraft(localStorage, draftKey({ cityDid, cityHost, viewerDid, sourceId: primaryId, target: bound }));
+              if (older || oldDraft) {
+                const url = older?.url ?? oldDraft?.url;
+                report({ state: "review", ...(url ? { url } : {}) });
+                return;
+              }
+            }
             const canSwitchUnconfirmed = Boolean(previous && !previous.url && previous.via !== via && via === "browser");
             if (previous && !canSwitchUnconfirmed && (previous.via !== via || (via === "browser" && previous.url))) {
               report({ state: "review", ...(previous.url ? { url: previous.url } : {}) });
@@ -194,7 +211,10 @@ export function useOfficialDrafts(
             }
             report({ state: "saving" });
             const prepared = await images;
-            const article = await buildXDraft(prepared.work, prepared.overrides?.[local.id]);
+            const targetRow = prepared.targets.find((item) => item.id === local.id);
+            if (!targetRow || (local.edition && !targetRow.edition)) throw new Error("Check this account’s edition.");
+            const delivery = jobForTarget(prepared, targetRow);
+            const article = await buildXDraft(delivery.work, delivery.overrides?.[local.id]);
             if (!stillActive()) return;
             if (!previous?.url && !rememberRoute(localStorage, key, { via, runId: job.jobId })) {
               report({ state:"review" });
@@ -218,7 +238,7 @@ export function useOfficialDrafts(
       await images?.catch(() => undefined);
       return { approved, outcomes };
     },
-    [session, accounts, connected, direct, entity, sourceId, runs, previousArticle, scope, cityHost, cityDid, viewerDid],
+    [session, accounts, connected, direct, entity, primaryId, runs, previousArticle, scope, cityHost, cityDid, viewerDid],
   );
   return { statuses, save, rollback, direct };
 }

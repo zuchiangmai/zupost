@@ -1,6 +1,8 @@
 import type {
+  ChannelOverride,
   CityPostedNote,
   CityPostedReceipt,
+  TargetEdition,
   UpsertReceiptRequest,
 } from "../contracts/composer.ts";
 
@@ -24,11 +26,28 @@ export function visibleReceipts(
     (!session?.viewerDid && !entry.cityDid && (!entry.viewerDid || entry.viewerDid === "did:zu:local")));
 }
 
+async function digest(input: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function receiptEdition(edition: TargetEdition, override?: ChannelOverride) {
+  const { lang, revision, work, sourceRefs, creator, creditText } = edition;
+  const content = JSON.stringify([
+    work, sourceRefs, creator, creditText,
+    override?.title, override?.lead, override?.bodyHtml, override?.segments, override?.tags,
+    override?.excludedCids, override?.extraAssets, override?.deckPdf,
+  ], (key, value) => key === "source" || key === "aspectCrops" ? undefined : value);
+  return { lang, revision, contentDigest: await digest(content) };
+}
+
 async function stableNoteKey(req: UpsertReceiptRequest): Promise<string> {
-  if (req.noteKey) return req.noteKey;
-  const id = JSON.stringify([req.cityDid, req.viewerDid, req.draftId]);
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
-  return "zupost-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const { cityDid, viewerDid, draftId, edition } = req;
+  if (!edition && req.noteKey) return req.noteKey;
+  const identity = edition
+    ? [cityDid, viewerDid, draftId, req.owner, req.entityId, edition.lang, edition.revision, edition.contentDigest]
+    : [cityDid, viewerDid, draftId];
+  return "zupost-" + await digest(JSON.stringify(identity));
 }
 
 export function createReceiptLedger(deps: {

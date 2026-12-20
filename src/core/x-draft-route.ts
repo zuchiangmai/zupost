@@ -1,4 +1,4 @@
-import type { CityIdentitySession } from "../contracts/composer.ts";
+import type { CityIdentitySession, TargetEdition } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import { normalizeHandle } from "./channel-settings.ts";
 import { canAccessDelivery } from "./city-scope.ts";
@@ -12,6 +12,11 @@ interface Route {
 }
 
 type Store = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
+
+export function articleSourceId(source: string, edition?: TargetEdition | null): string {
+  if (!edition) return source;
+  return edition.lang === "und" ? edition.draftId : JSON.stringify([edition.draftId, edition.lang]);
+}
 
 export function routeKey(session: CityIdentitySession, source: string, handle: string) {
   return "zupost.xroute.1." + JSON.stringify([
@@ -55,7 +60,7 @@ export function rememberBrowserUrls(
     if (!job.directXArticles || !canAccessDelivery(job, session)) continue;
     for (const target of job.targets) {
       if (target.channel !== "x-article" || !target.expectedHandle) continue;
-      const key = routeKey(session, source, target.expectedHandle);
+      const key = routeKey(session, articleSourceId(source, target.edition), target.expectedHandle);
       const state = states[target.id];
       const url = targetArticleUrl(target, state);
       if (url) {

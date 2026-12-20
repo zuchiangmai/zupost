@@ -43,6 +43,8 @@ export interface ArticleInjectPayload {
   readonly resumeUrl?: string;
   readonly automatic?: true;
   readonly title: string;
+  readonly expectedPublication?: string;
+  readonly subtitle?: string;
   readonly lead?: string;
   readonly htmlContent: string;
   readonly anchoredHtml?: string;

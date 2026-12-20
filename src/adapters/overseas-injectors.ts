@@ -372,21 +372,32 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
   }
 
+  const publicationMatches = (): boolean => !payload.expectedPublication ||
+    (location.hostname.toLowerCase() === payload.expectedPublication.toLowerCase() + ".substack.com" &&
+      /^\/publish\/post(?:\/|$)/.test(location.pathname));
+  const wrongPublication = (): InjectResult => ({
+    ok: false, code: "account-mismatch", draftUrl: location.href, detail: "Open the selected publication in Substack and retry.",
+  });
+
   try {
+    if (!publicationMatches()) return wrongPublication();
     const titleEl = await waitForSelector("textarea#post-title, textarea[placeholder*='Title']");
     await sleep(300);
+    if (!publicationMatches()) return wrongPublication();
     if (titleEl instanceof HTMLTextAreaElement) {
       titleEl.value = payload.title;
       titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
       titleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
     }
 
-    if (payload.lead) {
+    let fallbackSubtitle = payload.subtitle || payload.lead;
+    if (fallbackSubtitle) {
       const subtitleEl = document.querySelector("textarea#post-subtitle, textarea[placeholder*='subtitle' i]");
       if (subtitleEl instanceof HTMLTextAreaElement) {
-        subtitleEl.value = payload.lead;
+        subtitleEl.value = fallbackSubtitle;
         subtitleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
         subtitleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
+        if (subtitleEl.value === fallbackSubtitle) fallbackSubtitle = undefined;
       }
     }
 
@@ -394,9 +405,11 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     if (!(editor instanceof HTMLElement)) {
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Substack editor." };
     }
+    if (!publicationMatches()) return wrongPublication();
     editor.focus();
     const rawInline = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
-    const baseHtmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+    const body = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+    const baseHtmlBody = fallbackSubtitle ? `<p>${escapeHtml(fallbackSubtitle)}</p>${body}` : body;
     const firstFig = rawInline[0];
     const firstIsLeading = Boolean(
       firstFig &&
@@ -427,7 +440,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     const htmlBody = coverAnchorToken ? `<p>${coverAnchorToken}</p>${baseHtmlBody}` : baseHtmlBody;
     const dt = new DataTransferCtor();
     dt.setData("text/html", htmlBody);
-    dt.setData("text/plain", payload.plainText);
+    dt.setData("text/plain", fallbackSubtitle ? fallbackSubtitle + "\n\n" + payload.plainText : payload.plainText);
     const pasteEvent = new ClipboardEventCtor("paste", {
       bubbles: true,
       cancelable: true,
@@ -439,7 +452,9 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     if (!editor.isConnected || ((payload.plainText.trim() || coverAnchorToken) && before === editor.textContent)) {
       return { ok: false, draftUrl: location.href, detail: "Substack didn’t accept the article body. Paste it manually." };
     }
+    if (!publicationMatches()) return wrongPublication();
     await pasteInlineFigures(editor, orderedFigures);
+    if (!publicationMatches()) return wrongPublication();
 
     return { ok: true, draftUrl: location.href };
   } catch (err) {
