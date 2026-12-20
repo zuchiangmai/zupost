@@ -1,6 +1,6 @@
 # AGENTS.md — zupost
 
-`zupost`（远端 `zuchiangmai/zupost`）是独立的多平台内容发布浏览器扩展产品（基于 WXT + Manifest V3 + `Tiptap + Loro`），与 `zuchiangmai.com`（`pol` 及友城节点）**仅在身份（`did:zu` / 发布主体权限）与数据（`Archive` / `Vault` 素材库、`ZuTalk` 金句、`Replay` 回放、`Recap` 整理稿、`Article` 文章、`Loro` 协同母稿、发布回执 `post/note`）两层打通**，充分发挥浏览器扩展的独立工作台（Studio Tab）、原生侧边栏（`chrome.sidePanel`）、本地免 OAuth 登录态复用与跨平台富媒体填稿能力。总体需求与架构契约以 [docs/PRD.md](docs/PRD.md) 为准。
+`zupost`（远端 `zuchiangmai/zupost`）是独立的多平台内容发布浏览器扩展产品（基于 WXT + Manifest V3 + `Tiptap + Loro`），与 `zuchiangmai.com`（`pol` 及友城节点）**仅在身份（`did:zu` / 发布主体权限）与数据（`Archive` / `Vault` 素材库、`ZuTalk` 金句、`Replay` 回放、`Recap` 回顾稿、`Article` 文章、`Loro` 协同母稿、发布回执 `post/note`）两层打通**，充分发挥浏览器扩展的独立工作台（Studio Tab）、原生侧边栏（`chrome.sidePanel`）、本地免 OAuth 登录态复用与跨平台富媒体填稿能力。总体需求与架构契约以 [docs/PRD.md](docs/PRD.md) 为准。
 
 ## 版本边界与红线不变量
 

@@ -139,8 +139,8 @@ test("multi-language deck articles let ZuPost switch between original, zh-Hans, 
         { slide: 2, timeMs: 30_000, text: "Original slide two.", paragraphs: ["Original slide two."], imageCid: "cid-s2", imageMime: "image/jpeg" },
       ],
       "zh-Hans": [
-        { slide: 1, timeMs: 0, text: "中文整理稿第一页：深度睡眠巩固记忆。", paragraphs: ["中文整理稿第一页：深度睡眠巩固记忆。"], imageCid: "cid-s1", imageMime: "image/jpeg" },
-        { slide: 2, timeMs: 30_000, text: "中文整理稿第二页：快速眼动提升专注。", paragraphs: ["中文整理稿第二页：快速眼动提升专注。"], imageCid: "cid-s2", imageMime: "image/jpeg" },
+        { slide: 1, timeMs: 0, text: "中文回顾稿第一页：深度睡眠巩固记忆。", paragraphs: ["中文回顾稿第一页：深度睡眠巩固记忆。"], imageCid: "cid-s1", imageMime: "image/jpeg" },
+        { slide: 2, timeMs: 30_000, text: "中文回顾稿第二页：快速眼动提升专注。", paragraphs: ["中文回顾稿第二页：快速眼动提升专注。"], imageCid: "cid-s2", imageMime: "image/jpeg" },
       ],
       en: [
         { slide: 1, timeMs: 0, text: "English polished slide one: Deep sleep consolidates memory.", paragraphs: ["English polished slide one: Deep sleep consolidates memory."], imageCid: "cid-s1", imageMime: "image/jpeg" },
@@ -162,7 +162,7 @@ test("multi-language deck articles let ZuPost switch between original, zh-Hans, 
     matchedDraft,
     selectedLang: "zh-Hans",
   });
-  assert.match(zhEssay.plainText, /中文整理稿第一页/);
+  assert.match(zhEssay.plainText, /中文回顾稿第一页/);
   assert.equal(zhEssay.plainText.includes("English polished"), false);
 
   const enEssay = await convertDeckToManuscript({
@@ -171,7 +171,7 @@ test("multi-language deck articles let ZuPost switch between original, zh-Hans, 
     selectedLang: "en",
   });
   assert.match(enEssay.plainText, /English polished slide one/);
-  assert.equal(enEssay.plainText.includes("中文整理稿"), false);
+  assert.equal(enEssay.plainText.includes("中文回顾稿"), false);
 });
 
 test("19-page deck with single slide-1 section distributes multiple slides across the essay body", async () => {
