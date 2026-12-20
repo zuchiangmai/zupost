@@ -41,25 +41,25 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
   const zhKeys = Object.keys(MESSAGES["zh-Hans"]) as MessageKey[];
   assert.deepEqual([...zhKeys].sort(), [...enKeys].sort());
 
-  assert.equal(MESSAGES["zh-Hans"]["studio.story"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["studio.story"], "回顾稿");
   assert.equal(MESSAGES.en["studio.story"], "Recap");
-  assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "回顾稿");
   assert.equal(MESSAGES.en["studio.manuscript"], "Recap");
-  assert.equal(MESSAGES["zh-Hans"]["venue.recapPill"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["venue.recapPill"], "回顾稿");
   assert.equal(MESSAGES.en["venue.recapPill"], "Recap");
-  assert.equal(MESSAGES["zh-Hans"]["hub.catRecaps"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["hub.catRecaps"], "回顾稿");
   assert.equal(MESSAGES.en["hub.catRecaps"], "Recaps");
   assert.equal(MESSAGES["zh-Hans"]["hub.catArticles"], "文章");
   assert.equal(MESSAGES.en["hub.catArticles"], "Articles");
-  assert.equal(MESSAGES["zh-Hans"]["modal.importRecap"], "导入整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["modal.importRecap"], "导入回顾稿");
   assert.equal(MESSAGES.en["modal.importRecap"], "Import Recap");
   assert.equal(MESSAGES["zh-Hans"]["modal.importArticle"], "导入文章");
   assert.equal(MESSAGES.en["modal.importArticle"], "Import Article");
-  assert.equal(MESSAGES["zh-Hans"]["studio.recapLoaded"], "已导入整理稿。");
+  assert.equal(MESSAGES["zh-Hans"]["studio.recapLoaded"], "已导入回顾稿。");
   assert.equal(MESSAGES.en["studio.recapLoaded"], "Imported Recap.");
   assert.equal(MESSAGES["zh-Hans"]["studio.articleLoaded"], "已导入文章。");
   assert.equal(MESSAGES.en["studio.articleLoaded"], "Imported Article.");
-  assert.equal(MESSAGES["zh-Hans"]["studio.recapToThreadLoaded"], "已将整理稿提炼为串推。");
+  assert.equal(MESSAGES["zh-Hans"]["studio.recapToThreadLoaded"], "已将回顾稿提炼为串推。");
   assert.equal(MESSAGES.en["studio.recapToThreadLoaded"], "Distilled Recap into thread.");
   assert.equal(MESSAGES.en["studio.settingsSummaryHead"], "Subtitle & Lead");
   assert.equal(MESSAGES["zh-Hans"]["modal.converting"], "提取课件页中…");
@@ -74,6 +74,8 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
     const en = MESSAGES.en[key];
     assert.ok(zh.trim().length > 0, `empty zh-Hans for ${key}`);
     assert.ok(en.trim().length > 0, `empty en for ${key}`);
+    if (/\brecaps?\b/i.test(en)) assert.match(zh, /回顾稿/, key);
+    if (/\breplays?\b/i.test(en)) assert.match(zh, /回放/, key);
     for (const banned of BANNED_ZH_TERMS) {
       assert.equal(zh.includes(banned), false, `banned term "${banned}" in ${key}`);
     }

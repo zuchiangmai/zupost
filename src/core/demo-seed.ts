@@ -273,7 +273,7 @@ export function buildDemoCityBundle(): CityBridgeBundle {
       excerpt: "整合清迈共学组 90 天连续血糖与季度 ApoB 对照实测，拆解餐后回落斜率与饮食顺序实验。",
       docAsset: {
         cid: "cid-deck1-recap-pdf",
-        name: "90天血糖与ApoB-整理稿课件.pdf",
+        name: "90天血糖与ApoB-回顾稿课件.pdf",
         mime: "application/pdf",
         size: 1_280_000,
         origin: "archive",
@@ -730,7 +730,7 @@ export function buildDemoCityBundle(): CityBridgeBundle {
         key: "note-dec-weekly",
         at: T_DEC06,
         title: "ZuChiangMai 十二月共居周记：长寿、AI 与清迈日常",
-        excerpt: "汇总本周长寿圆桌核心结论、周六 Demo Day 7 组社区作品展示与共学整理稿。",
+        excerpt: "汇总本周长寿圆桌核心结论、周六 Demo Day 7 组社区作品展示与共学回顾稿。",
         eventId: "ev-demo",
         fromRefs: ["arc:p5", "arc:p6", "arc:deck-1"],
         receipts: [

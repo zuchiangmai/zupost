@@ -739,16 +739,16 @@ test("workKind, creator, and creditText round-trip on ZUPOST_UPSERT_RECEIPT, ZUP
 
 test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, Article, Transcript, Text, Post vs Thread, and Speaker/Editor/Author", () => {
   assert.equal(MESSAGES.en["studio.story"], "Recap");
-  assert.equal(MESSAGES["zh-Hans"]["studio.story"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["studio.story"], "回顾稿");
   assert.equal(MESSAGES.en["studio.manuscript"], "Recap");
-  assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "整理稿");
+  assert.equal(MESSAGES["zh-Hans"]["studio.manuscript"], "回顾稿");
   assert.equal(MESSAGES.en["kind.text"], "Text");
   assert.equal(MESSAGES["zh-Hans"]["kind.text"], "文本");
 
   assert.equal(resolveMaterialKindLabel({ kind: "deck" }, "en"), "Replay");
   assert.equal(resolveMaterialKindLabel({ kind: "deck" }, "zh-Hans"), "回放");
   assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "recap" }, "en"), "Recap");
-  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "recap" }, "zh-Hans"), "整理稿");
+  assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "recap" }, "zh-Hans"), "回顾稿");
   assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "article" }, "en"), "Article");
   assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "article" }, "zh-Hans"), "文章");
   assert.equal(resolveMaterialKindLabel({ kind: "text", workKind: "transcript" }, "en"), "Transcript");
@@ -770,7 +770,7 @@ test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, 
   );
   assert.equal(
     resolveDraftKindLabel({ format: "article", workKind: "recap" }, "zh-Hans"),
-    "整理稿",
+    "回顾稿",
   );
   assert.equal(
     resolveDraftKindLabel({ format: "article", workKind: "article" }, "en"),
@@ -979,7 +979,7 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       (b) => b.textContent?.trim() ?? "",
     );
     assert.equal(
-      replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入整理稿|导入文章/i.test(txt)),
+      replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入回顾稿|导入文章/i.test(txt)),
       false,
       `Replay lightbox must have zero article import buttons, got ${JSON.stringify(replayModalButtons)}`,
     );
@@ -1083,11 +1083,11 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
 
     const zhTabs = await wait(() => {
       const btns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
-      return btns[1]?.textContent?.trim() === "整理稿" ? btns : null;
+      return btns[1]?.textContent?.trim() === "回顾稿" ? btns : null;
     });
     assert.deepEqual(
       zhTabs.map((b) => b.textContent?.trim() ?? ""),
-      ["全部", "整理稿", "文章", "照片", "回放", "录音与视频", "文本与文件"],
+      ["全部", "回顾稿", "文章", "照片", "回放", "录音与视频", "文本与文件"],
     );
     const zhRecapsTab = zhTabs[1];
     assert.ok(zhRecapsTab instanceof HTMLElement);
@@ -1095,15 +1095,15 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
 
     const zhQuickImport = await wait(() => {
       const btn = host.querySelector(".zp-mat-tile.work-recap .zp-mat-quick-btn");
-      return btn instanceof HTMLElement && btn.textContent?.trim() === "导入整理稿" ? btn : null;
+      return btn instanceof HTMLElement && btn.textContent?.trim() === "导入回顾稿" ? btn : null;
     });
     zhQuickImport.click();
 
     const zhToast = await wait(() => {
       const el = host.querySelector(".zp-toast");
-      return el?.textContent?.trim() === "已导入整理稿。" ? el : null;
+      return el?.textContent?.trim() === "已导入回顾稿。" ? el : null;
     });
-    assert.equal(zhToast.textContent?.trim(), "已导入整理稿。");
+    assert.equal(zhToast.textContent?.trim(), "已导入回顾稿。");
   } finally {
     root.unmount();
     await uiWin.happyDOM.close();
