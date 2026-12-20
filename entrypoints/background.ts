@@ -847,6 +847,7 @@ export default defineBackground(() => {
     }
     if (req.type !== "PING") await writes;
     const result = await executeRequest(req, sender);
+    if (!result.ok && req.type === "START_DELIVERY") return { ...result, notSent: true };
     if (!result.ok || !("runs" in result)) return result;
     const session = await currentSession();
     return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
@@ -864,6 +865,10 @@ export default defineBackground(() => {
       req.type === "END_DELIVERY" ||
       req.type === "GET_DELIVERIES"
     ) {
+      if (req.type === "START_DELIVERY" && req.job.targets?.some((target) => target.original) &&
+          (!extensionUiSender(sender) || sender?.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("sidepanel.html"))) {
+        return { ok:false, error:"Choose the original drafts in the side panel." };
+      }
       if (req.type === "START_DELIVERY" && req.job.automatic) {
         return { ok: false, error: "Automatic delivery requires a verified city draft." };
       }
@@ -907,7 +912,13 @@ export default defineBackground(() => {
         if (winId !== undefined) {
           chrome.sidePanel?.open?.({ windowId: winId }).catch(() => {});
         }
-        return { ok: true, runs: await runner.start(req.job) };
+        try {
+          return { ok: true, runs: await runner.start(req.job) };
+        } catch (error) {
+          const runs = await runner.getRuns();
+          if (runs.some((run) => run.job.jobId === req.job.jobId)) throw error;
+          return {ok:false, error:error instanceof Error ? error.message : "Unable to prepare drafts."};
+        }
       }
       case "RETRY_TARGET":
         return {
@@ -940,17 +951,13 @@ export default defineBackground(() => {
       }
       case "OPEN_SIDEPANEL":
       case "OPEN_STUDIO": {
-        const isSidePanelOnly = req.type === "OPEN_SIDEPANEL";
+        const locked = Boolean(req.draft?.targetEditions?.length);
+        const isSidePanelOnly = req.type === "OPEN_SIDEPANEL" || locked;
+        let panelOpened = false;
         if (isSidePanelOnly) {
-          const senderWinId = sender?.tab?.windowId;
-          if (senderWinId !== undefined) {
-            chrome.sidePanel?.open?.({ windowId: senderWinId }).catch(() => {});
-          } else {
-            const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-            const winId = activeTabs[0]?.windowId;
-            if (winId !== undefined) {
-              chrome.sidePanel?.open?.({ windowId: winId }).catch(() => {});
-            }
+          const win = sender?.tab?.windowId ?? (await chrome.tabs.query({ active:true, currentWindow:true }).catch(() => []))[0]?.windowId;
+          if (win !== undefined && chrome.sidePanel?.open) {
+            panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
           }
         }
         const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
@@ -1005,6 +1012,7 @@ export default defineBackground(() => {
             await chrome.tabs.create({ url, active: true });
           },
         });
+        if (locked && !panelOpened) await chrome.tabs.create({url:chrome.runtime.getURL("sidepanel.html"), active:true});
         return { ok: true, runs: [] };
       }
       case "CONSUME_STUDIO_HANDOFF": {

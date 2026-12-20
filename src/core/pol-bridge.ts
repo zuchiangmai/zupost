@@ -822,13 +822,13 @@ export async function requestDeliveries(
 
 export async function startQuickDelivery(job: PublishJob): Promise<
   | { readonly ok: true; readonly runs: readonly ActiveDeliveryRun[] }
-  | { readonly ok: false; readonly error: string }
+  | { readonly ok: false; readonly error: string; readonly notSent?: true }
 > {
   const res = await sendExtensionRequest({ type: "START_DELIVERY", job });
   if (res.ok && "runs" in res) {
     return { ok: true, runs: res.runs };
   }
-  return { ok: false, error: !res.ok ? res.error : "Unable to prepare drafts." };
+  return !res.ok ? res : { ok: false, error: "Unable to prepare drafts." };
 }
 
 export async function schedulePostOnCityServer(req: ServerScheduleRequest): Promise<

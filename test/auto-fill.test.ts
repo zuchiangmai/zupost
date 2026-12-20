@@ -5,7 +5,7 @@ import { parseDraft } from "../src/core/city-bridge-parser.ts";
 import { cityScopeKey } from "../src/core/city-scope.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
-import type { CityDraftSummary } from "../src/contracts/composer.ts";
+import type { CityDraftSummary, TargetEdition, PublishJob, DeliveryTarget } from "../src/contracts/composer.ts";
 
 const session = {
   ...buildDemoCityBundle().session,
@@ -379,4 +379,66 @@ test("restarting with an English master and a locked Chinese edition cannot star
   await restored.start(translation);
   assert.deepEqual((await restored.getRuns()).map((run) => run.job.jobId), ["prior"]);
   assert.deepEqual((await restored.getRuns())[0]?.job.targets, targets);
+});
+
+test("automatic first, then manual only queues missing account editions after worker recovery", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", {configurable:true, value:{tabs:{get:async()=>undefined}}});
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis,"chrome",previous);
+    else Reflect.deleteProperty(globalThis,"chrome");
+  });
+  const { enqueueJob } = await import("../src/core/delivery-run.ts");
+  const { validTargetEditions } = await import("../src/core/target-edition.ts");
+  const base = example();
+  const { automatic, work, ...rest } = base;
+  assert.ok(automatic && work.kind === "article");
+  const master = base.draftId.replace(/-en$/, "-ja");
+  for (const channel of ["medium", "substack"] as const) {
+    const publication = channel === "substack";
+    const auto = { ...base, targets: [{ id: "old", channel, expectedHandle: "alice",
+      ...(publication ? {destinationSubtarget:"alice"} : {}) }] };
+    const english: TargetEdition = { draftId: base.draftId, lang: "en", revision: 5, work };
+    const alice: DeliveryTarget = { id:"new", channel, expectedHandle: publication ? "alice.substack.com" : "@ALICE", edition:english };
+    const bob: DeliveryTarget & {edition:TargetEdition} = { id:"other", channel, expectedHandle:"bob", edition:{ draftId:master, lang:"ja", revision:6, work } };
+    const fresh = enqueueJob([], auto, 1).runs;
+    for (const targets of [[alice,bob],[bob,alice]]) {
+      const manual: PublishJob = {...rest, jobId:"manual", work, origin:"extension" as const, draftId:master, targets};
+      assert.ok(validTargetEditions(manual));
+      for (const state of ["queued","running","draft-ready","published","stopped"] as const) {
+        const restored = JSON.parse(JSON.stringify(fresh));
+        restored[0].states.old = { state };
+        const result = enqueueJob(restored,manual,2);
+        assert.deepEqual(result.runs[1]?.job.targets,[bob]);
+        assert.equal(enqueueJob(result.runs,manual,3).runs.length,2);
+      }
+      const saved = structuredClone(enqueueJob(fresh, manual, 2).runs);
+      const url = publication ? "https://bob.substack.com/publish/post/42" : "https://medium.com/p/987654321aaa/edit";
+      const recovered = new SequentialRunner({
+        loadRuns: async () => saved.map((run, i) => i === 0 ? {...run, paused:true} : ({
+          ...run, states: {other: {state:"draft-ready" as const, tabId:88, draftUrl:url, activeHandle:"bob"}},
+        })),
+        onReceipt: async () => { throw new Error("Unexpected receipt"); },
+      });
+      const restored = await recovered.getRuns();
+      const repeated = {...manual, jobId:"repeated"};
+      assert.equal(enqueueJob(restored, repeated, 3).runs.length, 2);
+      assert.deepEqual(restored[1]?.states.other, {state:"draft-ready", draftUrl:url, activeHandle:"bob"});
+      const reviewed = await recovered.focusTargetTab({runId:manual.jobId, targetId:bob.id});
+      assert.equal(enqueueJob(reviewed, repeated, 4).runs.length, 2);
+      const single: PublishJob = {...manual,targets:[alice]};
+      const runner = new SequentialRunner({
+        loadRuns:async()=>fresh.map((run)=>({...run,paused:true})),
+        onReceipt:async()=>{throw new Error("Unexpected receipt");},
+      });
+      await runner.start(single);
+      assert.deepEqual((await runner.getRuns()).map((r)=>r.job.jobId),[auto.jobId]);
+      const variants: Partial<PublishJob>[] = [{authorDid:"did:zu:else"}, {cityDid:"did:zu:else"}, {cityHost:"elsewhere.example"},
+        {entityId:"else"}, {targets:[{...alice,channel:publication?"medium" as const:"substack" as const}]},
+        {targets:[{...alice,edition:bob.edition}]}, {targets:[{...alice,expectedHandle:"carol"}]}];
+      for (const changed of variants) {
+        assert.equal(enqueueJob(fresh,{...single,...changed},4).runs.length,2);
+      }
+    }
+  }
 });

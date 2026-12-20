@@ -50,6 +50,7 @@ export interface DeliveryTargetRef {
 }
 
 export interface StudioHandoffState {
+  readonly panelOnly?: true;
   readonly articleLang?: string;
   readonly scope?: string;
   readonly handoffId: string;

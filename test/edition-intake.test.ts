@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseDraft, parseOpenStudioBridgeMessage, mergeCityDraftLists } from "../src/core/city-bridge-parser.ts";
-import { selectedCityAccounts } from "../src/core/city-intake.ts";
+import { matchesHandoff, sessionForHandoff, selectedCityAccounts } from "../src/core/city-intake.ts";
 import { hydrateVenueDraftPair } from "../src/core/format-engine.ts";
 import { assignedEdition, editionChoices, withSharedFigures } from "../src/core/edition-picker.ts";
 import { buildSidePanelQuickJob } from "../src/core/draft-inspector.ts";
-import { jobForTarget } from "../src/core/target-edition.ts";
+import { jobForTarget, validTargetEditions } from "../src/core/target-edition.ts";
 
 const session = {
   cityHost: "city.example", cityDid: "did:zu:city", viewerDid: "did:zu:viewer",
@@ -77,6 +77,13 @@ test("invalid, stale and ambiguous locks cannot silently fall back to the active
   assert.equal(await buildSidePanelQuickJob({ session: { ...session, activeEntityId: "other" }, draftId: en.id, drafts: [draft, other], accounts }), null);
   const refresh = mergeCityDraftLists([draft], [parseDraft(en)!]);
   assert.deepEqual(refresh[0]?.targetEditions, targetEditions);
+  const { owner, entityId, ...plain } = parseDraft(en)!;
+  const retained = mergeCityDraftLists([draft], [plain])[0];
+  assert.deepEqual(retained?.targetEditions, targetEditions);
+  assert.equal(retained?.entityId, entityId);
+  assert.equal(retained?.owner, owner);
+  assert.equal(mergeCityDraftLists([draft], [{ ...plain, entityId:"else" }])[0]?.targetEditions, undefined);
+  assert.equal(mergeCityDraftLists([draft], [{ ...plain, owner:"city" }])[0]?.targetEditions, undefined);
   assert.equal(mergeCityDraftLists([draft], [{ ...parseDraft(en)!, updatedAt: 24 }])[0]?.targetEditions, undefined);
 });
 
@@ -131,4 +138,66 @@ test("a photo reused in two paragraphs keeps the alt text at each placement", ()
   ] })!;
   const { articleWork } = hydrateVenueDraftPair({ primary: draft, pairKey: draft.id, activeVariant: "article" });
   assert.deepEqual(articleWork.figures.map((f) => f.asset.alt), ["Photo en", 'A & B "illustration"']);
+});
+
+test("a confirmed handoff cannot lose, duplicate or add an account in the panel", async () => {
+  for (const targets of [accounts.slice(0,1), [accounts[0]!, accounts[0]!], [...accounts, accounts[1]!]]) {
+    const job = await buildSidePanelQuickJob({ session, draftId: en.id, drafts: [draft, other], accounts: targets });
+    assert.equal(job, null);
+  }
+});
+
+test("updating original drafts requires one distinct X editor per locked account and never permits automatic writes", async () => {
+  const job = await buildSidePanelQuickJob({ session, draftId: en.id, drafts: [draft, other], accounts });
+  assert.ok(job);
+  const linked = job.targets.map((target, i) => ({
+    ...target,
+    original: { url: "https://x.com/compose/articles/edit/" + (100 + i), signature: "a".repeat(64) },
+  }));
+  assert.equal(validTargetEditions({ ...job, targets: linked }), true);
+  const [alice, bob] = linked;
+  assert.ok(alice && bob);
+  assert.equal(validTargetEditions({ ...job, targets: linked, automatic: { rule:"demo",tab:1 } }), false);
+  assert.equal(validTargetEditions({ ...job, targets: [alice, job.targets[1]!] }), false);
+  for (const original of [
+    alice.original,
+    { ...bob.original, url: "https://x.com/compose/articles/new" },
+    { ...bob.original, signature: "" },
+  ]) {
+    assert.equal(validTargetEditions({ ...job, targets: [alice, { ...bob, original }] }), false);
+  }
+});
+
+test("an explicit handoff follows the selected workspace and rejects unknown or ambiguous entities", () => {
+  const me = {id:"me:"+session.viewerDid, kind:"me", name:"Personal", expectedHandles:{x:"alice"}} as const;
+  const group = {id:"delegated:writer", kind:"delegated", name:"Team", expectedHandles:{}} as const;
+  const base = {...session,activeEntityId:"city:main",activeEntityKind:"city" as const};
+  const selected = {...draft,entityId:me.id};
+  assert.equal(sessionForHandoff(base,[me,group],selected)?.activeEntityName,me.name);
+  assert.equal(sessionForHandoff(base,[me,group],{...draft,owner:"delegated",entityId:group.id})?.activeEntityId,group.id);
+  assert.equal(sessionForHandoff(base,[me,me],selected),undefined);
+  assert.equal(sessionForHandoff(base,[group],selected),undefined);
+  assert.equal(sessionForHandoff({...base,viewerDid:"another"},[me],selected),undefined);
+  assert.equal(sessionForHandoff(base,[me],{...selected,owner:"city"}),undefined);
+  assert.equal(sessionForHandoff(base,[me],other),base);
+});
+
+test("a stale, skipped, renamed, or misdirected run cannot hide the pending Post handoff", async () => {
+  const job = await buildSidePanelQuickJob({session,drafts:[draft,other],draftId:draft.id,accounts});
+  assert.ok(job);
+  const url = "https://x.com/compose/articles/edit/420";
+  const targets = job.targets.map((a,i)=>({...a,original:{url:url+i,signature:"a".repeat(64)}}));
+  const editions = new Map(targets.map((a)=>[a.id,a.edition]));
+  const states = Object.fromEntries(targets.map((a,i)=>[a.id,{state:"draft-ready" as const,activeHandle:accounts[i]!.handle,draftUrl:url+i}]));
+  const run = {job:{...job,targets},states,startedAt:1,receiptCount:0};
+  assert.ok(matchesHandoff(run,session,draft,[...accounts].reverse(),editions));
+  const first = targets[0]!;
+  for(const changed of [{viewerDid:"other"},{cityHost:"other"},{cityDid:"other"},{activeEntityId:"other"}])
+    assert.equal(matchesHandoff(run,{...session,...changed},draft,accounts,editions),false);
+  for(const changed of [{handle:"other"},{kind:"delegated" as const},{defaultChannel:"medium" as const}])
+    assert.equal(matchesHandoff(run,session,draft,[{...accounts[0]!,...changed},accounts[1]!],editions),false);
+  for(const state of [{state:"skipped" as const},{state:"published" as const,publishedUrl:"ignored"},
+    {state:"draft-ready" as const,activeHandle:"alice",draftUrl:url+"9"}])
+    assert.equal(matchesHandoff({...run,states:{...states,[first.id]:state}},session,draft,accounts,editions),false);
+  assert.equal(matchesHandoff(run,session,draft,accounts,new Map(editions).set(first.id,{...first.edition!,revision:301})),false);
 });

@@ -271,12 +271,18 @@ function normalizedPublication(target: DeliveryTarget): DeliveryTarget {
 
 function hasPreparedEdition(runs: readonly ActiveDeliveryRun[], job: PublishJob, target: DeliveryTarget): boolean {
   if (!target.edition || target.channel === "x-article") return false;
+  const edition = target.edition;
   const requested = normalizedPublication(target);
   return runs.some(({ job: prior, states, paused }) => {
     if (prior.authorDid !== job.authorDid || prior.entityId !== job.entityId || prior.owner !== job.owner ||
       prior.cityDid !== job.cityDid || prior.cityHost !== job.cityHost) return false;
     return prior.targets.some((item) => {
-      if (!item.edition || item.channel !== target.channel) return false;
+      if (item.channel !== target.channel) return false;
+      if (prior.automatic) {
+        return prior.draftId === edition.draftId && states[item.id]?.state !== "skipped" &&
+          editionAccount(item).toLowerCase() === editionAccount(requested).toLowerCase();
+      }
+      if (!item.edition) return false;
       const state = states[item.id]?.state;
       return (state === "draft-ready" || state === "published" || state === "running" ||
         (state === "queued" && !paused)) && sameTargetEdition(prior, normalizedPublication(item), job, requested);

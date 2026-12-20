@@ -30,7 +30,15 @@ function validEdition(edition: TargetEdition): boolean {
 }
 
 export function validTargetEditions(job: PublishJob): boolean {
-  if (!Array.isArray(job.targets)) return false;
+  if (!Array.isArray(job.targets) || job.targets.some((target) => !target)) return false;
+  if (job.targets.some((target) => target?.original !== undefined)) {
+    if (!job.directXArticles || job.surface !== "side-panel" ||
+      new Set(job.targets.map((target) => target.original?.url)).size !== job.targets.length ||
+      job.targets.some((target) => !target.edition || target.channel !== "x-article" || !target.original ||
+        typeof target.original.url !== "string" || typeof target.original.signature !== "string" ||
+        !/^https:\/\/x\.com\/compose\/articles\/edit\/\d+$/.test(target.original.url) ||
+        !/^[0-9a-f]{64}$/.test(target.original.signature))) return false;
+  }
   if (!hasTargetEditions(job)) return true;
   if (job.automatic || job.origin !== "extension" || (job.surface !== "studio" && job.surface !== "side-panel")) return false;
   const ids = new Set<string>();

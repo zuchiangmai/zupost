@@ -182,6 +182,7 @@ test("probeFilledComposerMainWorld and SequentialRunner capture DOM audit plus v
     Object.defineProperty(globalThis, "document", { configurable: true, value: prevDoc });
   }
 
+  let failProbe = false;
   const fakeJpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
   Object.defineProperty(globalThis, "chrome", {
     configurable: true,
@@ -192,7 +193,7 @@ test("probeFilledComposerMainWorld and SequentialRunner capture DOM audit plus v
           {
             result:
               func === probeFilledComposerMainWorld
-                ? {
+                ? failProbe ? undefined : {
                     titleText: "Longevity Roundtable Notes",
                     bodyChars: 128,
                     imageCount: 2,
@@ -290,6 +291,17 @@ test("probeFilledComposerMainWorld and SequentialRunner capture DOM audit plus v
     assert.equal(state.inspection?.domAudit.imageCount, 2);
   }
   assert.deepEqual(broadcasts, [2]);
+  const wrong = await captureTabInspection({tabId:42, channel:"substack", draftId:"demos-1234", draftUrl:directSnap.draftUrl+"4"});
+  assert.equal(wrong, undefined);
+  failProbe = true;
+  const ref = {runId:baseJob.jobId, targetId:"t-sub"};
+  const second = (await runner.inspectTargetTab(ref))[0]?.states["t-sub"];
+  assert.ok(second?.state === "draft-ready");
+  assert.equal(second.inspection, undefined);
+  failProbe = false;
+  const retried = (await runner.inspectTargetTab(ref))[0]?.states["t-sub"];
+  assert.ok(retried?.state === "draft-ready");
+  assert.equal(retried.inspection?.domAudit.bodyChars,128);
 });
 
 test("buildSidePanelQuickJob with x-article passes validDirectArticles and succeeds in SequentialRunner", async (t: TestContext) => {

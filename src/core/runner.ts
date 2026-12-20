@@ -145,6 +145,10 @@ async function requireArticleAccount(tabId: number, target: DeliveryTarget, sign
 
 function interruptedState(target: DeliveryTarget, state: ChannelRunState, tabId?: number): ChannelRunState {
   const draftUrl = targetArticleUrl(target, state);
+  if (target.edition && target.channel !== "x-article" && state.state === "draft-ready") {
+    const { tabId: removed, inspection: stale, ...detached } = state;
+    return detached;
+  }
   if (draftUrl && state.state === "running") {
     return {
       state: "stopped", code: "save-pending", draftUrl,
@@ -704,6 +708,7 @@ export class SequentialRunner {
         this.commit(patchTarget(this.runs, ref, { ...state, tabId }));
         return;
       }
+      if (tabId === undefined && target.edition) return;
       if (tabId === undefined) throw new AdapterStopError("The tab is closed.", "tab-closed");
       if (target.edition && adapter && !adapter.switchAccount) {
         await this.useExpectedAccount(adapter, target, tabId, draftUrl, signal);
@@ -746,6 +751,10 @@ export class SequentialRunner {
       if (signal.aborted) return;
       const open = await this.liveTabId(tabId);
       if (signal.aborted || this.locate(ref)?.state?.state === "published") return;
+      if (target.edition && target.channel !== "x-article" && this.locate(ref)?.state === state) {
+        this.commit(patchTarget(this.runs, ref, interruptedState(target, state)));
+        return;
+      }
       this.commit(patchTarget(this.runs, ref, {
         state: "stopped",
         code: error instanceof AdapterStopError ? error.code : open === undefined ? "tab-closed" : "account-mismatch",
@@ -768,6 +777,12 @@ export class SequentialRunner {
   }
 
   async inspectTargetTab(ref: DeliveryTargetRef): Promise<readonly ActiveDeliveryRun[]> {
+    await this.ready;
+    const prior = this.locate(ref)?.state;
+    if (prior?.state === "draft-ready" && prior.inspection) {
+      const { inspection: previous, ...fresh } = prior;
+      this.commit(patchTarget(this.runs, ref, fresh));
+    }
     await this.focusTargetTab(ref);
     const found = this.locate(ref);
     if (!found || found.state?.state !== "draft-ready" || found.state.tabId === undefined || !this.captureInspection) {
@@ -781,9 +796,10 @@ export class SequentialRunner {
       ...(found.state.activeHandle ? { activeHandle: found.state.activeHandle } : {}),
     }).catch(() => undefined);
     const latest = this.locate(ref);
-    if (inspection && latest?.state === found.state && (!found.target.edition ||
-      (inspection.draftId === found.target.edition.draftId && inspection.channel === found.target.channel &&
-        inspection.draftUrl === found.state.draftUrl))) {
+    if (inspection && latest?.state === found.state &&
+        inspection.draftId === (found.target.edition?.draftId ?? found.run.job.draftId) &&
+        inspection.channel === found.target.channel && inspection.draftUrl === found.state.draftUrl &&
+        inspection.activeHandle === found.state.activeHandle) {
       this.commit(patchTarget(this.runs, ref, { ...latest.state, inspection }));
     }
     return this.runs;
@@ -1163,11 +1179,18 @@ export class SequentialRunner {
     const { target } = found;
     const adapter = getComposerAdapter(target.channel);
     const article = target.channel === "x-article";
-    const resumeArticleUrl = targetArticleUrl(target, found.state);
+    const resumeArticleUrl = targetArticleUrl(target, found.state) ?? target.original?.url;
     let articleUrl = resumeArticleUrl;
     const reference = () => articleUrl ? { draftUrl: articleUrl } : {};
     const stop = (state: Omit<Extract<ChannelRunState, { readonly state: "stopped" }>, "state">): void =>
       this.commit(patchTarget(this.runs, ref, { state: "stopped", ...reference(), ...state }));
+    if (target.original && (!article || target.original.url !== resumeArticleUrl || xArticleUrl(resumeArticleUrl) !== resumeArticleUrl ||
+        this.runs.some((run) => run.job.targets.some((other) =>
+          (run.job.jobId !== ref.runId || other.id !== ref.targetId) &&
+          targetArticleUrl(other, run.states[other.id]) === resumeArticleUrl)))) {
+      stop({ code: "save-pending", detail: "Check the original X draft before continuing." });
+      return;
+    }
     if (article && !X_HANDLE.test(target.expectedHandle?.trim() ?? "")) {
       stop({ code: "account-mismatch", detail: "Select the X account for this article." });
       return;

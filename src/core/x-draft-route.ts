@@ -1,4 +1,4 @@
-import type { CityIdentitySession, TargetEdition } from "../contracts/composer.ts";
+import type { CityIdentitySession, PublishJob, TargetEdition } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../contracts/messages.ts";
 import { normalizeHandle } from "./channel-settings.ts";
 import { canAccessDelivery } from "./city-scope.ts";
@@ -62,7 +62,7 @@ export function rememberBrowserUrls(
       if (target.channel !== "x-article" || !target.expectedHandle) continue;
       const key = routeKey(session, articleSourceId(source, target.edition), target.expectedHandle);
       const state = states[target.id];
-      const url = targetArticleUrl(target, state);
+      const url = targetArticleUrl(target, state) ?? xArticleUrl(target.original?.url);
       if (url) {
         const prior = readRoute(store, key);
         if (prior?.via === "browser" && prior.runId === job.jobId) rememberRoute(store, key, { ...prior, url });
@@ -71,4 +71,52 @@ export function rememberBrowserUrls(
       }
     }
   }
+}
+
+export function releaseRejectedRoutes(store: Store, session: CityIdentitySession, job: PublishJob) {
+  if (!job.directXArticles || !canAccessDelivery(job, session)) return;
+  for (const target of job.targets) {
+    if (target.channel !== "x-article" || !target.expectedHandle || !target.edition) continue;
+    const key = routeKey(session, articleSourceId(job.draftId, target.edition), target.expectedHandle);
+    if (readRoute(store, key)?.via === "browser") clearUnconfirmedRoute(store, key, job.jobId);
+  }
+}
+
+export function reservePanelRoutes(store: Store, session: CityIdentitySession, job: PublishJob): boolean {
+  if (!job.directXArticles) return true;
+  if (job.automatic || job.surface !== "side-panel" || job.entityId !== session.activeEntityId ||
+      !canAccessDelivery(job,session)) return false;
+  const pending = new Map<string,Route>();
+  const saved: string[] = [];
+  try {
+    for (const target of job.targets) {
+      if (target.channel !== "x-article") continue;
+      if (!target.expectedHandle || !target.edition) return false;
+      const source = articleSourceId(job.draftId,target.edition);
+      const key = routeKey(session,source,target.expectedHandle);
+      if (pending.has(key) || readRoute(store,key) || readRoute(store,routeKey(session,job.draftId,target.expectedHandle))) return false;
+      pending.set(key,{via:"browser",runId:job.jobId});
+    }
+    for (const [key,route] of pending) {
+      store.setItem(key,JSON.stringify(route));
+      saved.push(key);
+    }
+    return true;
+  } catch {
+    for (const key of saved) if (readRoute(store,key)?.runId === job.jobId) store.removeItem?.(key);
+    return false;
+  }
+}
+
+export function originalTabs(
+  tabs: readonly { readonly id?: number | undefined; readonly url?: string | undefined; readonly active?: boolean | undefined }[],
+  panelTab: number | undefined,
+) {
+  const candidates = new Map<string, number>();
+  for (const tab of tabs) {
+    if (tab.id === undefined || (panelTab === undefined ? !tab.active : tab.id === panelTab)) continue;
+    const url = xArticleUrl(tab.url);
+    if (url?.startsWith("https://x.com/") && !candidates.has(url)) candidates.set(url,tab.id);
+  }
+  return [...candidates].map(([url,id]) => ({url,id}));
 }
