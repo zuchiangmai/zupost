@@ -152,6 +152,7 @@ export interface CityDraftSummary {
   readonly articleRefs?: Readonly<Record<string, string>>;
   readonly assetCids?: readonly string[];
   readonly assets?: readonly AssetRef[];
+  readonly docAsset?: AssetRef;
   readonly edition?: "story" | "manuscript";
   readonly lang?: string;
   readonly articleBlocks?: readonly CityArticleBlock[];
@@ -375,6 +376,7 @@ export interface ArticleFigure {
 
 export interface ArticleWork {
   readonly kind: "article";
+  readonly workKind?: CityWorkKind;
   readonly title: string;
   readonly lead?: string;
   readonly cover?: AssetRef;
@@ -394,6 +396,7 @@ export interface ShortSegment {
 
 export interface ShortPostWork {
   readonly kind: "short";
+  readonly workKind?: CityWorkKind;
   readonly title?: string;
   readonly segments: readonly ShortSegment[];
   readonly tags: readonly string[];
@@ -488,6 +491,7 @@ export interface PreflightIssue {
     | "missing-visual"
     | "length-limit"
     | "aspect-ratio"
+    | "unsupported-format"
     | "compliance-v2";
   readonly message: string;
   readonly assetCid?: string;

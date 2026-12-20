@@ -42,8 +42,10 @@ import { isRunFinished, runForDraft } from "../core/delivery-run.ts";
 import { extractInlineFiguresFromHtml } from "../core/article-figures.ts";
 import {
   accountOverrideKey,
+  coerceAccountForWorkKind,
   type ConnectedChannelAccount,
   filterConnectedAccountsForEntity,
+  isXFamilyChannel,
   loadConnectedAccounts,
   removeConnectedAccount,
   removeConnectedAccountsForEntity,
@@ -580,16 +582,21 @@ export function StudioApp(): ReactNode {
     [activeEntityId, allConnectedAccounts],
   );
 
+  const effectiveConnectedAccounts = useMemo(
+    () => connectedAccounts.map((acc) => coerceAccountForWorkKind(acc, activeWorkKind)),
+    [activeWorkKind, connectedAccounts],
+  );
+
   const hasPolXOptIn = useMemo(
-    () => connectedAccounts.some((acc) => acc.familyId === "x" && acc.xDraftVia === "post"),
-    [connectedAccounts],
+    () => effectiveConnectedAccounts.some((acc) => acc.familyId === "x" && acc.xDraftVia === "post"),
+    [effectiveConnectedAccounts],
   );
 
   const deliveryAccounts = useMemo(() =>
-    citySession.xDraftApi && composerFormat === "article" && hasPolXOptIn
-      ? articleAccounts(connectedAccounts, schedulableAccounts, currentScope, activeEntityId)
-      : connectedAccounts,
-    [citySession.xDraftApi, composerFormat, hasPolXOptIn, connectedAccounts, schedulableAccounts, currentScope, activeEntityId]);
+    citySession.xDraftApi && (composerFormat === "article" || activeWorkKind === "recap") && hasPolXOptIn
+      ? articleAccounts(effectiveConnectedAccounts, schedulableAccounts, currentScope, activeEntityId)
+      : effectiveConnectedAccounts,
+    [citySession.xDraftApi, composerFormat, activeWorkKind, hasPolXOptIn, effectiveConnectedAccounts, schedulableAccounts, currentScope, activeEntityId]);
   const selectedEntity = useRef("");
   useEffect(() => {
     const entityChanged = selectedEntity.current !== activeEntityId;
@@ -783,8 +790,9 @@ export function StudioApp(): ReactNode {
       } else {
         setSelectedAccountIds((prev) => prev.filter((id) => !isPolDraftRow(id)));
       }
+      const nextWorkKind = rec.workKind ?? rec.citySource?.workKind;
       setActiveSource(rec.citySource);
-      setActiveWorkKind(rec.workKind ?? rec.citySource?.workKind);
+      setActiveWorkKind(nextWorkKind);
       setActiveCreator(rec.creator ?? rec.citySource?.creator);
       setActiveCreditText(rec.creditText ?? rec.citySource?.creditText);
       if (rec.entityId) setActiveEntityId(rec.entityId);
@@ -797,7 +805,7 @@ export function StudioApp(): ReactNode {
       setActiveDraftId(rec.id);
       setActiveDraftEntityId(rec.entityId ?? activeEntityId);
       setActiveEventId(rec.eventId ?? "");
-      setComposerFormat(rec.format === "short" ? "short" : "article");
+      setComposerFormat(rec.format === "short" && nextWorkKind !== "recap" ? "short" : "article");
       setTitle(rec.title);
       setLead(rec.lead);
       setBodyHtml(rec.bodyHtml);
@@ -1180,19 +1188,27 @@ export function StudioApp(): ReactNode {
               draft.fromRefs?.includes(item.ref) ||
               draft.fromRefs?.includes(item.id)),
         );
-        const item: CityMaterialItem =
+        const matchingMaterial =
           matches.find((m) => m.ref === draft.id || m.id === draft.id) ??
-          (matches.length === 1 ? matches[0] : undefined) ?? {
-            id: draft.id,
-            ref: draft.id,
-            pool: "archive",
-            kind: "text",
-            workKind: draft.workKind === "article" ? "article" : "recap",
-            title: draft.title,
-            ...(draft.eventId ? { eventId: draft.eventId } : {}),
-            excerpt: draft.lead,
-            deckPages: Math.max(draft.mediaCount, draft.deckSections?.length ?? 0),
-          };
+          (matches.length === 1 ? matches[0] : undefined);
+        const resolvedDocAsset = draft.docAsset ?? matchingMaterial?.docAsset;
+        const item: CityMaterialItem = matchingMaterial
+          ? {
+              ...matchingMaterial,
+              ...(resolvedDocAsset ? { docAsset: resolvedDocAsset } : {}),
+            }
+          : {
+              id: draft.id,
+              ref: draft.id,
+              pool: "archive",
+              kind: "text",
+              workKind: draft.workKind === "article" ? "article" : "recap",
+              title: draft.title,
+              ...(draft.eventId ? { eventId: draft.eventId } : {}),
+              ...(resolvedDocAsset ? { docAsset: resolvedDocAsset } : {}),
+              excerpt: draft.lead,
+              deckPages: Math.max(draft.mediaCount, draft.deckSections?.length ?? 0),
+            };
         void handleConvertToArticle(item, undefined, draft.format, draft);
         return;
       }
@@ -1643,6 +1659,7 @@ export function StudioApp(): ReactNode {
 
     const articleWork: ArticleWork = {
       kind: "article",
+      ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
       title: title || t("studio.untitled"),
       ...(lead ? { lead } : {}),
       ...(coverMedia ? { cover: coverMedia.asset } : {}),
@@ -1658,6 +1675,7 @@ export function StudioApp(): ReactNode {
     if (composerFormat === "short" || composerFormat === "carousel") {
       return {
         kind: "short",
+        ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
         ...(title ? { title } : {}),
         segments: nonEmptySegments,
         tags: [],
@@ -1669,6 +1687,7 @@ export function StudioApp(): ReactNode {
   }, [
     activeDeckSections,
     activeSource,
+    activeWorkKind,
     attachedMedia,
     bodyHtml,
     citySession.cityHost,
@@ -1692,8 +1711,9 @@ export function StudioApp(): ReactNode {
   const useApi = Boolean(citySession.xDraftApi || Object.keys(official.statuses).length ||
     (activeSource && isPreviousArticle(priorArticles, activeSource.draftId, activeSource.scope)));
   const handleStartDelivery = useCallback(
-    async (targetAccounts: readonly ConnectedChannelAccount[], resume = false): Promise<void> => {
-      if (targetAccounts.length === 0) return;
+    async (rawTargetAccounts: readonly ConnectedChannelAccount[], resume = false): Promise<void> => {
+      if (rawTargetAccounts.length === 0) return;
+      const targetAccounts = rawTargetAccounts.map((acc) => coerceAccountForWorkKind(acc, activeWorkKind));
       if (targetAccounts.some((acc) => isPolDraftRow(acc.id) && (
         !citySession.xDraftApi || acc.defaultChannel !== "x-article" || !selectedAccountIds.includes(acc.id)
       ))) return;
@@ -1713,7 +1733,7 @@ export function StudioApp(): ReactNode {
       if (!granted) showToast(t("dist.permDeclined"));
       const liveSessions = granted && channels.length ? await refreshSessions() : {};
       if (generation !== draftGeneration.current) return;
-      const canonical = !(activeSource?.edition || activeSource?.lang) && channels.includes("substack") ? "substack" : undefined;
+      const canonical = !activeSource?.edition && channels.includes("substack") ? "substack" : undefined;
       const mergedOverrides: Record<ChannelId, ChannelOverride> = {};
       const targets = targetAccounts.map((acc): DeliveryTarget => {
         const channel = acc.defaultChannel;
@@ -1844,13 +1864,13 @@ export function StudioApp(): ReactNode {
   );
 
   const selectedAccountsForSchedule = useMemo(
-    () => connectedAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
-    [connectedAccounts, selectedAccountIds],
+    () => effectiveConnectedAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
+    [effectiveConnectedAccounts, selectedAccountIds],
   );
 
   const matchedSchedulable = useMemo(
-    () => matchSchedulableTargets(selectedAccountsForSchedule, schedulableAccounts, activeEntityId),
-    [activeEntityId, schedulableAccounts, selectedAccountsForSchedule],
+    () => matchSchedulableTargets(selectedAccountsForSchedule, schedulableAccounts, activeEntityId, activeWorkKind),
+    [activeEntityId, activeWorkKind, schedulableAccounts, selectedAccountsForSchedule],
   );
 
   const handleScheduleOnServer = useCallback(
@@ -2268,9 +2288,10 @@ export function StudioApp(): ReactNode {
           onToggleLocale={toggleLocale}
           onOpenChannelsModal={(mode) => setStudioChannelsModal(mode ?? "manage")}
           onToggleAccount={handleToggleAccountSelection}
-          onChangeAccountFormat={(accountId, ch) =>
-            handleUpdateConnectedAccount(accountId, { defaultChannel: ch })
-          }
+          onChangeAccountFormat={(accountId, ch) => {
+            if (activeWorkKind === "recap" && isXFamilyChannel(ch) && ch !== "x-article") return;
+            handleUpdateConnectedAccount(accountId, { defaultChannel: ch });
+          }}
           onUpdateOverride={(ch, next) =>
             setOverrides((prev) => {
               const copy = { ...prev };
@@ -2286,7 +2307,7 @@ export function StudioApp(): ReactNode {
               void refreshSessions();
             }
           }}
-          prepareTogether={Boolean(activeSource?.edition || activeSource?.lang)}
+          prepareTogether={Boolean(activeSource?.edition)}
           preparing={preparing}
           scheduleLabels={matchedSchedulable.map(({ account, cityAccount }) => {
             const handle = cityAccount.handle?.replace(/^@+/, "") || account.handle;

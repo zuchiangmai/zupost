@@ -30,6 +30,12 @@ import {
 export const VIDEO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
 export const THREAD_SEPARATOR = "\n\n---\n\n";
 
+export function resolveWorkCityKind(work: PublishWork): CityWorkKind | undefined {
+  if (work.kind === "article") return work.workKind;
+  if (work.kind === "short") return work.workKind ?? work.pairedArticle?.workKind;
+  return undefined;
+}
+
 const LONG_FORM_CHANNEL_SET: ReadonlySet<ChannelId> = new Set([
   "x-article",
   "substack",
@@ -1223,8 +1229,13 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
             ...(idx === 0 && sourceRefs.length > 0 ? { fromRefs: sourceRefs } : {}),
           }));
 
+  const workKind = articleSource.workKind ?? deckSource?.workKind;
+  const creator = articleSource.creator ?? deckSource?.creator;
+  const creditText = articleSource.creditText ?? deckSource?.creditText;
+
   const articleWork: ArticleWork = {
     kind: "article",
+    ...(workKind ? { workKind } : {}),
     title,
     ...(lead ? { lead } : {}),
     ...(cover ? { cover } : {}),
@@ -1238,6 +1249,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
 
   const deckShortWork: ShortPostWork = {
     kind: "short",
+    ...(workKind ? { workKind } : {}),
     ...(title ? { title } : {}),
     segments: shortSegments.length > 0 ? shortSegments : [{ text: plainText, media: curatedAssets.slice(0, 4) }],
     tags: [],
@@ -1247,10 +1259,6 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
   const draftId = pair.activeVariant === "deck"
     ? (pair.deckDraft?.id ?? pair.primary.id)
     : (pair.articleDraft?.id ?? pair.primary.id);
-
-  const workKind = articleSource.workKind ?? deckSource?.workKind;
-  const creator = articleSource.creator ?? deckSource?.creator;
-  const creditText = articleSource.creditText ?? deckSource?.creditText;
 
   return {
     pair,
@@ -1286,13 +1294,17 @@ export function buildVenuePublishJob(input: {
 }): PublishJob {
   const {
     hydrated,
-    targets,
+    targets: rawTargets,
     session,
     surface = "studio",
     relayCanonical = !input.hydrated.pair.primary.edition,
     redditSub,
     substackPub,
   } = input;
+  const targets =
+    hydrated.workKind === "recap"
+      ? [...new Set(rawTargets.map((ch) => (ch === "x" || ch === "x-long" ? "x-article" : ch)))]
+      : rawTargets;
   const mergedOverrides: Record<ChannelId, ChannelOverride> = { ...(input.overrides ?? {}) };
   const canonicalSource = targets.find((ch) => LONG_FORM_CHANNEL_SET.has(ch));
 

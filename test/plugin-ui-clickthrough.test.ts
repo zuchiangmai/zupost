@@ -126,7 +126,6 @@ function mountSimulatedSubstackPage(win: Window, url: string): void {
   win.document.body.innerHTML = [
     '<a href="/publish/home">Dashboard</a>',
     '<textarea placeholder="Title"></textarea>',
-    '<input type="file" id="cover-file" accept="image/*">',
     '<textarea placeholder="Add a subtitle"></textarea>',
     '<div class="ProseMirror" contenteditable="true" role="textbox"></div>',
   ].join("");
@@ -231,6 +230,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     d.id === "event-story" && d.articleBlocks
       ? {
           ...d,
+          workKind: "article" as const,
           assets: [
             coverAsset,
             ...(d.assets ?? []).map((a) => ({
@@ -608,11 +608,11 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     const substackBlocks = Array.from(
       substackTab.document.querySelector(".ProseMirror")?.children ?? [],
     ).map((el) => (el.tagName.toLowerCase() === "figure" ? "figure" : "text"));
-    assert.equal(substackBlocks[0], "text");
+    assert.equal(substackBlocks[0], "figure");
     assert.deepEqual(
       substackBlocks.map((kind, idx) => (kind === "figure" ? idx : -1)).filter((idx) => idx >= 0),
-      [2, 5],
-      "Substack places inline figures and their captions after paragraph and after quote instead of dropping or top-stacking them",
+      [0, 3, 6],
+      "Substack places leading hero cover at block 0 and inline figures with their captions after paragraph and after quote",
     );
     assert.match(substackTab.document.querySelector(".ProseMirror")?.textContent ?? "", /开场演示/);
     assert.match(substackTab.document.querySelector(".ProseMirror")?.textContent ?? "", /七组参与者/);

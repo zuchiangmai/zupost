@@ -434,6 +434,8 @@ export function parseAsset(raw: unknown): AssetRef | undefined {
   };
 }
 
+export const parseAssetRef = parseAsset;
+
 export function parseDeckSection(raw: unknown): CityDeckSection | null {
   if (!isRecord(raw) || typeof raw.slide !== "number" || !Number.isFinite(raw.slide)) {
     return null;
@@ -467,24 +469,37 @@ export function parseDeckSection(raw: unknown): CityDeckSection | null {
 function parseArticleBlock(raw: unknown, manuscript = false): CityArticleBlock | null {
   if (!isRecord(raw)) return null;
   const { kind, text, level, caption, cite, slide, timeLabel, width } = raw;
-  if (kind !== "paragraph" && kind !== "heading" && kind !== "image" && kind !== "quote" && kind !== "divider") {
+  const isNote = kind === "note";
+  if (
+    kind !== "paragraph" &&
+    !isNote &&
+    kind !== "heading" &&
+    kind !== "image" &&
+    kind !== "quote" &&
+    kind !== "divider"
+  ) {
     return null;
   }
+  const normalizedKind: CityArticleBlock["kind"] = isNote ? "paragraph" : kind;
   const assetCids = Array.isArray(raw.assetCids)
     ? raw.assetCids.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0)
     : [];
   if (manuscript && Array.isArray(raw.assetCids) && assetCids.length !== raw.assetCids.length) return null;
   const validSlide = typeof slide === "number" && Number.isSafeInteger(slide) && slide > 0 ? slide : undefined;
-  if (kind === "image" && !assetCids.length && validSlide === undefined && !manuscript) return null;
-  if (kind !== "image" && kind !== "divider" && typeof text !== "string") return null;
-  const marks =
+  if (normalizedKind === "image" && !assetCids.length && validSlide === undefined && !manuscript) return null;
+  if (normalizedKind !== "image" && normalizedKind !== "divider" && typeof text !== "string") return null;
+  const parsedMarks =
     typeof text === "string" && Array.isArray(raw.marks)
       ? raw.marks
           .map((m) => parseArticleMark(m, text.length))
           .filter((m): m is CityArticleTextMark => m !== null)
       : [];
+  const marks: readonly CityArticleTextMark[] =
+    isNote && typeof text === "string" && text.length > 0 && !parsedMarks.some((m) => m.type === "italic" && m.start === 0 && m.end === text.length)
+      ? [{ start: 0, end: text.length, type: "italic" }, ...parsedMarks]
+      : parsedMarks;
   return {
-    kind,
+    kind: normalizedKind,
     ...(typeof text === "string" ? { text } : {}),
     ...(marks.length > 0 ? { marks } : {}),
     ...(typeof level === "number" && Number.isInteger(level) && level > 0 && level <= 3 ? { level } : {}),
@@ -531,8 +546,9 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
   const lead = typeof raw.lead === "string" ? raw.lead : "";
   if (blocks.length === 0 && !title.trim() && !lead.trim()) return null;
   const assets = Array.isArray(raw.assets)
-    ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
+    ? raw.assets.map(parseAssetRef).filter((a): a is AssetRef => a !== undefined)
     : undefined;
+  const docAsset = parseAssetRef(raw.docAsset);
   const workKind = parseWorkKind(raw.workKind);
   const credits = parseCreatorCredits(raw);
   return {
@@ -618,8 +634,9 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
       ? inferredLangKeys
       : undefined;
   const assets = Array.isArray(raw.assets)
-    ? raw.assets.map(parseAsset).filter((a): a is AssetRef => a !== undefined)
+    ? raw.assets.map(parseAssetRef).filter((a): a is AssetRef => a !== undefined)
     : undefined;
+  const docAsset = parseAssetRef(raw.docAsset);
   const pairedDraftId =
     typeof raw.pairedDraftId === "string" && raw.pairedDraftId.trim().length > 0
       ? raw.pairedDraftId.trim()
@@ -705,6 +722,7 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(targets ? { targets } : {}),
     ...(assetCids ? { assetCids } : {}),
     ...(assets ? { assets } : {}),
+    ...(docAsset ? { docAsset } : {}),
     ...(raw.edition === "story" || raw.edition === "manuscript" ? { edition: raw.edition } : {}),
     ...(lang ? { lang } : {}),
     ...(articleBlocks.length ? { articleBlocks } : {}),

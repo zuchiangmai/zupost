@@ -273,6 +273,9 @@ export function resolveDeckSlideAsset(
   item: CityMaterialItem,
   matchedDraft?: CityDraftSummary,
 ): AssetRef | undefined {
+  if (matchedDraft?.docAsset && isDocMime(matchedDraft.docAsset.mime)) {
+    return matchedDraft.docAsset;
+  }
   if (item.docAsset && isDocMime(item.docAsset.mime)) {
     return item.docAsset;
   }
@@ -821,7 +824,7 @@ export async function convertDeckToManuscript(input: {
         const url = await resolveSlideVisualUrl(page, slideImages, cityHost, 960, 140);
         if (url) previewByCid.set(existing.cid, url);
       } else if (activeDeck) {
-        const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
+        const rendered = await activeDeck.renderSlideJpeg(page, 1920).catch(() => undefined);
         if (rendered) {
           const cid = `deck-slide-${item.id}-p${page}`;
           const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");
@@ -987,7 +990,7 @@ export async function convertDeckToManuscript(input: {
       }
 
       if (activeDeck) {
-        const rendered = await activeDeck.renderSlideJpeg(page, 1280).catch(() => undefined);
+        const rendered = await activeDeck.renderSlideJpeg(page, 1920).catch(() => undefined);
         if (rendered) {
           const cid = `deck-slide-${docRef?.cid ?? item.id}-p${page}`;
           const previewUrl = await storeLocalMediaBytes(cid, rendered.bytes, "image/jpeg");

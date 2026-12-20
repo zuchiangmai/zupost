@@ -7,7 +7,10 @@ import type {
   DraftInspectionSnapshot,
   PublishJob,
 } from "../contracts/composer.ts";
-import type { ConnectedChannelAccount } from "./channel-accounts.ts";
+import {
+  coerceAccountForWorkKind,
+  type ConnectedChannelAccount,
+} from "./channel-accounts.ts";
 import { hasStructuredCityArticle } from "./city-article.ts";
 import { buildVenuePublishJob, hydrateVenueDraftPair, resolveVenueDraftPair } from "./format-engine.ts";
 import { prepareSlideImages } from "./recap-media.ts";
@@ -171,9 +174,12 @@ export async function buildSidePanelQuickJob(input: {
   if (!pair || input.accounts.length === 0) return null;
 
   const hydrated = hydrateVenueDraftPair(pair);
-  const channels = [...new Set(input.accounts.map((acc) => acc.defaultChannel))];
-  const substackAcc = input.accounts.find((acc) => acc.familyId === "substack" && acc.subtarget);
-  const redditAcc = input.accounts.find((acc) => acc.familyId === "reddit" && acc.subtarget);
+  const effectiveAccounts = input.accounts.map((acc) =>
+    coerceAccountForWorkKind(acc, hydrated.workKind),
+  );
+  const channels = [...new Set(effectiveAccounts.map((acc) => acc.defaultChannel))];
+  const substackAcc = effectiveAccounts.find((acc) => acc.familyId === "substack" && acc.subtarget);
+  const redditAcc = effectiveAccounts.find((acc) => acc.familyId === "reddit" && acc.subtarget);
 
   const baseJob = buildVenuePublishJob({
     hydrated,
@@ -184,7 +190,7 @@ export async function buildSidePanelQuickJob(input: {
     ...(redditAcc?.subtarget ? { redditSub: redditAcc.subtarget } : {}),
   });
 
-  const targets: DeliveryTarget[] = input.accounts.map((acc) => ({
+  const targets: DeliveryTarget[] = effectiveAccounts.map((acc) => ({
     id: acc.id,
     channel: acc.defaultChannel,
     ...(acc.handle ? { expectedHandle: acc.handle } : {}),
@@ -194,7 +200,12 @@ export async function buildSidePanelQuickJob(input: {
 
   const withTargets: PublishJob = {
     ...baseJob,
-    work: pair.primary.format === "short" && !hasStructuredCityArticle(pair.primary) ? hydrated.deckShortWork : hydrated.articleWork,
+    work:
+      pair.primary.format === "short" &&
+      hydrated.workKind !== "recap" &&
+      !hasStructuredCityArticle(pair.primary)
+        ? hydrated.deckShortWork
+        : hydrated.articleWork,
     targets,
     ...(hasDirectXArticle ? { directXArticles: true } : {}),
   };

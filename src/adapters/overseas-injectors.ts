@@ -254,8 +254,15 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     });
   }
 
-  async function pasteInlineFigures(editor: HTMLElement): Promise<void> {
-    const ordered = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
+  async function pasteInlineFigures(
+    editor: HTMLElement,
+    ordered: ReadonlyArray<{
+      readonly blockIndex: number;
+      readonly anchorToken?: string;
+      readonly caption?: string;
+      readonly file: SerializedFileTransfer;
+    }>,
+  ): Promise<void> {
     for (const item of ordered) {
       const token = item.anchorToken;
       let matchedNode: Text | null = null;
@@ -306,13 +313,27 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
           clipboardData: fileDt,
         }),
       );
-      await sleep(160);
+      let waitedMs = 0;
+      while (waitedMs < 3000) {
+        await sleep(120);
+        waitedMs += 120;
+        if (editor.querySelectorAll("img").length > beforeImgs) {
+          break;
+        }
+      }
 
       if (editor.querySelectorAll("img").length <= beforeImgs) {
         const dropDt = new DataTransferCtor();
         dropDt.items.add(file);
         editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
-        await sleep(140);
+        let dropWaitedMs = 0;
+        while (dropWaitedMs < 600) {
+          await sleep(120);
+          dropWaitedMs += 120;
+          if (editor.querySelectorAll("img").length > beforeImgs) {
+            break;
+          }
+        }
       }
 
       if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
@@ -374,7 +395,36 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Substack editor." };
     }
     editor.focus();
-    const htmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+    const rawInline = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
+    const baseHtmlBody = payload.anchoredHtml || payload.htmlContent || `<p>${escapeHtml(payload.plainText)}</p>`;
+    const firstFig = rawInline[0];
+    const firstIsLeading = Boolean(
+      firstFig &&
+        (firstFig.blockIndex < 0 ||
+          !payload.plainText.trim() ||
+          (firstFig.anchorToken && baseHtmlBody.trimStart().startsWith(`<p>${firstFig.anchorToken}</p>`))),
+    );
+    const coverMatchesLeading = Boolean(
+      payload.cover &&
+        firstFig &&
+        firstIsLeading &&
+        firstFig.file.base64 === payload.cover.base64 &&
+        firstFig.file.mime === payload.cover.mime,
+    );
+    let coverAnchorToken: string | undefined;
+    if (payload.cover && !coverMatchesLeading) {
+      let idx = 0;
+      coverAnchorToken = "ZUPOSTCOVER000";
+      while (baseHtmlBody.includes(coverAnchorToken) || payload.plainText.includes(coverAnchorToken)) {
+        idx += 1;
+        coverAnchorToken = `ZUPOSTCOVER${String(idx).padStart(3, "0")}`;
+      }
+    }
+    const orderedFigures =
+      payload.cover && coverAnchorToken
+        ? [{ blockIndex: -1, anchorToken: coverAnchorToken, file: payload.cover }, ...rawInline]
+        : rawInline;
+    const htmlBody = coverAnchorToken ? `<p>${coverAnchorToken}</p>${baseHtmlBody}` : baseHtmlBody;
     const dt = new DataTransferCtor();
     dt.setData("text/html", htmlBody);
     dt.setData("text/plain", payload.plainText);
@@ -386,22 +436,10 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     const before = editor.textContent;
     editor.dispatchEvent(pasteEvent);
     await sleep(160);
-    if (!editor.isConnected || (payload.plainText.trim() && before === editor.textContent)) {
+    if (!editor.isConnected || ((payload.plainText.trim() || coverAnchorToken) && before === editor.textContent)) {
       return { ok: false, draftUrl: location.href, detail: "Substack didn’t accept the article body. Paste it manually." };
     }
-    await pasteInlineFigures(editor);
-
-    if (payload.cover) {
-      const fileInput = document.querySelector("input#cover-file, input[type='file'][accept*='image']");
-      if (!(fileInput instanceof HTMLInputElement) || fileInput.disabled) {
-        return { ok: false, draftUrl: location.href, detail: "Couldn’t attach the Substack cover. Add it manually." };
-      }
-      const dt = new DataTransferCtor();
-      dt.items.add(decodeFile(payload.cover));
-      fileInput.files = dt.files;
-      fileInput.dispatchEvent(new EventCtor("change", { bubbles: true }));
-      fileInput.dispatchEvent(new EventCtor("input", { bubbles: true }));
-    }
+    await pasteInlineFigures(editor, orderedFigures);
 
     return { ok: true, draftUrl: location.href };
   } catch (err) {

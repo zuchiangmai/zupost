@@ -44,7 +44,8 @@ test("a targeted story preserves its own ordered blocks, exact assets, credits a
   assert.equal(hydrated.title, "A story");
   assert.match(hydrated.cleanHtml, /<h2>What changed\?<\/h2>/);
   assert.match(hydrated.cleanHtml, /&lt;script&gt;/);
-  assert.match(hydrated.cleanHtml, /<blockquote>.*A.*03:45/);
+  assert.match(hydrated.cleanHtml, /<blockquote><p>Discussion — A<\/p><\/blockquote>/);
+  assert.doesNotMatch(hydrated.cleanHtml, /03:45/);
   assert.deepEqual(hydrated.figures.map((f) => [f.blockIndex, f.asset.cid, f.caption]), [[1, "photo", "A & B"]]);
   assert.deepEqual([...hydrated.sourceRefs].sort(), ["arc:A", "arc:photo"]);
   const other = resolveVenueDraftPair([story, manuscript], "A-manuscript");
