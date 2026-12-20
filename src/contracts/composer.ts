@@ -483,6 +483,7 @@ export interface TargetEdition extends CityContributions {
 
 export interface DeliveryTarget {
   readonly edition?: TargetEdition;
+  readonly xDelegated?: true;
   readonly id: string;
   readonly channel: ChannelId;
   readonly expectedHandle?: string;

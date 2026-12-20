@@ -39,6 +39,7 @@ export interface XArticleProgress {
 }
 
 export interface ArticleInjectPayload {
+  readonly xDelegated?: true;
   readonly legacyHtml?: string;
   readonly resumeUrl?: string;
   readonly automatic?: true;

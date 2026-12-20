@@ -207,6 +207,7 @@ export async function buildSidePanelQuickJob(input: {
     targets.push({
       id: acc.id,
       channel: acc.defaultChannel,
+      ...(acc.defaultChannel === "x-article" && acc.kind === "delegated" ? { xDelegated: true } : {}),
       ...(assigned ? { edition: assigned } : {}),
       ...(acc.handle ? { expectedHandle: acc.handle } : {}),
       ...(acc.subtarget ? { destinationSubtarget: acc.subtarget } : {}),

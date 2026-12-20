@@ -6,6 +6,7 @@ import type { DeliveryTarget, PublishJob } from "../src/contracts/composer.ts";
 import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
 import { currentTarget, enqueueJob, nextFillable, runForDraft } from "../src/core/delivery-run.ts";
 import { SequentialRunner } from "../src/core/runner.ts";
+import { followArticleLink } from "../src/adapters/x-article-navigation.ts";
 import { evaluateInPage, mountPage, type Session } from "./x-page-fixture.ts";
 
 interface Browser {
@@ -765,6 +766,95 @@ test("locked X articles verify their own language and images after writing, clos
       [lang + " photo", lang + " slide"]);
   }
   assert.deepEqual(articles.violations, []);
+});
+
+test("a tab-local X delegate switches again for independent readback and reopens the exact saved article", async () => {
+  const home = "https://x.com/home";
+  const list = "https://x.com/compose/articles";
+  const visits: string[] = [];
+  const loaded = new Set<number>();
+  let savedUrl = "";
+  let writes = 0;
+  const browser = installBrowser("alice", async (tabId) => {
+    const win = browser.tabs.get(tabId);
+    assert.ok(win);
+    if (!loaded.has(tabId)) {
+      assert.equal(win.location.href, home);
+      loaded.add(tabId);
+      browser.session.active = "alice";
+      mountPage(win, browser.session, home);
+    }
+    const doc = win.document;
+    if (win.location.pathname.startsWith("/compose/articles/edit/") && !savedUrl) savedUrl = win.location.href;
+    if (win.location.href !== home || doc.querySelector("nav")) return;
+    const addLink = (parent: NonNullable<ReturnType<typeof doc.querySelector>>, href: string) => {
+      const a = doc.createElement("a");
+      a.href = href;
+      a.style.visibility = "visible";
+      a.getBoundingClientRect = () => new win.DOMRect(0, 0, 120, 40);
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        assert.equal(browser.session.active, "cityhall");
+        visits.push(href);
+        mountPage(win, browser.session, href);
+        articles.mount(win, href);
+        if (href !== list) return;
+        const main = doc.querySelector("main");
+        assert.ok(main);
+        main.querySelector("button")?.addEventListener("click", () => { writes++; });
+        if (savedUrl) {
+          addLink(main, savedUrl + "0");
+          addLink(main, savedUrl);
+        }
+      });
+      parent.append(a);
+    };
+    const nav = doc.createElement("nav");
+    doc.body.append(nav);
+    addLink(nav, list);
+  });
+  const articles = createArticleFixture(browser.session);
+  const target: DeliveryTarget = {
+    ...xAccount("cityhall"), channel: "x-article", xDelegated: true,
+    edition: {
+      draftId: "draft-ja", lang: "ja", revision: 1,
+      work: { kind: "article", title: "円卓", plainText: "空いた椅子", cleanHtml: "<p>空いた椅子</p>", links: [], figures: [] },
+    },
+  };
+  const runner = makeRunner();
+  await runner.start({ ...job("delegate", [target]), directXArticles: true });
+  await runner.settled();
+  const state = (await runner.getRuns())[0]?.states[target.id];
+  assert.equal(state?.state, "draft-ready", JSON.stringify(state));
+  assert.equal(state.draftUrl, savedUrl);
+  assert.ok(state.tabId !== undefined);
+  await chrome.tabs.remove(state.tabId);
+  await runner.handleTabRemoved(state.tabId);
+  const run = await runner.focusTargetTab({ runId: "job-delegate", targetId: target.id });
+  const reopened = run[0]?.states[target.id];
+  assert.equal(reopened?.state, "draft-ready", JSON.stringify(reopened));
+  assert.equal(reopened.draftUrl, savedUrl);
+  assert.deepEqual(visits, [list, list, savedUrl, list, savedUrl]);
+  assert.equal(writes, 1);
+  assert.deepEqual(articles.violations, []);
+});
+
+test("delegated navigation never uses a similar ID, a create action or a cross-site link", () => {
+  const list = "https://x.com/compose/articles";
+  const win = new Window({ url: list });
+  const wanted = list + "/edit/42";
+  win.document.body.innerHTML = '<main><a href="/compose/articles/edit/421">a</a>' +
+    '<a href="/compose/articles/edit/42?action=create">b</a><a href="https://example.com/compose/articles/edit/42">c</a>' +
+    '<a href="/compose/articles/edit/42" target="_blank">d</a><a hidden href="/compose/articles/edit/42">e</a></main>';
+  const clicks: string[] = [];
+  for (const link of win.document.querySelectorAll("a")) {
+    link.style.visibility = "visible";
+    link.getBoundingClientRect = () => new win.DOMRect(0, 0, 100, 20);
+    link.addEventListener("click", (e) => { e.preventDefault(); clicks.push(link.href); });
+  }
+  assert.equal(evaluateInPage(win, followArticleLink.toString(), [wanted]), "waiting");
+  assert.equal(evaluateInPage(win, followArticleLink.toString(), [list + "?action=create"]), "blocked");
+  assert.deepEqual(clicks, []);
 });
 
 test("two locked publications retain their own article introduction when the second editor has no subtitle field", async () => {

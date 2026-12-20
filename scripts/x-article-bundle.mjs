@@ -329,5 +329,8 @@ export function createArticleFixture(session) {
       assert.equal((await chrome.tabs.query({})).length, 0);
     }
   }
-  return { mount, verify, violations };
+  const savedArticles = () => Array.from(articles.values())
+    .filter((article) => article.owner === session.active && article.saved)
+    .map((article) => article.url);
+  return { mount, verify, violations, savedArticles };
 }

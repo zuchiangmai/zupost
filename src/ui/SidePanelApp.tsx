@@ -43,7 +43,7 @@ import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clip
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import { formatDeckLangLabel } from "../core/deck-article.ts";
-import { progressText, targetName, waitText } from "./delivery-text.ts";
+import { progressText, stoppedText, targetName, waitText } from "./delivery-text.ts";
 import { draftEvidence, reviewCounts } from "./panel-status.ts";
 import { useLocale } from "./i18n.ts";
 
@@ -521,13 +521,13 @@ export function SidePanelApp(): ReactNode {
                   {!run.paused && st?.state === "stopped" && (
                     <>
                       <div role="alert" className="zp-sp-warning">
-                        {st.code === "tab-closed" ? t("dist.tabClosed") : st.detail}
+                        {stoppedText(target, st, t)}
                       </div>
                       <div className="zp-sp-actions">
                         {interruptedSave && !targetArticleUrl(target, st) && (
                           <button type="button" className="zp-link-btn accent"
-                            onClick={() => void openChannelBrowserTab("https://x.com/compose/articles")}>
-                            {t("dist.xInspect")}
+                            onClick={() => void openChannelBrowserTab(target.xDelegated ? "https://x.com/home" : "https://x.com/compose/articles")}>
+                            {t(target.xDelegated ? "sp.switchInX" : "dist.xInspect")}
                           </button>
                         )}
                         {!run.job.automatic && <button type="button" className="zp-link-btn accent"

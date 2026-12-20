@@ -120,3 +120,13 @@ export async function switchXAccount(tabId: number, handle: string, signal?: Abo
   if (!X_HANDLE.test(handle.trim())) return false;
   return selectAccount(tabId, handle.trim().replace(/^@/, ""), true, signal);
 }
+
+export async function restoreXDelegate(tabId: number, handle: string, signal?: AbortSignal): Promise<boolean> {
+  if (!X_HANDLE.test(handle)) return false;
+  const menu = await runMenu(tabId, "", signal);
+  const row = menu?.accounts.find((a) => a.kind === "delegated" && sameHandle(a.handle, handle));
+  if (!row) return false;
+  if (row.isActive) return true;
+  const chosen = await runMenu(tabId, handle, signal);
+  return Boolean(chosen?.switching && sameHandle(await verifySwitch(tabId, handle, chosen.previousHandle ?? "", signal), handle));
+}
