@@ -1122,6 +1122,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
   }
   return {
     handoffId: raw.handoffId,
+    ...(raw.panelOnly === true ? { panelOnly: true } : {}),
     ...(typeof raw.articleLang === "string" && raw.articleLang ? { articleLang: raw.articleLang } : {}),
     ...(typeof raw.scope === "string" && raw.scope ? { scope: raw.scope } : {}),
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
@@ -1220,6 +1221,7 @@ export async function runOpenStudioHandoff(
   if (wantsHandoff) {
     handoff = {
       handoffId: deps.nextHandoffId(),
+      ...(deps.openStudioTab === false && parsed.draft?.targetEditions ? { panelOnly: true } : {}),
       ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
       ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
       ...(parsed.draftId ? { draftId: parsed.draftId } : {}),

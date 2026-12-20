@@ -5,7 +5,7 @@ import { selectedCityAccounts } from "../src/core/city-intake.ts";
 import { hydrateVenueDraftPair } from "../src/core/format-engine.ts";
 import { assignedEdition, editionChoices, withSharedFigures } from "../src/core/edition-picker.ts";
 import { buildSidePanelQuickJob } from "../src/core/draft-inspector.ts";
-import { jobForTarget } from "../src/core/target-edition.ts";
+import { jobForTarget, validTargetEditions } from "../src/core/target-edition.ts";
 
 const session = {
   cityHost: "city.example", cityDid: "did:zu:city", viewerDid: "did:zu:viewer",
@@ -131,4 +131,32 @@ test("a photo reused in two paragraphs keeps the alt text at each placement", ()
   ] })!;
   const { articleWork } = hydrateVenueDraftPair({ primary: draft, pairKey: draft.id, activeVariant: "article" });
   assert.deepEqual(articleWork.figures.map((f) => f.asset.alt), ["Photo en", 'A & B "illustration"']);
+});
+
+test("a confirmed handoff cannot lose, duplicate or add an account in the panel", async () => {
+  for (const targets of [accounts.slice(0,1), [accounts[0]!, accounts[0]!], [...accounts, accounts[1]!]]) {
+    const job = await buildSidePanelQuickJob({ session, draftId: en.id, drafts: [draft, other], accounts: targets });
+    assert.equal(job, null);
+  }
+});
+
+test("updating original drafts requires one distinct X editor per locked account and never permits automatic writes", async () => {
+  const job = await buildSidePanelQuickJob({ session, draftId: en.id, drafts: [draft, other], accounts });
+  assert.ok(job);
+  const linked = job.targets.map((target, i) => ({
+    ...target,
+    original: { url: "https://x.com/compose/articles/edit/" + (100 + i), signature: "a".repeat(64) },
+  }));
+  assert.equal(validTargetEditions({ ...job, targets: linked }), true);
+  const [alice, bob] = linked;
+  assert.ok(alice && bob);
+  assert.equal(validTargetEditions({ ...job, targets: linked, automatic: { rule:"demo",tab:1 } }), false);
+  assert.equal(validTargetEditions({ ...job, targets: [alice, job.targets[1]!] }), false);
+  for (const original of [
+    alice.original,
+    { ...bob.original, url: "https://x.com/compose/articles/new" },
+    { ...bob.original, signature: "" },
+  ]) {
+    assert.equal(validTargetEditions({ ...job, targets: [alice, { ...bob, original }] }), false);
+  }
 });

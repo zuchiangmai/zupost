@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
+import { injectXArticleMainWorld } from "../adapters/x-article.ts";
+import { selectedCityAccounts } from "../core/city-intake.ts";
+import type { CitySchedulableAccount, OriginalArticle, CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
 import { articleSourceId, readRoute, routeKey } from "../core/x-draft-route.ts";
@@ -24,6 +26,7 @@ import {
   pendingArticle,
   targetArticleUrl,
   workTitle,
+  xArticleUrl,
 } from "../core/delivery-run.ts";
 import {
   consumeStudioHandoff,
@@ -55,6 +58,8 @@ export function SidePanelApp(): ReactNode {
   const [pickedRunId, setPickedRunId] = useState<string>("");
   const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
   const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
+  const [authorized,setAuthorized] = useState<readonly CitySchedulableAccount[]>([]);
+  const [pendingPanel,setPendingPanel] = useState("");
   const [focusedDraftId, setFocusedDraftId] = useState<string>("");
   const [accounts, setAccounts] = useState<readonly ConnectedChannelAccount[]>(() => loadConnectedAccounts());
   const [selectedAccountIds, setSelectedAccountIds] = useState<readonly string[]>(() =>
@@ -81,8 +86,10 @@ export function SidePanelApp(): ReactNode {
     }
     setCitySession(city.bundle.session);
     setCityDrafts(city.bundle.drafts);
+    setAuthorized(city.bundle.schedulableAccounts ?? []);
     if (city.handoff?.draftId) {
       setFocusedDraftId(city.handoff.draftId);
+      setPendingPanel(city.handoff.panelOnly ? city.handoff.draftId : "");
       void consumeStudioHandoff(city.handoff.handoffId);
     }
     setAccounts(loadConnectedAccounts());
@@ -112,12 +119,14 @@ export function SidePanelApp(): ReactNode {
       setRuns((prev) => prev.filter((item) => canAccessDelivery(item.job, bundle.session)));
       setCitySession(bundle.session);
       setCityDrafts(bundle.drafts);
+    setAuthorized(bundle.schedulableAccounts ?? []);
       setCityConnected(Boolean(bundle.session.viewerDid));
       setSyncNotice("");
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
       if (handoff.draftId) {
         setFocusedDraftId(handoff.draftId);
+      setPendingPanel(handoff.panelOnly ? handoff.draftId : "");
         void consumeStudioHandoff(handoff.handoffId);
       }
       void refresh();
@@ -168,7 +177,16 @@ export function SidePanelApp(): ReactNode {
     setChecking(ref);
     setPickedTarget(ref);
     try {
-      await update({ type: capture ? "INSPECT_TARGET_TAB" : "FOCUS_TARGET_TAB", ref });
+      const res = await sendExtensionRequest({ type: capture ? "INSPECT_TARGET_TAB" : "FOCUS_TARGET_TAB", ref });
+      if (!res.ok || !("runs" in res)) {
+        setSyncNotice(res.ok ? t("sp.readFailed") : res.error);
+        return;
+      }
+      acceptRuns(res.runs);
+      const state = res.runs.find((item)=>item.job.jobId===ref.runId)?.states[ref.targetId];
+      setSyncNotice(capture && (state?.state!=="draft-ready" || !state.inspection) ? t("sp.readFailed") : "");
+    } catch {
+      setSyncNotice(t("sp.readFailed"));
     } finally {
       setChecking(undefined);
     }
@@ -211,8 +229,10 @@ export function SidePanelApp(): ReactNode {
     }
     setCitySession(res.bundle.session);
     setCityDrafts(res.bundle.drafts);
+    setAuthorized(res.bundle.schedulableAccounts ?? []);
     if (res.handoff?.draftId) {
       setFocusedDraftId(res.handoff.draftId);
+      setPendingPanel(res.handoff.panelOnly ? res.handoff.draftId : "");
       void consumeStudioHandoff(res.handoff.handoffId);
     }
     setCityConnected(res.connected);
@@ -247,10 +267,14 @@ export function SidePanelApp(): ReactNode {
     () => entityAccounts.map((acc) => coerceAccountForWorkKind(acc, quickDraft?.workKind)),
     [entityAccounts, quickDraft?.workKind],
   );
-  const pickedQuickAccounts = useMemo(
-    () => quickEntityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
-    [quickEntityAccounts, selectedAccountIds],
-  );
+  const locked = Boolean(quickDraft?.targetEditions?.length || pendingPanel);
+  const pickedQuickAccounts = useMemo(() => {
+    if (!locked) return quickEntityAccounts.filter((acc)=>selectedAccountIds.includes(acc.id));
+    if (!quickDraft?.targetEditions?.length) return [];
+    const ids = selectedCityAccounts(quickDraft,citySession.activeEntityId,authorized,quickEntityAccounts);
+    if (ids.length!==quickDraft.targetEditions.length) return [];
+    return ids.flatMap((id)=>quickEntityAccounts.filter((account)=>account.id===id));
+  },[locked,quickDraft,citySession.activeEntityId,authorized,quickEntityAccounts,selectedAccountIds]);
   const quickEditions = useMemo(() => {
     if (!quickDraft || (!quickDraft.editionIds && !quickDraft.targetEditions &&
       Object.keys(quickDraft.deckManuscripts ?? {}).length < 2)) return;
@@ -290,8 +314,12 @@ export function SidePanelApp(): ReactNode {
     userToggledAccounts.current = true;
     setSelectedAccountIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
-  const startQuickPrepare = async (): Promise<void> => {
+  const startQuickPrepare = async (originals?: ReadonlyMap<string, OriginalArticle>): Promise<void> => {
     if (offline || !quickDraft || pickedQuickAccounts.length === 0 || preparingQuick) return;
+    if (locked && (needsSelection || reviewInStudio || !quickDraft.targetEditions?.length)) {
+      setSyncNotice(t("sp.checkLocks"));
+      return;
+    }
     if (needsSelection || reviewInStudio) {
       await sendExtensionRequest({ type: "OPEN_STUDIO", draftId: quickDraft.id });
       return;
@@ -315,13 +343,24 @@ export function SidePanelApp(): ReactNode {
         setSyncNotice(t("dist.prepareFailed"));
         return;
       }
-      const res = await startQuickDelivery(job);
+      if (originals && job.targets.some((target)=>!originals.get(target.id))) {
+        setSyncNotice(t("sp.missingLink"));
+        return;
+      }
+      const res = await startQuickDelivery(originals ? {
+        ...job, targets: job.targets.map((target)=>{
+          const original = originals.get(target.id);
+          if (!original) throw new Error(t("sp.missingLink"));
+          return {...target,original};
+        }),
+      } : job);
       if (!res.ok) {
         setSyncNotice(res.error);
         return;
       }
       acceptRuns(res.runs);
       setPickedRunId(job.jobId);
+      setPendingPanel("");
     } catch (err) {
       setSyncNotice(err instanceof Error ? err.message : t("dist.prepareFailed"));
     } finally {
@@ -332,7 +371,13 @@ export function SidePanelApp(): ReactNode {
   const liveRuns = runs.filter((item) => !oldArticleQueue(item.job, citySession));
   const openRuns = liveRuns.filter((item) => !isRunFinished(item));
   const visibleRuns = openRuns.length > 0 ? openRuns : liveRuns.slice(-1);
-  const run = visibleRuns.find((item) => item.job.jobId === pickedRunId)
+  const existing = locked && quickDraft?.targetEditions ? liveRuns.findLast(({job}) =>
+    job.draftId===quickDraft.id && job.targets.length===quickDraft.targetEditions?.length && job.targets.every((target)=>{
+      const edition=quickEditions?.get(target.id);
+      return edition && target.edition?.draftId===edition.draftId && target.edition.lang===edition.lang &&
+        target.edition.revision===edition.revision && pickedQuickAccounts.some((account)=>account.id===target.id);
+    })) : undefined;
+  const run = existing ?? visibleRuns.find((item) => item.job.jobId === pickedRunId)
     ?? visibleRuns.find((item) => pendingArticle(item))
     ?? visibleRuns.find((item) => item.job.targets.some((target) => item.states[target.id]?.state === "running"))
     ?? visibleRuns.at(-1);
@@ -354,6 +399,7 @@ export function SidePanelApp(): ReactNode {
       </button>
     </details>
   );
+  const updatingOriginals = targets.some((target) => target.original);
   const publishedUrls = targets
     .map((target) => {
       const st = run?.states[target.id];
@@ -412,9 +458,15 @@ export function SidePanelApp(): ReactNode {
 
       {syncNotice && <div role="status" className="zp-sp-notice">{syncNotice}</div>}
 
-      {loading ? null : run && (openRuns.length > 0 || allDone) ? (
+      {loading ? null : locked && !existing && (pendingPanel || !run) ? (
+        !quickDraft || !pickedQuickAccounts.length || needsSelection || reviewInStudio ?
+          <div className="zp-sp-warning" role="alert">{t("sp.checkLocks")}</div> :
+          <LockedDrafts key={JSON.stringify([citySession.cityDid,citySession.viewerDid,citySession.activeEntityId,quickDraft.id,quickDraft.updatedAt,quickDraft.targetEditions])}
+            title={quickDraft.title || t("studio.untitled")} accounts={pickedQuickAccounts}
+            editions={quickEditions} offline={offline} preparing={preparingQuick} start={startQuickPrepare}/>
+      ) : run && (openRuns.length > 0 || allDone || existing) ? (
         <section key={run.job.jobId}>
-          {visibleRuns.length === 1 ? (
+          {visibleRuns.length === 1 || existing ? (
             <h1 className="zp-sp-title" lang={current?.edition?.lang} dir="auto">
               {workTitle(current?.edition?.work ?? run.job.work) || t("studio.untitled")}
             </h1>
@@ -431,7 +483,8 @@ export function SidePanelApp(): ReactNode {
           )}
           <div className="zp-sp-progress" role="status" aria-atomic="true">
             {!allDone && <span>{t("sp.readyCount", { count: counts.ready, total: targets.length })}</span>}
-            <span>{t("sp.sentCount", { count: counts.published, total: targets.length })}</span>
+            {updatingOriginals ? <span>{t("sp.originalOnly")}</span> :
+              <span>{t("sp.sentCount", { count: counts.published, total: targets.length })}</span>}
             {counts.skipped > 0 && <span>{t("sp.skippedCount", { count: counts.skipped })}</span>}
           </div>
           {run.paused && (
@@ -492,7 +545,7 @@ export function SidePanelApp(): ReactNode {
                       <button type="button" className={selected ? "zp-cta" : "zp-ghost on"}
                         data-review={target.id} aria-label={opening ? t("sp.opening") + " " + name : t("sp.openTab", { name })}
                         aria-disabled={unavailable} aria-busy={opening}
-                        onClick={() => { if (!unavailable) void review(ref, false); }}>
+                        onClick={() => { if (!unavailable) void review(ref, true); }}>
                         {opening ? t("sp.opening") : t("sp.review")}
                         <span className="zp-sp-sr">{name}</span>
                       </button>
@@ -552,7 +605,7 @@ export function SidePanelApp(): ReactNode {
                   {!run.paused && !isTargetDone(st) && (selected || st?.state === "stopped") && (
                     <details className="zp-sp-options">
                       <summary aria-label={t("sp.more") + " · " + name}>{t("sp.more")}</summary>
-                      {ready && (
+                      {ready && !target.original && (
                         <PublicationConfirmation compact t={t} targetRef={ref}
                           last={counts.published + counts.skipped + 1 >= targets.length}
                           onConfirmed={acceptRuns} />
@@ -628,7 +681,7 @@ export function SidePanelApp(): ReactNode {
             {t("city.sync")}
           </button>
         </div>
-      ) : quickDraft ? (
+      ) : quickDraft && !locked ? (
         <div className="zp-sp-focus-card" style={{ marginTop: 12 }}>
           <div style={{ fontSize: 11.5, fontWeight: 650, color: "var(--zp-accent)", marginBottom: 4 }}>
             {t("sp.quickHead")}
@@ -723,4 +776,89 @@ export function SidePanelApp(): ReactNode {
       )}
     </div>
   );
+}
+
+
+function LockedDrafts({title,accounts,editions,offline,preparing,start}:{
+  title:string;
+  accounts:readonly ConnectedChannelAccount[];
+  editions:ReadonlyMap<string,ReturnType<typeof assignedEdition>> | undefined;
+  offline:boolean;
+  preparing:boolean;
+  start:(originals?: ReadonlyMap<string, OriginalArticle>)=>Promise<void>;
+}):ReactNode {
+  const {locale,t}=useLocale();
+  const allX=accounts.every((a)=>a.defaultChannel==="x-article");
+  const [update,setUpdate]=useState(allX);
+  const [linked,setLinked]=useState<ReadonlyMap<string,OriginalArticle & {title:string}>>(new Map());
+  const [reading,setReading]=useState("");
+  const [errors,setErrors]=useState<ReadonlySet<string>>(new Set());
+  const busy=!!reading || preparing || offline;
+  const link = async (account:ConnectedChannelAccount)=>{
+    if(busy || !account.handle) return;
+    setReading(account.id);
+
+    try {
+      if(!await requestChannelHostPermissions(["x-article"]))throw new Error();
+      const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+      const url=xArticleUrl(tab?.url);
+      if(!url || tab?.id===undefined || !url.startsWith("https://x.com/") ||
+          [...linked.entries()].some(([id,old])=>id!==account.id && old.url===url)) throw new Error();
+      const [frame]=await chrome.scripting.executeScript({
+        target:{tabId:tab.id}, world:"MAIN",func:injectXArticleMainWorld,
+        args:[{identifyOriginal:true,resumeUrl:url,skipOpen:true,title:"",expectedHandle:account.handle,
+          htmlContent:"",plainText:"",reverseFigures:[]}],
+      });
+      const original=frame?.result?.original;
+      const title=frame?.result?.originalTitle;
+      if(!original || !title || original.url!==url || !frame.result?.ok)throw new Error();
+      setLinked((prev)=>new Map(prev).set(account.id,{url,signature:original.signature,title}));
+      setErrors((prev) => {
+        const next = new Set(prev);
+        next.delete(account.id);
+        return next;
+      });
+    } catch {
+      setErrors((prev) => new Set(prev).add(account.id));
+    } finally {
+      setReading("");
+    }
+  };
+  const ready = !busy && errors.size === 0 && accounts.length>0 && accounts.every((a)=>editions?.get(a.id) && (!update||linked.has(a.id)));
+  const confirm=()=>{
+    if(!ready)return;
+    if(!update){void start();return}
+    const originals=new Map<string,OriginalArticle>();
+    for(const [id,{url,signature}] of linked) originals.set(id,{url,signature});
+    void start(originals);
+  };
+  return <section className="zp-locked">
+    <div className="zp-sp-muted-row">{t("sp.fromPost")}</div>
+    <h1 className="zp-sp-title">{title}</h1>
+    {update && linked.size<accounts.length && <p>{t("sp.chooseOriginals")}</p>}
+    <ol className="zp-sp-list">{accounts.map((account)=>{
+      const edition=editions?.get(account.id);
+      const old=linked.get(account.id);
+      return <li className="zp-sp-task" key={account.id}>
+        <div className="zp-sp-account">
+          <ChannelBrandIcon familyOrChannel={account.defaultChannel} size="sm"/>
+          <div className="zp-sp-identity">
+            <strong>{account.handle ? "@"+account.handle.replace(/^@/,"") : account.displayName}</strong>
+            <span lang={edition?.lang} dir="auto">{edition?.work.title}</span>
+          </div>
+          <span>{edition && formatDeckLangLabel(edition.lang,locale)}</span>
+        </div>
+        {update && <button type="button" className="zp-original" aria-label={t("sp.linkDraft")+" · "+(account.handle || account.displayName)} disabled={busy} onClick={()=>void link(account)}>
+          {reading===account.id?t("sp.checking"):old?"✓ "+old.title+" · #"+old.url.split("/").at(-1):t("sp.linkDraft")}
+        </button>}
+        {errors.has(account.id) && <div role="alert" className="zp-sp-warning">{t("sp.missingLink")}</div>}
+      </li>;
+    })}</ol>
+    <button type="button" className="zp-cta" disabled={!ready} onClick={confirm}>
+      {preparing?t("dist.preparing"):t(update?"sp.updateDrafts":"sp.quickPrepare",{count:accounts.length})}
+    </button>
+    {allX && !errors.size && linked.size===0 && <button type="button" className="zp-link-btn" disabled={busy} onClick={()=>setUpdate(!update)}>
+      {t(update?"sp.newInstead":"sp.updateInstead")}
+    </button>}
+  </section>;
 }

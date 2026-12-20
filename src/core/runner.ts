@@ -1163,11 +1163,18 @@ export class SequentialRunner {
     const { target } = found;
     const adapter = getComposerAdapter(target.channel);
     const article = target.channel === "x-article";
-    const resumeArticleUrl = targetArticleUrl(target, found.state);
+    const resumeArticleUrl = targetArticleUrl(target, found.state) ?? target.original?.url;
     let articleUrl = resumeArticleUrl;
     const reference = () => articleUrl ? { draftUrl: articleUrl } : {};
     const stop = (state: Omit<Extract<ChannelRunState, { readonly state: "stopped" }>, "state">): void =>
       this.commit(patchTarget(this.runs, ref, { state: "stopped", ...reference(), ...state }));
+    if (target.original && (!article || target.original.url !== resumeArticleUrl || xArticleUrl(resumeArticleUrl) !== resumeArticleUrl ||
+        this.runs.some((run) => run.job.targets.some((other) =>
+          (run.job.jobId !== ref.runId || other.id !== ref.targetId) &&
+          targetArticleUrl(other, run.states[other.id]) === resumeArticleUrl)))) {
+      stop({ code: "save-pending", detail: "Check the original X draft before continuing." });
+      return;
+    }
     if (article && !X_HANDLE.test(target.expectedHandle?.trim() ?? "")) {
       stop({ code: "account-mismatch", detail: "Select the X account for this article." });
       return;

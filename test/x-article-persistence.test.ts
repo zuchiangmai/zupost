@@ -957,3 +957,43 @@ test("occluded window timer jump past 15s during draft list scan still clicks Wr
   assert.equal(created, 1);
   assert.equal(result.ok, true, JSON.stringify(result));
 });
+
+test("existing-only selection verifies a saved text draft and refuses a different account, URL or changed text", async (t) => {
+  const old = menu + header + title + byline + body + "<p>Original text</p></div>";
+  const win = page(old);
+  t.after(() => win.happyDOM.close());
+  const payload = { expectedHandle: "alice", resumeUrl: url, title: "Second", plainText: "New text", htmlContent: "<p>New text</p>", reverseFigures: [] };
+  const linked = await run(win, injectXArticleMainWorld, { ...payload, identifyOriginal: true });
+  assert.ok(linked.ok && "original" in linked && linked.original, JSON.stringify(linked));
+  for (const [html, at] of [[old.replaceAll("alice","bob"), url], [old, url+"0"], [old.replace("Original","Edited"),url],
+    [old.replace("Example","Changed"),url], [old.replace("Example","Second").replace("Original","Edited"),url], [old.replace("已保存","未保存"),url], [old.replace("</p>", "</p>"+image),url],
+    [old.replace("Original text","Original  text"),url], [old.replace("<p>","<p><strong>").replace("</p>","</strong></p>"),url]] as const) {
+    const changed = page(html,at);
+    t.after(() => changed.happyDOM.close());
+    const before = changed.document.body.innerHTML;
+    assert.equal((await run(changed, injectXArticleMainWorld, { ...payload, original: linked.original })).ok, false);
+    assert.equal(changed.document.body.innerHTML, before);
+  }
+  let pastes=0;
+  win.document.querySelector('[data-article-part="body"]')?.addEventListener("paste", (event) => {
+    event.preventDefault();
+    pastes++;
+    const el = win.document.querySelector('[data-article-part="body"]');
+    if(el) el.innerHTML="<p>New text</p>";
+  });
+  const result=await run(win, injectXArticleMainWorld, { ...payload, original: linked.original });
+  assert.ok(result.ok,JSON.stringify(result));
+  assert.equal(pastes,1);
+  assert.equal(win.document.querySelector("textarea")?.value,"Second");
+  assert.equal(win.document.querySelector('[data-article-part="body"]')?.textContent,"New text");
+});
+
+test("a missing original never clicks Write or opens a new article", async (t) => {
+  const win=page(menu+'<main><a href="/compose/articles/new">Write</a></main>',"https://x.com/compose/articles");
+  t.after(()=>win.happyDOM.close());
+  let clicks=0;
+  win.document.querySelector("a")?.addEventListener("click",()=>{clicks++});
+  const result=await run(win,injectXArticleMainWorld,{original:{url,signature:"a".repeat(64)},expectedHandle:"alice",title:"Example",plainText:first,htmlContent:intro,reverseFigures:[]});
+  assert.equal(result.ok,false);
+  assert.equal(clicks,0);
+});

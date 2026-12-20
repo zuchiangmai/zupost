@@ -422,7 +422,7 @@ export function StudioApp(): ReactNode {
     let version = 0;
     void fetchCityBridgeState().then(({ bundle, connected, handoff }) => {
       if (version !== 0) return;
-      if (handoff) {
+      if (handoff && !handoff.panelOnly) {
         if (handoff.newDraft) {
           window.setTimeout(() => newDraftRef.current(), 0);
         } else if (handoff.eventId || handoff.draftId) {
@@ -444,6 +444,7 @@ export function StudioApp(): ReactNode {
       setCityConnected(Boolean(bundle.session.viewerDid));
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      if (handoff.panelOnly) return;
       const requested = ++version;
       if (handoff.newDraft) {
         newDraftRef.current();

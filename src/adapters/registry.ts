@@ -225,6 +225,11 @@ async function fillXArticleText(
   const { tabId, signal, resumeArticleUrl } = ctx;
   signal?.throwIfAborted();
   const attempt = (next: ArticleInjectPayload) => runInjected(tabId, injectXArticleMainWorld, next, 65000, new XArticleTimeout());
+  if (ctx.target.original) {
+    if (!resumeArticleUrl || ctx.target.original.url !== resumeArticleUrl || ctx.job.automatic || !ctx.target.edition)
+      throw new AdapterStopError("Check the selected X draft.", "save-pending");
+    return attempt({ ...payload, skipOpen: true, resumeUrl: resumeArticleUrl, original: ctx.target.original });
+  }
   if (resumeArticleUrl) return { ok: true, draftUrl: resumeArticleUrl };
   const recover = async (err: unknown): Promise<InjectResult> => {
     signal?.throwIfAborted();

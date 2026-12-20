@@ -173,6 +173,8 @@ export async function buildSidePanelQuickJob(input: {
       ? resolveVenueDraftPair(input.drafts, fallback.id)
       : null;
   if (!pair || input.accounts.length === 0) return null;
+  if (pair.primary.targetEditions && (pair.primary.targetEditions.length !== input.accounts.length ||
+      new Set(input.accounts.map((account) => account.id)).size !== input.accounts.length)) return null;
   if (pair.primary.targetEditions || pair.primary.editionIds) {
     const entity = input.session.activeEntityId;
     if (!entity || (pair.primary.entityId && pair.primary.entityId !== entity) ||
@@ -201,9 +203,15 @@ export async function buildSidePanelQuickJob(input: {
 
   const choices = editionChoices(pair.primary, input.drafts, hydrated.articleWork);
   const targets: DeliveryTarget[] = [];
+  const seenAccounts = new Set<string>();
   for (const acc of effectiveAccounts) {
     const assigned = assignedEdition(pair.primary, choices, acc);
     if (assigned === null || (!assigned && (choices.length > 1 || pair.primary.editionIds))) return null;
+    if (assigned) {
+      const identity = JSON.stringify([acc.familyId, (acc.subtarget || acc.handle || acc.id).replace(/^@/, "").toLowerCase()]);
+      if (seenAccounts.has(identity)) return null;
+      seenAccounts.add(identity);
+    }
     targets.push({
       id: acc.id,
       channel: acc.defaultChannel,

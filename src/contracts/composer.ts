@@ -481,7 +481,13 @@ export interface TargetEdition extends CityContributions {
   readonly creditText?: string;
 }
 
+export interface OriginalArticle {
+  readonly url: string;
+  readonly signature: string;
+}
+
 export interface DeliveryTarget {
+  readonly original?: OriginalArticle;
   readonly edition?: TargetEdition;
   readonly xDelegated?: true;
   readonly id: string;
