@@ -356,3 +356,27 @@ test("an account's locked translation excludes only that destination, independen
   const manualSource = { ...manual, draftId: job.draftId, targets: [rule.target] };
   assert.equal(canQueueFill(enqueueJob([], manualSource, 1).runs, job), false);
 });
+
+test("restarting with an English master and a locked Chinese edition cannot start a second delivery", async () => {
+  const { enqueueJob } = await import("../src/core/delivery-run.ts");
+  const job = example();
+  const { automatic, work, ...rest } = job;
+  assert.ok(automatic && work.kind === "article");
+  const draftId = job.draftId.replace(/-en$/, "-zh-Hans");
+  const translation = automaticJob(session, { ...rule, lang: "zh-Hans" },
+    { ...source, id: draftId, lang: "zh-Hans" }, 3);
+  assert.ok(translation);
+  const targets = [
+    { ...rule.target, id: "original", expectedHandle: "bob", edition: { draftId: job.draftId, lang: "en", revision: 1, work } },
+    { ...rule.target, id: "translation", edition: { draftId, lang: "zh-Hans", revision: 2, work } },
+  ];
+  const manual = { ...rest, jobId: "prior", origin: "extension" as const, work, targets };
+  const saved = enqueueJob([], manual, 1).runs.map((run) => ({ ...run, paused: true }));
+  const restored = new SequentialRunner({
+    loadRuns: async () => structuredClone(saved),
+    onReceipt: async () => { throw new Error("Unexpected receipt"); },
+  });
+  await restored.start(translation);
+  assert.deepEqual((await restored.getRuns()).map((run) => run.job.jobId), ["prior"]);
+  assert.deepEqual((await restored.getRuns())[0]?.job.targets, targets);
+});
