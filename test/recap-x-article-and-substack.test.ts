@@ -410,6 +410,7 @@ test("Substack adapter places hero cover at block 0 with zero caption without in
         const fig = win.document.createElement("figure");
         const img = win.document.createElement("img");
         img.alt = file.name;
+        img.src = "https://cdn.example.com/" + file.name;
         img.setAttribute("data-uploaded-name", file.name);
         fig.appendChild(img);
         if (topBlock && topBlock.parentNode === pm) {
@@ -455,7 +456,7 @@ test("Substack adapter places hero cover at block 0 with zero caption without in
         kind: "article",
         workKind: "recap",
         title: "Substack Recap With Hero Cover",
-        lead: "Complete subtitle placed into Substack post-subtitle field.",
+        subtitle: "Complete subtitle placed into Substack post-subtitle field.",
         cover,
         cleanHtml: "<h2>Opening Chapter</h2><p>First body paragraph.</p><p><em>Closing editorial disclaimer.</em></p>",
         plainText: "Opening Chapter\n\nFirst body paragraph.\n\nClosing editorial disclaimer.",

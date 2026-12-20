@@ -193,14 +193,14 @@ export function resolveDraftManuscript(
 export function cityArticleContent(draft: CityDraftSummary, preferredLang?: string) {
   const media = new Map<string, AssetRef>();
   const sources = new Set(draft.fromRefs ?? []);
-  const explicitLangHit =
-    preferredLang && draft.deckManuscripts ? resolveDraftManuscript(draft, preferredLang) : undefined;
-  const fallbackMsHit =
-    !draft.articleBlocks?.length && draft.deckManuscripts
-      ? resolveDraftManuscript(draft, preferredLang)
-      : undefined;
-  const activeMsHit = explicitLangHit ?? fallbackMsHit;
+  const activeMsHit = !draft.autoFill && (preferredLang || draft.lang || !draft.articleBlocks?.length || draft.origin === "archive-deck")
+    ? resolveDraftManuscript(draft, preferredLang)
+    : undefined;
   const activeManuscript = activeMsHit?.manuscript;
+  const sameLanguage = !activeMsHit || activeMsHit.langKey === draft.lang || activeMsHit.langKey === "original";
+  const subtitle = activeManuscript?.subtitle ?? (sameLanguage ? draft.subtitle : undefined);
+  const lead = activeManuscript?.lead || (sameLanguage ? draft.lead : "");
+  const creator = activeManuscript?.creator ?? draft.creator;
   if (activeMsHit && draft.articleRefs?.[activeMsHit.langKey]) {
     sources.add(draft.articleRefs[activeMsHit.langKey]!);
   }
@@ -327,7 +327,9 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
     assets: [...media.values()],
     sourceRefs: [...sources],
     ...(cover ? { cover } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(creator?.length ? { creator } : {}),
     ...(activeManuscript?.title ? { title: activeManuscript.title } : {}),
-    ...(activeManuscript?.lead ? { lead: activeManuscript.lead } : {}),
+    lead,
   };
 }

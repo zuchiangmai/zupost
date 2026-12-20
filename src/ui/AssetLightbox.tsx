@@ -327,7 +327,7 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
     matchedDraft?.creditText,
     matchedDraft?.workKind,
   ]);
-  const attribution = formatCreatorAttribution(attributionSource, locale) || item.authorName || "";
+  const attribution = formatCreatorAttribution(attributionSource, locale) || (attributionSource.workKind === "recap" ? "" : item.authorName || "");
   const kindLabel = resolveMaterialKindLabel(
     effectiveWorkKind ? { kind: item.kind, workKind: effectiveWorkKind } : { kind: item.kind },
     locale,

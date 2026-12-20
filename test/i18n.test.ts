@@ -61,7 +61,7 @@ test("every UI key has non-empty zh-Hans and en copy with zero banned or enginee
   assert.equal(MESSAGES.en["studio.articleLoaded"], "Imported Article.");
   assert.equal(MESSAGES["zh-Hans"]["studio.recapToThreadLoaded"], "已将整理稿提炼为串推。");
   assert.equal(MESSAGES.en["studio.recapToThreadLoaded"], "Distilled Recap into thread.");
-  assert.equal(MESSAGES.en["studio.settingsSummaryHead"], "Subtitle & Lead");
+  assert.equal(MESSAGES.en["studio.settingsSummaryHead"], "Lead");
   assert.equal(MESSAGES["zh-Hans"]["modal.converting"], "提取课件页中…");
   assert.equal(MESSAGES["zh-Hans"]["modal.loadingSlides"], "正在载入课件…");
   assert.equal(

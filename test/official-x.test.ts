@@ -166,3 +166,17 @@ test("unplaced images and conflicting local references cannot silently disappear
     /caption/,
   );
 });
+
+test("X recap keeps a separate introduction and the original image positions after the opening", async () => {
+  const article = await buildXDraft({ ...work, workKind: "recap", subtitle: "A closer look" }, undefined, [
+    { name: "Alice", role: "Speaker" },
+    { name: "Someone else", role: "Editor" },
+  ]);
+  assert.equal(article.title, work.title);
+  assert.equal(article.lead, work.lead);
+  assert.equal(article.cover?.cid, "img");
+  assert.deepEqual(
+    article.blocks.map((b) => b.kind === "image" ? b.caption : b.text),
+    ["A closer look", "Based on remarks by Alice.", "Original", "A", "B", "One", "Two", "C"],
+  );
+});

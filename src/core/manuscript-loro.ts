@@ -20,6 +20,7 @@ export interface StoredSuggestion {
 
 export interface ManuscriptStateSnapshot {
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly eventId: string;
   readonly noteKey: string;
@@ -57,12 +58,14 @@ export class ManuscriptLoroStore {
 
   setMeta(patch: {
     readonly title?: string;
+    readonly subtitle?: string;
     readonly lead?: string;
     readonly eventId?: string;
     readonly noteKey?: string;
   }): void {
     const meta = this.doc.getMap("meta");
     if (patch.title !== undefined) meta.set("title", patch.title);
+    if (patch.subtitle !== undefined) meta.set("subtitle", patch.subtitle);
     if (patch.lead !== undefined) meta.set("lead", patch.lead);
     if (patch.eventId !== undefined) meta.set("eventId", patch.eventId);
     if (patch.noteKey !== undefined) meta.set("noteKey", patch.noteKey);
@@ -174,11 +177,13 @@ export class ManuscriptLoroStore {
       if (parsed) suggestions.push(parsed);
     }
     const titleVal = meta.get("title");
+    const subtitleVal = meta.get("subtitle");
     const leadVal = meta.get("lead");
     const eventVal = meta.get("eventId");
     const noteVal = meta.get("noteKey");
     return {
       title: typeof titleVal === "string" ? titleVal : "",
+      ...(typeof subtitleVal === "string" && subtitleVal ? { subtitle: subtitleVal } : {}),
       lead: typeof leadVal === "string" ? leadVal : "",
       eventId: typeof eventVal === "string" ? eventVal : "",
       noteKey: typeof noteVal === "string" ? noteVal : "",

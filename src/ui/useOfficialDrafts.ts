@@ -194,7 +194,7 @@ export function useOfficialDrafts(
             }
             report({ state: "saving" });
             const prepared = await images;
-            const article = await buildXDraft(prepared.work, prepared.overrides?.[local.id]);
+            const article = await buildXDraft(prepared.work, prepared.overrides?.[local.id], prepared.creator);
             if (!stillActive()) return;
             if (!previous?.url && !rememberRoute(localStorage, key, { via, runId: job.jobId })) {
               report({ state:"review" });

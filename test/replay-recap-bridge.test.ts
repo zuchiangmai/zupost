@@ -831,11 +831,11 @@ test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, 
   };
   assert.equal(
     formatCreatorAttribution(recapCredits, "en"),
-    "Speaker: Alice · Editor: Bob · ZuChiangMai Main Hall",
+    "Speaker: Alice",
   );
   assert.equal(
     formatCreatorAttribution(recapCredits, "zh-Hans"),
-    "主讲：Alice · 整理者：Bob · ZuChiangMai Main Hall",
+    "主讲：Alice",
   );
   assert.equal(
     formatCreatorAttribution({ workKind: "article", creator: [{ name: "Alice" }] }, "en"),
@@ -847,7 +847,7 @@ test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, 
   );
 });
 
-test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Post vs Thread composer steps", async () => {
+test("StudioApp renders Decision 0209 badges, speaker-only recap attribution, and Post vs Thread composer steps", async () => {
   const uiWin = new Window({ url: "http://127.0.0.1:19481/studio.html?demo=1&lang=en" });
   const domGlobals = {
     window: uiWin,
@@ -913,11 +913,13 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
 
     const recapCard = cards.find((c) => (c.textContent ?? "").includes("Demo Day 的七个现场实验"));
     assert.ok(recapCard);
-    assert.match(recapCard.textContent ?? "", /Speaker: Alice · Editor: Bob/);
+    assert.match(recapCard.textContent ?? "", /Speaker: Alice/);
+    assert.doesNotMatch(recapCard.textContent ?? "", /Editor: Bob/);
 
     recapCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     const byline = await wait(() => host.querySelector(".zp-sub-byline"));
-    assert.match(byline.textContent ?? "", /Speaker: Alice · Editor: Bob/);
+    assert.match(byline.textContent ?? "", /Speaker: Alice/);
+    assert.doesNotMatch(byline.textContent ?? "", /Editor: Bob/);
 
     const postSegBtn = Array.from(host.querySelectorAll(".zp-bar .zp-seg-btn")).find(
       (el) => el.textContent?.trim() === "Post",
@@ -1044,7 +1046,8 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
     recapTile.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     const recapReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
-    assert.match(recapReaderModal.textContent ?? "", /Speaker: Dr\. Lin · Editor: Alice/);
+    assert.match(recapReaderModal.textContent ?? "", /Speaker: Dr\. Lin/);
+    assert.doesNotMatch(recapReaderModal.textContent ?? "", /Editor: Alice/);
     assert.match(recapReaderModal.textContent ?? "", /Two-Hour Recovery Slope Comparison/);
     const importRecapCta = recapReaderModal.querySelector(".zp-modal-actions .zp-cta");
     assert.ok(importRecapCta instanceof HTMLElement);

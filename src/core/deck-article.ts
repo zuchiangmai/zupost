@@ -45,6 +45,7 @@ export interface ConvertedDeckMedia {
 
 export interface ConvertedDeckManuscript {
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly bodyHtml: string;
   readonly plainText: string;
@@ -904,12 +905,13 @@ export async function convertDeckToManuscript(input: {
       .map((b) => (b.text ?? "").trim())
       .filter(Boolean);
     const plainText = plainLines.join("\n\n") || matchedDraft.plainText.trim() || msTitle;
-    const msLead = (msHit?.manuscript.lead || matchedDraft.lead || "").trim();
+    const msLead = content.lead.trim();
     const shortSegments = plainLines.slice(0, 8).map((line, i) =>
       (i === 0 && !line.startsWith(msTitle) ? `${msTitle}\n\n${line}` : line).slice(0, 265),
     );
     return {
       title: msTitle,
+      ...(content.subtitle ? { subtitle: content.subtitle } : {}),
       lead: msLead,
       bodyHtml: `${hydratedBody}<p></p>`,
       plainText,

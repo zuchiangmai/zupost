@@ -1,11 +1,12 @@
 import type { ChannelId, ChannelStopCode, ComposerAdapter, ComposerContext, PublishJob, ChannelOverride, DeliveryTarget } from "../contracts/composer.ts";
 import { serializeFileForPage, type SerializedFileTransfer } from "../core/asset-resolver.ts";
 import { xArticleUrl } from "../core/delivery-run.ts";
-import { buildAnchoredArticleHtml } from "../core/article-figures.ts";
+import { buildAnchoredArticleHtml, stripTagsToText } from "../core/article-figures.ts";
 import { waitForActiveHandle } from "./active-handle.ts";
 import { type XArticleMediaRequest, writeXArticleCaptionMainWorld } from "./x-article.ts";
 import type { XArticleCheck, XArticleProgress } from "./inject-types.ts";
-import { manuscriptToCleanHtml, resolveDeliveryForChannel } from "../core/format-engine.ts";
+import { verifyRecapMainWorld } from "./recap-check.ts";
+import { manuscriptToCleanHtml, resolveDeliveryForChannel, resolveWorkCityKind } from "../core/format-engine.ts";
 import { isPageAccessError, navigateTabAndWait, waitForTabComplete, withDeadline } from "../core/scripting-deadline.ts";
 import {
   injectBlueskyMainWorld,
@@ -130,6 +131,8 @@ function xArticleEdition(job: PublishJob, target: DeliveryTarget, override?: Cha
     throw new AdapterStopError("Choose the X account for this article.", "account-mismatch");
   }
   const delivery = resolveDeliveryForChannel("x-article", job.work, {
+    ...(job.creator ? { creator: job.creator } : {}),
+    ...(job.workKind ? { workKind: job.workKind } : {}),
     ...(override ? { override } : {}),
     preferredAspect: "16:9",
   });
@@ -369,12 +372,34 @@ async function fillXArticleDraft(
   }
 }
 
+async function fillArticle(ctx: ComposerContext, channel: "substack" | "medium") {
+  const payload = await prepareArticleInjectPayload(channel, ctx, "16:9");
+  const inject = channel === "substack" ? injectSubstackArticleMainWorld : injectMediumArticleMainWorld;
+  const recap = (ctx.job.workKind ?? resolveWorkCityKind(ctx.job.work)) === "recap";
+  if (recap && (!payload.title.trim() || !stripTagsToText(payload.htmlContent))) {
+    throw new AdapterStopError("The recap needs a title and body.");
+  }
+  const filled = await execMainWorld(ctx.tabId, inject, payload);
+  if (recap) {
+    await execMainWorld(ctx.tabId, verifyRecapMainWorld, {
+      channel,
+      title: payload.title,
+      subtitle: payload.subtitle ?? "",
+      html: payload.anchoredHtml ?? payload.htmlContent,
+      anchors: (payload.inlineFigures ?? []).map((figure) => figure.anchorToken ?? ""),
+    });
+  }
+  return filled;
+}
+
 async function prepareArticleInjectPayload(
   channel: ChannelId,
   ctx: ComposerContext,
   preferredAspect: ComposerAdapter["preferredAspect"],
 ): Promise<ArticleInjectPayload> {
   const delivery = resolveDeliveryForChannel(channel, ctx.job.work, {
+    ...(ctx.job.creator ? { creator: ctx.job.creator } : {}),
+    ...(ctx.job.workKind ? { workKind: ctx.job.workKind } : {}),
     ...(ctx.override ? { override: ctx.override } : {}),
     ...(preferredAspect ? { preferredAspect } : {}),
   });
@@ -397,7 +422,7 @@ async function prepareArticleInjectPayload(
           ...delivery.orderedFigures,
         ])
       : { anchoredHtml: delivery.anchoredHtml, placements: delivery.inlineFigures };
-  const dedicatedCover = channel === "substack" ? undefined : delivery.cover;
+  const dedicatedCover = channel === "substack" || channel === "medium" ? undefined : delivery.cover;
   const total = (dedicatedCover ? 1 : 0) + anchored.placements.length;
   let uploaded = 0;
   let cover: SerializedFileTransfer | undefined;
@@ -442,6 +467,7 @@ async function prepareArticleInjectPayload(
   return {
     ...(ctx.job.automatic ? { automatic: true } : {}),
     title: delivery.title,
+    ...(delivery.subtitle ? { subtitle: delivery.subtitle } : {}),
     ...(delivery.lead ? { lead: delivery.lead } : {}),
     htmlContent: delivery.cleanHtml,
     ...(inlineFigures.length > 0 ? { anchoredHtml: anchoredWithCaptions } : {}),
@@ -548,8 +574,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     requiresSubtarget: "publication",
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload("substack", ctx, "16:9");
-      return execMainWorld(ctx.tabId, injectSubstackArticleMainWorld, payload);
+      return fillArticle(ctx, "substack");
     },
     matchPublishedUrl(url) {
       return /^https:\/\/[^/]+\.substack\.com\/p\/[^/?#]+/.test(url) ? url : undefined;
@@ -564,8 +589,7 @@ export const OVERSEAS_ADAPTERS: readonly ComposerAdapter[] = [
     loginCookie: { url: "https://medium.com", name: "sid" },
     preferredAspect: "16:9",
     async fillDraft(ctx) {
-      const payload = await prepareArticleInjectPayload("medium", ctx, "16:9");
-      return execMainWorld(ctx.tabId, injectMediumArticleMainWorld, payload);
+      return fillArticle(ctx, "medium");
     },
     matchPublishedUrl(url) {
       return /^https:\/\/medium\.com\/@[^/]+\/[^/?#]+-[a-f0-9]{8,}/.test(url) ? url : undefined;

@@ -1,6 +1,7 @@
 import type {
   ChannelId,
   ChannelOverride,
+  CityCreatorCredit,
   CityWorkKind,
   PublishWork,
   ComposerAdapter,
@@ -64,7 +65,7 @@ export function runChannelPreflight(input: {
   if (adapter.switchAccount && target && !X_HANDLE.test(target.expectedHandle?.trim() ?? "")) {
     issues.push({ channel, code: "missing-account", message: "Choose a valid X account before preparing a draft." });
   }
-  issues.push(...previewDelivery(job.work, adapter, override, job.workKind).issues);
+  issues.push(...previewDelivery(job.work, adapter, override, job.workKind, job.creator).issues);
 
   for (const hook of hooks) {
     if (hook.appliesTo.includes(channel)) {
@@ -80,6 +81,7 @@ export function previewDelivery(
   adapter: ComposerAdapter,
   override?: ChannelOverride,
   workKind?: CityWorkKind,
+  creator?: readonly CityCreatorCredit[],
 ) {
   const { channel } = adapter;
   const issues: PreflightIssue[] = [];
@@ -94,6 +96,8 @@ export function previewDelivery(
   const carousel = channel === "instagram" || channel === "linkedin";
   const longPost = channel === "x-long";
   const options = {
+    ...(effectiveWorkKind ? { workKind: effectiveWorkKind } : {}),
+    ...(creator ? { creator } : {}),
     ...(override ? { override } : {}),
     ...(adapter.preferredAspect ? { preferredAspect: adapter.preferredAspect } : {}),
     ...(adapter.maxSegmentChars !== undefined ? { maxSegmentChars: adapter.maxSegmentChars } : {}),
@@ -108,6 +112,10 @@ export function previewDelivery(
     : resolveDeliveryForChannel(channel, work, longPost
         ? { ...options, maxSegmentChars: Number.MAX_SAFE_INTEGER, maxMediaPerSegment: Number.MAX_SAFE_INTEGER }
         : options);
+  if (effectiveWorkKind === "recap" && (channel === "x-article" || channel === "medium" || channel === "substack")
+      && (delivery.kind !== "article" || !delivery.title.trim() || !delivery.opening)) {
+    issues.push({ channel, code: "unsupported-format", message: "The recap needs a title and body." });
+  }
   if (delivery.kind === "carousel" || (longPost && delivery.kind === "thread")) {
     const text = delivery.kind === "carousel" ? delivery.caption : delivery.segments[0]?.text ?? "";
     const count = delivery.kind === "carousel" ? delivery.slides.length : delivery.segments[0]?.media.length ?? 0;

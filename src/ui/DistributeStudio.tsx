@@ -5,6 +5,7 @@ import type {
   AssetRef,
   ChannelId,
   ChannelOverride,
+  CityCreatorCredit,
   CityMaterialItem,
   CityDraftSummary,
   DeliveryTarget,
@@ -54,6 +55,8 @@ export interface DistributeStudioProps {
   readonly draftTitle: string;
   readonly fillScope?: string | undefined;
   readonly sourceDraft?: CityDraftSummary | undefined;
+  readonly creator?: readonly CityCreatorCredit[] | undefined;
+  readonly draftSubtitle?: string;
   readonly draftLead: string;
   readonly draftHtml: string;
   readonly work: PublishWork;
@@ -120,6 +123,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const {
     locale,
     draftTitle,
+    draftSubtitle,
     draftLead,
     draftHtml,
     work,
@@ -232,8 +236,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const runTarget = activeRun ? currentTarget(activeRun, pickedTarget) : undefined;
 
   const preview = useMemo(
-    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride, effectiveWorkKind) : undefined,
-    [effectiveWorkKind, focusAdapter, focusOverride, work],
+    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride, effectiveWorkKind, props.creator) : undefined,
+    [effectiveWorkKind, focusAdapter, focusOverride, props.creator, work],
   );
   const resolvedPreview = preview?.delivery;
   const previewIssue = preview?.issues[0];
@@ -734,6 +738,9 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
       ) : null;
 
     if (focusFormat.isLongForm) {
+      const opening = resolvedPreview.kind === "article" ? resolvedPreview.opening : undefined;
+      const subtitle = opening?.subtitle ?? draftSubtitle;
+      const lead = opening?.lead ?? draftLead;
       const compat = prepareTogether && focusChannel === "substack"
         ? t("dist.independentArticle")
         : formatCompat(focusFormat, locale);
@@ -801,8 +808,11 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
               </div>
             ) : null}
 
-            <h1 className="zp-ap-h1">{draftTitle || t("studio.untitled")}</h1>
-            {draftLead ? <p className="zp-ap-lead">{draftLead}</p> : null}
+            <h1 className="zp-ap-h1">{focusOverride?.title || draftTitle || t("studio.untitled")}</h1>
+            {focusChannel === "x-article" && lead ? <p className="zp-ap-lead">{lead}</p> : null}
+            {subtitle ? <p className="zp-ap-lead"><em>{subtitle}</em></p> : null}
+            {focusChannel !== "x-article" && lead ? <p className="zp-ap-lead">{lead}</p> : null}
+            {opening?.source ? <p><em>{opening.source}</em></p> : null}
 
             <div className="zp-ap-body" dangerouslySetInnerHTML={{ __html: visibleHtml }} />
 

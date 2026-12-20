@@ -1,4 +1,4 @@
-import type { AssetRef, ChannelOverride, CitySchedulableAccount, PublishWork } from "../contracts/composer.ts";
+import type { AssetRef, ChannelOverride, CityCreatorCredit, CitySchedulableAccount, PublishWork } from "../contracts/composer.ts";
 import {
   XDraftNotSent,
   verifiedDraftReceipt,
@@ -81,8 +81,8 @@ function richText(el: Element): string {
   return clone.textContent?.trim() ?? "";
 }
 
-export async function buildXDraft(work: PublishWork, override?: ChannelOverride): Promise<XDraftRequest["article"]> {
-  const delivery = resolveDeliveryForChannel("x-article", work, override ? { override } : {});
+export async function buildXDraft(work: PublishWork, override?: ChannelOverride, creator?: readonly CityCreatorCredit[]): Promise<XDraftRequest["article"]> {
+  const delivery = resolveDeliveryForChannel("x-article", work, { ...(override ? { override } : {}), ...(creator ? { creator } : {}) });
   if (delivery.kind !== "article" || !delivery.title.trim()) throw new Error("Select a titled article.");
   const { title, lead, anchoredHtml, inlineFigures } = delivery;
   if (title.length > 250 || (lead?.length ?? 0) > 2000) throw new Error("Check the title and introduction length.");

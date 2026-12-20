@@ -381,10 +381,11 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       titleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
     }
 
-    if (payload.lead) {
+    const subtitle = payload.subtitle ?? payload.lead;
+    if (subtitle) {
       const subtitleEl = document.querySelector("textarea#post-subtitle, textarea[placeholder*='subtitle' i]");
       if (subtitleEl instanceof HTMLTextAreaElement) {
-        subtitleEl.value = payload.lead;
+        subtitleEl.value = subtitle;
         subtitleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
         subtitleEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
       }
@@ -764,7 +765,7 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
           clipboardData: fileDt,
         }),
       );
-      await sleep(160);
+      for (let i = 0; i < 25 && editor.querySelectorAll("img").length <= beforeImgs; i++) await sleep(120);
       verifyAccount();
       if (editor.querySelectorAll("img").length <= beforeImgs) {
         const dropDt = new DataTransferCtor();
@@ -849,6 +850,15 @@ export async function injectMediumArticleMainWorld(payload: ArticleInjectPayload
         : baseHtml;
 
     editor.focus();
+    if (titleEl && editor.contains(titleEl)) {
+      const range = document.createRange();
+      if (titleEl.nextElementSibling) range.selectNodeContents(titleEl.nextElementSibling);
+      else range.setStartAfter(titleEl);
+      range.collapse(true);
+      const selection = (view ?? window).getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
     const dt = new DataTransferCtor();
     dt.setData("text/html", htmlBody);
     dt.setData("text/plain", payload.plainText);

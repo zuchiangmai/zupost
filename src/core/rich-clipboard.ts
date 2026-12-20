@@ -68,10 +68,11 @@ function interleaveFiguresForClipboard(cleanHtml: string, figures: readonly Arti
 
 export function buildRichClipboardParts(work: PublishWork): RichClipboardParts {
   if (work.kind === "article") {
+    const subtitleHtml = work.subtitle ? `<p><em>${escapeHtml(work.subtitle)}</em></p>` : "";
     const leadHtml = work.lead ? `<p>${escapeHtml(work.lead)}</p>` : "";
     const bodyWithFigures = interleaveFiguresForClipboard(work.cleanHtml, work.figures);
-    const html = `<h1>${escapeHtml(work.title)}</h1>${leadHtml}${bodyWithFigures}`;
-    const plain = [work.title, work.lead, work.plainText].filter((part) => Boolean(part && part.trim())).join("\n\n");
+    const html = `<h1>${escapeHtml(work.title)}</h1>${subtitleHtml}${leadHtml}${bodyWithFigures}`;
+    const plain = [work.title, work.subtitle, work.lead, work.plainText].filter((part) => Boolean(part && part.trim())).join("\n\n");
     return { html, plain };
   }
   if (work.kind === "short") {
@@ -114,6 +115,8 @@ export function buildTargetClipboardParts(run: ActiveDeliveryRun, target: Delive
   const override = overrides?.[target.id] ?? overrides?.[target.channel];
   const adapter = getComposerAdapter(target.channel);
   const delivery = resolveDeliveryForChannel(target.channel, work, {
+    ...(run.job.creator ? { creator: run.job.creator } : {}),
+    ...(run.job.workKind ? { workKind: run.job.workKind } : {}),
     ...(override ? { override } : {}),
     ...(run.canonicalUrl ? { canonicalUrl: run.canonicalUrl } : {}),
     ...(adapter?.preferredAspect ? { preferredAspect: adapter.preferredAspect } : {}),

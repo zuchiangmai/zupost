@@ -25,7 +25,7 @@ function readHtmlAttr(tag: string, attrName: string): string {
   return "";
 }
 
-function stripTagsToText(html: string): string {
+export function stripTagsToText(html: string): string {
   return html
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")

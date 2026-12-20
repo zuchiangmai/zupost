@@ -106,6 +106,7 @@ export interface CityArticleBlock {
 
 export interface CityManuscript {
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly blocks: readonly CityArticleBlock[];
   readonly assets?: readonly AssetRef[];
@@ -138,6 +139,7 @@ export interface CityDraftSummary {
   readonly creator?: readonly CityCreatorCredit[];
   readonly creditText?: string;
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly plainText: string;
   readonly entityId?: string;
@@ -378,6 +380,7 @@ export interface ArticleWork {
   readonly kind: "article";
   readonly workKind?: CityWorkKind;
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead?: string;
   readonly cover?: AssetRef;
   readonly cleanHtml: string;
@@ -432,6 +435,7 @@ export interface ChannelOverride {
   readonly baseFrontiers?: readonly LoroFrontierRef[];
   readonly workKind?: WorkKind;
   readonly title?: string;
+  readonly subtitle?: string;
   readonly lead?: string;
   readonly bodyHtml?: string;
   readonly segments?: readonly ShortSegment[];

@@ -532,6 +532,11 @@ function parseDraftTargets(raw: unknown): readonly CityDraftTarget[] | undefined
   return targets;
 }
 
+export function articleSubtitle(value: unknown): string | undefined {
+  const text = typeof value === "string" ? value.trim().replace(/\s+/gu, " ") : "";
+  return text && [...text].length <= 160 ? text : undefined;
+}
+
 export function parseManuscript(raw: unknown): CityManuscript | null {
   if (!isRecord(raw)) return null;
   const rawBlocks = Array.isArray(raw.blocks)
@@ -543,6 +548,7 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
     .map((b) => parseArticleBlock(b, true))
     .filter((b): b is CityArticleBlock => b !== null);
   const title = typeof raw.title === "string" ? raw.title : "";
+  const subtitle = articleSubtitle(raw.subtitle);
   const lead = typeof raw.lead === "string" ? raw.lead : "";
   if (blocks.length === 0 && !title.trim() && !lead.trim()) return null;
   const assets = Array.isArray(raw.assets)
@@ -553,6 +559,7 @@ export function parseManuscript(raw: unknown): CityManuscript | null {
   const credits = parseCreatorCredits(raw);
   return {
     title,
+    ...(subtitle ? { subtitle } : {}),
     lead,
     blocks,
     ...(assets !== undefined ? { assets } : {}),
@@ -673,6 +680,7 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
   const primaryManuscript = deckManuscripts
     ? (lang ? deckManuscripts[lang] : undefined) ?? deckManuscripts.original ?? Object.values(deckManuscripts)[0]
     : undefined;
+  const subtitle = articleSubtitle(raw.subtitle);
   const rawPlain = typeof raw.plainText === "string" ? raw.plainText : "";
   const plainText = rawPlain ||
     segments.map((part) => part.text).join("\n\n") ||
@@ -706,6 +714,7 @@ export function parseDraft(raw: unknown): CityDraftSummary | null {
     ...(workKind ? { workKind } : {}),
     ...credits,
     title: typeof raw.title === "string" ? raw.title : "",
+    ...(subtitle ? { subtitle } : {}),
     lead: typeof raw.lead === "string" ? raw.lead : "",
     plainText,
     ...(typeof raw.entityId === "string" && raw.entityId.length > 0 ? { entityId: raw.entityId } : {}),

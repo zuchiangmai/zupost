@@ -1,3 +1,4 @@
+import { speakerNames } from "../core/recap-edition.ts";
 import { useCallback, useEffect, useState } from "react";
 import type {
   CityCreatorCredit,
@@ -149,8 +150,8 @@ export const MESSAGES = {
     "studio.settingsTitle": "文章设置",
     "studio.settingsCoverHead": "封面与社交预览图",
     "studio.settingsPickFromMedia": "从素材库选",
-    "studio.settingsSummaryHead": "摘要与导语介绍",
-    "studio.settingsSummaryHint": "用于 Substack 副标题与社媒分享卡片摘要",
+    "studio.settingsSummaryHead": "导语",
+    "studio.settingsSummaryHint": "用于正文与分享卡片",
     "studio.settingsSocialPreview": "分享卡片预览",
     "studio.settingsEventHead": "关联活动",
     "studio.settingsEventNone": "不关联特定活动",
@@ -271,7 +272,7 @@ export const MESSAGES = {
     "studio.typeVideo": "短片",
     "studio.readMinutes": "约 {min} 分钟阅读",
     "studio.titlePlaceholder": "输入标题…",
-    "studio.leadPlaceholder": "导语或副标题（可选）…",
+    "studio.leadPlaceholder": "导语（可选）…",
     "studio.editorPlaceholder": "开始写作，或从右侧素材库点击插入照片、课件与金句…",
     "studio.shortPlaceholder": "写一条帖子或串推正文…",
     "studio.addSegment": "+ 加一条串推",
@@ -570,8 +571,8 @@ export const MESSAGES = {
     "studio.settingsTitle": "Post Settings",
     "studio.settingsCoverHead": "Cover & Social Preview",
     "studio.settingsPickFromMedia": "From Media",
-    "studio.settingsSummaryHead": "Subtitle & Lead",
-    "studio.settingsSummaryHint": "Shown in Substack subtitle and social share cards",
+    "studio.settingsSummaryHead": "Lead",
+    "studio.settingsSummaryHint": "Shown in the article and share cards",
     "studio.settingsSocialPreview": "Social Card Preview",
     "studio.settingsEventHead": "Linked Event",
     "studio.settingsEventNone": "None",
@@ -692,7 +693,7 @@ export const MESSAGES = {
     "studio.typeVideo": "Clip",
     "studio.readMinutes": "{min} min read",
     "studio.titlePlaceholder": "Title…",
-    "studio.leadPlaceholder": "Subtitle or lead (optional)…",
+    "studio.leadPlaceholder": "Lead (optional)…",
     "studio.editorPlaceholder": "Start writing, or click items in the right Media panel to insert…",
     "studio.shortPlaceholder": "Write a post or thread segment…",
     "studio.addSegment": "+ Add Thread Post",
@@ -1041,6 +1042,11 @@ export function formatCreatorAttribution(
   locale: Locale,
   opts?: { readonly includeCreditText?: boolean },
 ): string {
+  if (input.workKind === "recap") {
+    const names = speakerNames(input.creator);
+    if (!names.length) return "";
+    return formatMessage(locale, "role.speaker") + (locale === "zh-Hans" ? "：" : ": ") + names.join(locale === "zh-Hans" ? "、" : ", ");
+  }
   const groups: Array<{ readonly roleLabel: string; readonly names: string[] }> = [];
   const bareNames: string[] = [];
 

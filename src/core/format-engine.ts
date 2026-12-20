@@ -18,12 +18,14 @@ import type {
   ShortSegment,
   VideoWork,
 } from "../contracts/composer.ts";
+import { recapOpening } from "./recap-edition.ts";
 import { cityArticleContent, hasStructuredCityArticle } from "./city-article.ts";
 import {
   type AnchoredFigurePlacement,
   buildAnchoredArticleHtml,
   extractInlineFiguresFromHtml,
   stripExtensionLocalImagesFromHtml,
+  stripTagsToText,
   TOP_BLOCK_REGEX,
 } from "./article-figures.ts";
 
@@ -62,6 +64,7 @@ export interface HydratedVenueComposer {
   readonly creator?: readonly CityCreatorCredit[];
   readonly creditText?: string;
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly cleanHtml: string;
   readonly plainText: string;
@@ -83,8 +86,10 @@ export interface ReverseImagePlacement {
 }
 
 export interface ResolvedArticleDelivery {
+  readonly opening?: ReturnType<typeof recapOpening>;
   readonly kind: "article";
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead?: string;
   readonly cover?: AssetRef;
   readonly cleanHtml: string;
@@ -435,6 +440,7 @@ export function computeReverseImageInsertions(
 export function buildArticlePayload(
   work: ArticleWork | ShortPostWork,
   override?: ChannelOverride,
+  recap?: { readonly channel: ChannelId; readonly creator: readonly CityCreatorCredit[] | undefined },
 ): ResolvedArticleDelivery {
   const excluded = new Set(override?.excludedCids ?? []);
   if (work.kind === "short") {
@@ -452,12 +458,19 @@ export function buildArticlePayload(
       asset,
     }));
     const baseCleanHtml = stripExtensionLocalImagesFromHtml(override?.bodyHtml ?? paragraphs);
-    const { anchoredHtml, placements } = buildAnchoredArticleHtml(baseCleanHtml, orderedFigures);
     const cover = mediaAssets[0];
+    const title = override?.title ?? work.title ?? (work.segments[0]?.text.slice(0, 60) || "Untitled");
+    if (recap) {
+      return buildArticlePayload({
+        kind: "article", title, cleanHtml: baseCleanHtml, plainText,
+        ...(cover ? { cover } : {}), figures: orderedFigures, links: [],
+      }, override, recap);
+    }
+    const { anchoredHtml, placements } = buildAnchoredArticleHtml(baseCleanHtml, orderedFigures);
     const lead = override?.lead;
     return {
       kind: "article",
-      title: override?.title ?? work.title ?? (work.segments[0]?.text.slice(0, 60) || "Untitled"),
+      title,
       ...(lead ? { lead } : {}),
       ...(cover ? { cover } : {}),
       cleanHtml: baseCleanHtml,
@@ -470,19 +483,39 @@ export function buildArticlePayload(
     };
   }
   const cover = work.cover && !excluded.has(work.cover.cid) ? work.cover : undefined;
+  const title = override?.title ?? work.title;
   const lead = override?.lead ?? work.lead;
   const rawCleanHtml = override?.bodyHtml ?? work.cleanHtml;
-  const sanitizedHtml =
+  const body =
     /<figure\b|<img\b/i.test(rawCleanHtml)
       ? stripExtensionLocalImagesFromHtml(rawCleanHtml)
       : rawCleanHtml;
+  const visible = recap ? stripTagsToText(body) : "";
+  const opening = recap && visible ? recapOpening({
+    title, subtitle: override?.subtitle ?? work.subtitle, lead,
+    body: visible, creator: recap.creator,
+  }) : undefined;
+  const subtitle = recap?.channel === "substack" ? opening?.subtitle : undefined;
+  const separateLead = opening ? recap?.channel === "x-article" && opening.lead : lead;
+  const prefix = [];
+  if (opening?.subtitle && !subtitle) prefix.push({ text: opening.subtitle, italic: true });
+  if (opening?.lead && recap?.channel !== "x-article") prefix.push({ text: opening.lead, italic: false });
+  if (opening?.source) prefix.push({ text: opening.source, italic: true });
+  const sanitizedHtml = prefix.map(({ text, italic }) =>
+    italic ? "<p><em>" + escapeHtmlText(text) + "</em></p>" : "<p>" + escapeHtmlText(text) + "</p>",
+  ).join("") + body;
+  const plainText = [...prefix.map((item) => item.text), work.plainText].join("\n\n");
+  const inlineCover = recap && recap.channel !== "x-article" ? cover : undefined;
   const orderedFigures: ArticleFigure[] = [];
+  if (inlineCover) orderedFigures.push({ blockIndex: -1, asset: inlineCover });
   const allAssets: AssetRef[] = cover ? [cover] : [];
   for (const fig of work.figures) {
-    const [asset, ...gallery] = [fig.asset, ...(fig.gallery ?? [])].filter((image) => !excluded.has(image.cid));
+    const [asset, ...gallery] = [fig.asset, ...(fig.gallery ?? [])].filter(
+      (image) => !excluded.has(image.cid) && image.cid !== inlineCover?.cid,
+    );
     if (!asset) continue;
     orderedFigures.push({
-      blockIndex: fig.blockIndex,
+      blockIndex: fig.blockIndex + prefix.length,
       asset,
       ...(gallery.length ? { gallery } : {}),
       ...(asset === fig.asset && fig.caption ? { caption: fig.caption } : {}),
@@ -512,12 +545,14 @@ export function buildArticlePayload(
   });
   return {
     kind: "article",
-    title: override?.title ?? work.title,
-    ...(lead ? { lead } : {}),
+    title,
+    ...(subtitle ? { subtitle } : {}),
+    ...(opening ? { opening } : {}),
+    ...(separateLead ? { lead: separateLead } : {}),
     ...(cover ? { cover } : {}),
     cleanHtml: sanitizedHtml,
     anchoredHtml,
-    plainText: work.plainText,
+    plainText,
     inlineFigures: placements,
     reverseFigures,
     orderedFigures,
@@ -1046,6 +1081,8 @@ export function resolveDeliveryForChannel(
   channel: ChannelId,
   work: PublishWork,
   opts: {
+    readonly creator?: readonly CityCreatorCredit[];
+    readonly workKind?: CityWorkKind;
     readonly override?: ChannelOverride;
     readonly canonicalUrl?: string;
     readonly preferredAspect?: AspectSlot;
@@ -1066,13 +1103,10 @@ export function resolveDeliveryForChannel(
     };
   }
   if (LONG_FORM_CHANNEL_SET.has(channel) && opts.override?.workKind !== "short") {
-    if (work.kind === "article") {
-      return buildArticlePayload(work, opts.override);
-    }
-    if (work.kind === "short" && work.pairedArticle) {
-      return buildArticlePayload(work.pairedArticle, opts.override);
-    }
-    return buildArticlePayload(work, opts.override);
+    const recap = (opts.workKind ?? resolveWorkCityKind(work)) === "recap" &&
+      (channel === "x-article" || channel === "substack" || channel === "medium");
+    const article = work.kind === "short" && work.pairedArticle ? work.pairedArticle : work;
+    return buildArticlePayload(article, opts.override, recap ? { channel, creator: opts.creator } : undefined);
   }
   if (channel === "x-long") {
     const excluded = new Set(opts.override?.excludedCids ?? []);
@@ -1171,7 +1205,8 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
   const deckSections = deckSource?.deckSections ?? [];
 
   const title = (structured?.title || articleSource.title || deckSource?.title || "").trim();
-  const lead = (structured?.lead || articleSource.lead || deckSource?.lead || "").trim();
+  const subtitle = structured ? structured.subtitle : articleSource.subtitle ?? deckSource?.subtitle;
+  const lead = (structured?.lead ?? (articleSource.lead || deckSource?.lead || "")).trim();
 
   const plainText =
     (independent || pair.articleDraft) && articleSource.plainText.trim().length > 0
@@ -1189,6 +1224,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     rawHtml: structured.bodyHtml,
     fallbackHtml: fallback.cleanHtml,
     attachedMedia: curatedAssets,
+    ...(structured.cover ? { coverAsset: structured.cover } : {}),
   }) : undefined;
   const { cleanHtml, blockCount } = extracted ?? fallback;
   const cover = structured ? structured.cover : curatedAssets[0];
@@ -1230,13 +1266,14 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
           }));
 
   const workKind = articleSource.workKind ?? deckSource?.workKind;
-  const creator = articleSource.creator ?? deckSource?.creator;
+  const creator = structured?.creator ?? articleSource.creator ?? deckSource?.creator;
   const creditText = articleSource.creditText ?? deckSource?.creditText;
 
   const articleWork: ArticleWork = {
     kind: "article",
     ...(workKind ? { workKind } : {}),
     title,
+    ...(subtitle ? { subtitle } : {}),
     ...(lead ? { lead } : {}),
     ...(cover ? { cover } : {}),
     cleanHtml,
@@ -1268,6 +1305,7 @@ export function hydrateVenueDraftPair(pair: VenueDraftPair): HydratedVenueCompos
     ...(creator?.length ? { creator } : {}),
     ...(creditText ? { creditText } : {}),
     title,
+    ...(subtitle ? { subtitle } : {}),
     lead,
     cleanHtml,
     plainText,

@@ -142,6 +142,7 @@ interface LocalDraftRecord {
   readonly eventId?: string;
   readonly format: ComposerFormat;
   readonly title: string;
+  readonly subtitle?: string;
   readonly lead: string;
   readonly bodyHtml: string;
   readonly plainText: string;
@@ -312,6 +313,7 @@ export function StudioApp(): ReactNode {
   const [, setToolbarTick] = useState<number>(0);
   const [composerFormat, setComposerFormat] = useState<ComposerFormat>(initialDraft.format);
   const [title, setTitle] = useState<string>(initialDraft.title);
+  const [subtitle, setSubtitle] = useState(initialDraft.subtitle ?? "");
   const [lead, setLead] = useState<string>(initialDraft.lead);
   const [bodyHtml, setBodyHtml] = useState<string>(initialDraft.bodyHtml);
   const [plainText, setPlainText] = useState<string>(initialDraft.plainText);
@@ -513,6 +515,7 @@ export function StudioApp(): ReactNode {
       ...(activeEventId ? { eventId: activeEventId } : {}),
       format: composerFormat,
       title: composerFormat === "short" && !activeSource ? "" : title,
+      ...(subtitle ? { subtitle } : {}),
       lead: composerFormat === "short" && !activeSource ? "" : lead,
       bodyHtml: persistableBodyHtml(bodyHtml),
       plainText: activeSource?.edition || activeSource?.lang ? plainText : effectivePlain,
@@ -543,6 +546,7 @@ export function StudioApp(): ReactNode {
     bodyHtml,
     composerFormat,
     coverMedia,
+    subtitle,
     lead,
     plainText,
     screen,
@@ -807,6 +811,7 @@ export function StudioApp(): ReactNode {
       setActiveEventId(rec.eventId ?? "");
       setComposerFormat(rec.format === "short" && nextWorkKind !== "recap" ? "short" : "article");
       setTitle(rec.title);
+      setSubtitle(rec.subtitle ?? "");
       setLead(rec.lead);
       setBodyHtml(rec.bodyHtml);
       setPlainText(rec.plainText);
@@ -1012,7 +1017,8 @@ export function StudioApp(): ReactNode {
           ? { ...matchedDraft, lang: selectedLang } : requestedDraft;
         const source = selected && cityDraftSource(selected, citySession);
         const resolvedEventId = item.eventId ?? matchedDraft?.eventId;
-        const resolvedCreator = requestedDraft?.creator ?? matchedDraft?.creator ?? item.creator;
+        const edition = selectedLang ? matchedDraft?.deckManuscripts?.[selectedLang] : undefined;
+        const resolvedCreator = edition?.creator ?? requestedDraft?.creator ?? matchedDraft?.creator ?? item.creator;
         const resolvedCreditText = requestedDraft?.creditText ?? matchedDraft?.creditText ?? item.creditText;
         const fresh: LocalDraftRecord = {
           id: `draft-${Date.now()}`,
@@ -1024,6 +1030,7 @@ export function StudioApp(): ReactNode {
           ...(resolvedEventId ? { eventId: resolvedEventId } : {}),
           format: targetFormat,
           title: converted.title,
+          ...(converted.subtitle ? { subtitle: converted.subtitle } : {}),
           lead: converted.lead,
           bodyHtml: persistableBodyHtml(converted.bodyHtml),
           coverCid: converted.coverMedia?.asset.cid ?? null,
@@ -1093,6 +1100,7 @@ export function StudioApp(): ReactNode {
         ...(fallbackEventId ? { eventId: fallbackEventId } : {}),
         format: targetFormat,
         title: cleanTitle,
+        ...(matchedDraft?.subtitle ? { subtitle: matchedDraft.subtitle } : {}),
         lead: matchedDraft?.lead || item.eventTitle || "",
         bodyHtml: html,
         plainText: plain,
@@ -1148,6 +1156,8 @@ export function StudioApp(): ReactNode {
         showToast(t("studio.sourceUnavailable"));
         return;
       }
+      const editionSubtitle = content ? content.subtitle : draft.subtitle;
+      const editionCreator = content?.creator ?? draft.creator;
       const inferredDraftWorkKind =
         draft.workKind ??
         (() => {
@@ -1245,13 +1255,14 @@ export function StudioApp(): ReactNode {
         id: "city-edit-" + crypto.randomUUID(),
         citySource: source,
         ...(inferredDraftWorkKind ? { workKind: inferredDraftWorkKind } : {}),
-        ...(draft.creator?.length ? { creator: draft.creator } : {}),
+        ...(editionCreator?.length ? { creator: editionCreator } : {}),
         ...(draft.creditText ? { creditText: draft.creditText } : {}),
         ...(targetEntityId ? { entityId: targetEntityId } : {}),
         ...(draft.eventId ? { eventId: draft.eventId } : {}),
         format: draft.format,
         title: content?.title || draft.title,
-        lead: content?.lead || draft.lead,
+        ...(editionSubtitle ? { subtitle: editionSubtitle } : {}),
+        lead: content?.lead ?? draft.lead,
         bodyHtml: content?.bodyHtml || plainToHtml(draft.plainText),
         plainText: draft.plainText,
         ...attachments,
@@ -1661,6 +1672,7 @@ export function StudioApp(): ReactNode {
       kind: "article",
       ...(activeWorkKind ? { workKind: activeWorkKind } : {}),
       title: title || t("studio.untitled"),
+      ...(subtitle ? { subtitle } : {}),
       ...(lead ? { lead } : {}),
       ...(coverMedia ? { cover: coverMedia.asset } : {}),
       cleanHtml: extracted.cleanHtml || fallbackHtml,
@@ -1693,6 +1705,7 @@ export function StudioApp(): ReactNode {
     citySession.cityHost,
     composerFormat,
     coverMedia,
+    subtitle,
     lead,
     plainText,
     segmentMedia,
@@ -2264,7 +2277,9 @@ export function StudioApp(): ReactNode {
               ? cityDrafts.find((draft) => canReopenCityEdit(activeSource, draft, citySession))
               : undefined
           }
+          creator={activeCreator}
           draftTitle={title}
+          draftSubtitle={subtitle}
           draftLead={lead}
           draftHtml={previewBodyHtml(bodyHtml, attachedMedia)}
           work={currentWork}
@@ -2615,6 +2630,7 @@ export function StudioApp(): ReactNode {
                       onChange={(ev) => setTitle(ev.target.value)}
                       placeholder={t("studio.titlePlaceholder")}
                     />
+                    {subtitle ? <p className="zp-ap-lead"><em>{subtitle}</em></p> : null}
                     <textarea
                       className="zp-lead-input"
                       rows={2}
