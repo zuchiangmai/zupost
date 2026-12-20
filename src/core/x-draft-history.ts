@@ -97,7 +97,7 @@ export function inspectPastArticles(
       if ((url || state?.state === "draft-ready" || state?.state === "published") &&
         (target ? !sameTargetEdition(prev, item, job, target) : item.edition)) conflict = true;
       if (state?.state === "draft-ready" || state?.state === "published") hasRecord = true;
-      if (state?.state === "running" ||
+      if ((prev.automatic && target?.edition && !stoppedBeforeArticleCreate(state)) || state?.state === "running" ||
         (state?.state === "queued" && !paused)) blocked = true;
       else if ((state?.state !== "queued" || state.tabId !== undefined) && !stoppedBeforeArticleCreate(state)) uncertain = true;
     }

@@ -1,6 +1,47 @@
-import type { AssetRef, CityDraftSummary, CityMaterialItem, CitySchedulableAccount } from "../contracts/composer.ts";
+import type { AssetRef, CityEntityOption, CityIdentitySession, TargetEdition, CityDraftSummary, CityMaterialItem, CitySchedulableAccount } from "../contracts/composer.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
 import { normalizeHandle, normalizeSubstackSubdomain, X_HANDLE } from "./channel-settings.ts";
+
+import type { ActiveDeliveryRun } from "../contracts/messages.ts";
+import { editionAccount } from "./target-edition.ts";
+import { targetArticleUrl } from "./delivery-run.ts";
+
+export function sessionForHandoff(session: CityIdentitySession, entities: readonly CityEntityOption[], draft?: CityDraftSummary) {
+  if (!draft?.targetEditions?.length || !draft.entityId) return session;
+  if (draft.entityId === session.activeEntityId && (!draft.owner || draft.owner === session.activeEntityKind)) return session;
+  const matches = entities.filter((entity) => entity.id === draft.entityId && entity.kind === draft.owner);
+  const entity = matches[0];
+  if (matches.length !== 1 || !entity || !session.viewerDid ||
+      (entity.kind === "me" && entity.id !== "me:" + session.viewerDid)) return;
+  return { ...session, activeEntityId: entity.id, activeEntityName: entity.name, activeEntityKind: entity.kind,
+    expectedHandles: entity.expectedHandles };
+}
+
+export function matchesHandoff(
+  {job, states}: ActiveDeliveryRun, session: CityIdentitySession, draft: CityDraftSummary,
+  accounts: readonly ConnectedChannelAccount[], editions?: ReadonlyMap<string, TargetEdition | null | undefined>,
+): boolean {
+  if (!draft.targetEditions?.length || job.automatic || job.authorDid !== session.viewerDid ||
+      job.cityDid !== session.cityDid || job.cityHost !== session.cityHost || job.entityId !== session.activeEntityId ||
+      job.owner !== session.activeEntityKind || job.draftId !== draft.id ||
+      job.targets.length !== draft.targetEditions.length || accounts.length !== job.targets.length) return false;
+  return job.targets.every((target) => {
+    const account = accounts.find((a) => a.id === target.id);
+    const chosen = editions?.get(target.id);
+    const state = states[target.id];
+    if (!account || !chosen || !target.edition || !state || state.state === "skipped" || state.state === "published" ||
+        account.defaultChannel !== target.channel ||
+        Boolean(target.xDelegated) !== (account.kind === "delegated" && target.channel === "x-article") ||
+        (account.entityId && account.entityId !== session.activeEntityId)) return false;
+    const url = targetArticleUrl(target, state);
+    if (target.original && ((url && target.original.url !== url) || (state.state === "draft-ready" && !url))) return false;
+    const expected = editionAccount({ id:account.id, channel:account.defaultChannel, expectedHandle:account.handle,
+      ...(account.subtarget ? {destinationSubtarget:account.subtarget} : {}) });
+    return expected.toLowerCase() === editionAccount(target).toLowerCase() &&
+      chosen.draftId === target.edition.draftId && chosen.lang === target.edition.lang &&
+      chosen.revision === target.edition.revision;
+  });
+}
 
 export function selectedCityAccounts(
   draft: CityDraftSummary | undefined,

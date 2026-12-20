@@ -759,6 +759,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         [node.tagName, node.getAttribute("style"), node.textContent])]);
     };
     let before: string | undefined;
+    let beforeTitle: string | undefined;
     async function dispatchRichPaste(target: HTMLElement, html: string, plain: string): Promise<boolean> {
       const view = document.defaultView;
       const DataTransferCtor = view?.DataTransfer ?? DataTransfer;
@@ -777,8 +778,8 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         const selection = window.getSelection();
         const title = findTitle();
         const text = title instanceof HTMLTextAreaElement || title instanceof HTMLInputElement ? title.value : title?.textContent;
-        if (!before || originalBody(target) !== before || text !== payload.title || !selection || selection.rangeCount !== 1 ||
-            selection.isCollapsed || selection.toString() !== target.textContent || !target.contains(selection.getRangeAt(0).commonAncestorContainer))
+        if (!before || originalBody(target) !== before || text !== beforeTitle || !selection || selection.rangeCount !== 1 ||
+            selection.isCollapsed || selection.getRangeAt(0).toString() !== target.textContent || !target.contains(selection.getRangeAt(0).commonAncestorContainer))
           throw new Error("The original article changed. Check it in X.");
       } else if (!target.isConnected || readText(target) || target.querySelector("figure,img")) throw new Error("The X editor changed. Your edits are intact.");
       const transfer = new DataTransferCtor();
@@ -943,7 +944,16 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       if (!titleEl) return failure("The X title field didn’t open. Check the editor.");
       const currentTitle = titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement ? titleEl.value : readText(titleEl);
       const currentBody = readText(bodyEl);
+      const replacement: XArticleCheck = payload.originalCheck ?? {
+        title: payload.title, expectedHandle: expected, html: payload.htmlContent,
+        mode: "partial", figures: [], cover: false,
+      };
       if (bound) {
+        if (payload.original && !payload.identifyOriginal && unchangedAt() && !liveDialog() && saveState() === "saved" &&
+            replacement.title === payload.title && replacement.html === payload.htmlContent &&
+            replacement.expectedHandle === expected && inspect(replacement, titleEl, bodyEl).ok)
+          return { ok: true, draftUrl: location.href, activeHandle: articleAccount() };
+        beforeTitle = currentTitle;
         before = originalBody(bodyEl);
         if (!before || !currentTitle.trim() || !(titleEl instanceof HTMLTextAreaElement || titleEl instanceof HTMLInputElement) ||
             saveState() !== "saved" || !unchangedAt()) return failure("Check the saved text draft before replacing it.", "save-pending");
@@ -975,6 +985,18 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
           : baseHtml;
 
 
+      const intendedBody = () => {
+        if (!bodyEl?.isConnected || !unchangedAt() || liveDialog()) return false;
+        const title = document.createElement("textarea");
+        title.value = payload.title;
+        return inspect(replacement, title, bodyEl).ok;
+      };
+      if (bound && !intendedBody()) {
+        await dispatchRichPaste(bodyEl, html, payload.plainText);
+        await sleep(260);
+        verifyAccount();
+        if (!intendedBody()) return failure("X didn’t keep the new text. Check the original draft.", "save-pending");
+      }
       verifyAccount();
       if (titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement) {
         if (titleEl.value.trim() !== payload.title.trim()) {
@@ -982,7 +1004,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
           verifyAccount();
           titleEl.focus();
           verifyAccount();
-          if (bound && (titleEl.value !== currentTitle || originalBody(bodyEl) !== before))
+          if (bound && (!titleEl.isConnected || titleEl.value !== currentTitle || !intendedBody()))
             return failure("The selected X draft changed.", "save-pending");
           if (bound) setControlValue(titleEl, payload.title);
           else if (typeof document.execCommand === "function") {
@@ -1012,9 +1034,11 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       const written = titleEl instanceof HTMLInputElement || titleEl instanceof HTMLTextAreaElement ? titleEl.value : readText(titleEl);
       if (normalize(written) !== normalize(payload.title)) return failure("X didn’t keep the full title.");
       if (!bodyEl.isConnected) return failure("The X article editor changed while filling the title.");
-      await dispatchRichPaste(bodyEl, html, payload.plainText);
-      await sleep(260);
-      if (!bodyEl.isConnected || !readText(bodyEl)) {
+      if (!bound) {
+        await dispatchRichPaste(bodyEl, html, payload.plainText);
+        await sleep(260);
+      }
+      if (!bodyEl.isConnected || !readText(bodyEl) || (bound && !intendedBody())) {
         return failure("X didn’t accept the article text. Check the editor before you paste again.");
       }
 

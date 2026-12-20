@@ -41,6 +41,7 @@ export interface XArticleProgress {
 export interface ArticleInjectPayload {
   readonly original?: import("../contracts/composer.ts").OriginalArticle;
   readonly identifyOriginal?: true;
+  readonly originalCheck?: XArticleCheck;
   readonly xDelegated?: true;
   readonly legacyHtml?: string;
   readonly resumeUrl?: string;

@@ -1107,8 +1107,12 @@ export function mergeCityDraftLists(
     const prev = byId.get(parsed.id);
     if (prev && prev.updatedAt > parsed.updatedAt) continue;
     if (prev?.targetEditions && !parsed.targetEditions && prev.updatedAt === parsed.updatedAt &&
-        prev.owner === parsed.owner && prev.entityId === parsed.entityId && prev.lang === parsed.lang) {
-      byId.set(parsed.id, { ...parsed, targetEditions: prev.targetEditions, editionIds: parsed.editionIds ?? prev.editionIds ?? [parsed.id] });
+        (parsed.owner === undefined || prev.owner === parsed.owner) &&
+        (parsed.entityId === undefined || prev.entityId === parsed.entityId) &&
+        prev.lang === parsed.lang && prev.eventId === parsed.eventId && prev.format === parsed.format) {
+      byId.set(parsed.id, { ...parsed, ...(prev.owner ? {owner:prev.owner} : {}),
+        ...(prev.entityId ? {entityId:prev.entityId} : {}),
+        targetEditions: prev.targetEditions, editionIds: parsed.editionIds ?? prev.editionIds ?? [parsed.id] });
       continue;
     }
     byId.set(parsed.id, parsed);

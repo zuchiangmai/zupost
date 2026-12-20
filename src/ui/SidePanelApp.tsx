@@ -1,10 +1,10 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { injectXArticleMainWorld } from "../adapters/x-article.ts";
-import { selectedCityAccounts } from "../core/city-intake.ts";
-import type { CitySchedulableAccount, OriginalArticle, CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
+import { matchesHandoff, selectedCityAccounts, sessionForHandoff } from "../core/city-intake.ts";
+import type { CityEntityOption, CitySchedulableAccount, OriginalArticle, CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
-import { articleSourceId, readRoute, routeKey } from "../core/x-draft-route.ts";
+import { articleSourceId, originalTabs, readRoute, rememberBrowserUrls, releaseRejectedRoutes, reservePanelRoutes, routeKey } from "../core/x-draft-route.ts";
 import {
   coerceAccountForWorkKind,
   type ConnectedChannelAccount,
@@ -26,7 +26,6 @@ import {
   pendingArticle,
   targetArticleUrl,
   workTitle,
-  xArticleUrl,
 } from "../core/delivery-run.ts";
 import {
   consumeStudioHandoff,
@@ -56,7 +55,8 @@ export function SidePanelApp(): ReactNode {
   const [runs, setRuns] = useState<readonly ActiveDeliveryRun[]>([]);
   const [pickedTarget, setPickedTarget] = useState<DeliveryTargetRef>();
   const [pickedRunId, setPickedRunId] = useState<string>("");
-  const [citySession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
+  const [baseSession, setCitySession] = useState<CityIdentitySession>(EMPTY_CITY_SESSION);
+  const [entities, setEntities] = useState<readonly CityEntityOption[]>([]);
   const [cityDrafts, setCityDrafts] = useState<readonly CityDraftSummary[]>([]);
   const [authorized,setAuthorized] = useState<readonly CitySchedulableAccount[]>([]);
   const [pendingPanel,setPendingPanel] = useState("");
@@ -74,6 +74,19 @@ export function SidePanelApp(): ReactNode {
   const [copiedId, setCopiedId] = useState<string>("");
   const [syncNotice, setSyncNotice] = useState<string>("");
 
+  const importableDrafts = useMemo(
+    () => cityDrafts.filter((d) => d.workKind !== "replay"),
+    [cityDrafts],
+  );
+  const quickDraft = useMemo(() => {
+    if (!focusedDraftId) return importableDrafts[0];
+    return importableDrafts.find(
+      (d) => d.id === focusedDraftId || (focusedDraftId.startsWith("city:") && d.id === focusedDraftId.slice(5)),
+    );
+  }, [focusedDraftId, importableDrafts]);
+  const handoffSession = sessionForHandoff(baseSession, entities, quickDraft);
+  const citySession = handoffSession ?? baseSession;
+
   const fetchPanel = async (): Promise<void> => {
     const id = ++requestId.current;
     const [nextRuns, city] = await Promise.all([
@@ -85,6 +98,7 @@ export function SidePanelApp(): ReactNode {
       setRuns(nextRuns.filter((item) => canAccessDelivery(item.job, city.bundle.session)));
     }
     setCitySession(city.bundle.session);
+    setEntities(city.bundle.entities ?? []);
     setCityDrafts(city.bundle.drafts);
     setAuthorized(city.bundle.schedulableAccounts ?? []);
     if (city.handoff?.draftId) {
@@ -118,15 +132,16 @@ export function SidePanelApp(): ReactNode {
       ++requestId.current;
       setRuns((prev) => prev.filter((item) => canAccessDelivery(item.job, bundle.session)));
       setCitySession(bundle.session);
+      setEntities(bundle.entities ?? []);
       setCityDrafts(bundle.drafts);
-    setAuthorized(bundle.schedulableAccounts ?? []);
+      setAuthorized(bundle.schedulableAccounts ?? []);
       setCityConnected(Boolean(bundle.session.viewerDid));
       setSyncNotice("");
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
       if (handoff.draftId) {
         setFocusedDraftId(handoff.draftId);
-      setPendingPanel(handoff.panelOnly ? handoff.draftId : "");
+        setPendingPanel(handoff.panelOnly ? handoff.draftId : "");
         void consumeStudioHandoff(handoff.handoffId);
       }
       void refresh();
@@ -228,6 +243,7 @@ export function SidePanelApp(): ReactNode {
       return;
     }
     setCitySession(res.bundle.session);
+    setEntities(res.bundle.entities ?? []);
     setCityDrafts(res.bundle.drafts);
     setAuthorized(res.bundle.schedulableAccounts ?? []);
     if (res.handoff?.draftId) {
@@ -247,16 +263,6 @@ export function SidePanelApp(): ReactNode {
     () => filterConnectedAccountsForEntity(accounts, citySession.activeEntityId),
     [accounts, citySession.activeEntityId],
   );
-  const importableDrafts = useMemo(
-    () => cityDrafts.filter((d) => d.workKind !== "replay"),
-    [cityDrafts],
-  );
-  const quickDraft = useMemo(() => {
-    if (!focusedDraftId) return importableDrafts[0];
-    return importableDrafts.find(
-      (d) => d.id === focusedDraftId || (focusedDraftId.startsWith("city:") && d.id === focusedDraftId.slice(5)),
-    );
-  }, [focusedDraftId, importableDrafts]);
   const pendingFocusedDraft = Boolean(focusedDraftId && !quickDraft);
   const selectableDrafts = useMemo(() => {
     const top = importableDrafts.slice(0, 15);
@@ -270,11 +276,11 @@ export function SidePanelApp(): ReactNode {
   const locked = Boolean(quickDraft?.targetEditions?.length || pendingPanel);
   const pickedQuickAccounts = useMemo(() => {
     if (!locked) return quickEntityAccounts.filter((acc)=>selectedAccountIds.includes(acc.id));
-    if (!quickDraft?.targetEditions?.length) return [];
+    if (!handoffSession || !quickDraft?.targetEditions?.length) return [];
     const ids = selectedCityAccounts(quickDraft,citySession.activeEntityId,authorized,quickEntityAccounts);
     if (ids.length!==quickDraft.targetEditions.length) return [];
     return ids.flatMap((id)=>quickEntityAccounts.filter((account)=>account.id===id));
-  },[locked,quickDraft,citySession.activeEntityId,authorized,quickEntityAccounts,selectedAccountIds]);
+  },[locked,quickDraft,handoffSession,citySession.activeEntityId,authorized,quickEntityAccounts,selectedAccountIds]);
   const quickEditions = useMemo(() => {
     if (!quickDraft || (!quickDraft.editionIds && !quickDraft.targetEditions &&
       Object.keys(quickDraft.deckManuscripts ?? {}).length < 2)) return;
@@ -284,18 +290,34 @@ export function SidePanelApp(): ReactNode {
     return new Map(quickEntityAccounts.map((account) =>
       [account.id, assignedEdition(pair.primary, choices, account)]));
   }, [cityDrafts, quickDraft, quickEntityAccounts]);
-  const needsSelection = quickEditions && pickedQuickAccounts.some((account) => !quickEditions.get(account.id));
-  const reviewInStudio = quickDraft && pickedQuickAccounts.some((account) => {
+  const needsSelection = (locked && !quickEditions) || (quickEditions && pickedQuickAccounts.some((account) => !quickEditions.get(account.id)));
+  useEffect(() => {
+    if (!locked || !quickDraft) return;
+    try {
+      rememberBrowserUrls(localStorage, citySession, quickDraft.id, runs.filter((r) => r.job.surface === "side-panel" &&
+        r.job.entityId === citySession.activeEntityId && r.job.draftId === quickDraft.id));
+    } catch {
+      setSyncNotice(t("sp.checkLocks"));
+    }
+  }, [locked, quickDraft, citySession, runs, t]);
+  const knownDrafts = new Map<string,string>();
+  const reviewInStudio = quickDraft && pickedQuickAccounts.map((account) => {
     if (account.defaultChannel !== "x-article") return false;
     if (account.xDraftVia === "post") return true;
     const primary = quickDraft.lang && !quickDraft.edition ? JSON.stringify([quickDraft.id, quickDraft.lang]) : quickDraft.id;
     const selected = articleSourceId(primary, quickEditions?.get(account.id));
     try {
-      return [primary, selected, quickDraft.id].some((id) => readRoute(localStorage, routeKey(citySession, id, account.handle)));
+      for (const id of [selected, primary, quickDraft.id]) {
+        const prior = readRoute(localStorage, routeKey(citySession, id, account.handle));
+        if (!prior) continue;
+        if (prior.url) knownDrafts.set(account.id, prior.url);
+        return true;
+      }
+      return false;
     } catch {
       return true;
     }
-  });
+  }).some(Boolean);
   const userToggledAccounts = useRef(false);
   const prevEntityAccountCount = useRef<number>(entityAccounts.length);
   useEffect(() => {
@@ -347,14 +369,20 @@ export function SidePanelApp(): ReactNode {
         setSyncNotice(t("sp.missingLink"));
         return;
       }
-      const res = await startQuickDelivery(originals ? {
+      const delivery = originals ? {
         ...job, targets: job.targets.map((target)=>{
           const original = originals.get(target.id);
           if (!original) throw new Error(t("sp.missingLink"));
           return {...target,original};
         }),
-      } : job);
+      } : job;
+      if (locked && !reservePanelRoutes(localStorage, citySession, delivery)) {
+        setSyncNotice(t("sp.checkLocks"));
+        return;
+      }
+      const res = await startQuickDelivery(delivery);
       if (!res.ok) {
+        if (locked && res.notSent) releaseRejectedRoutes(localStorage, citySession, delivery);
         setSyncNotice(res.error);
         return;
       }
@@ -371,12 +399,8 @@ export function SidePanelApp(): ReactNode {
   const liveRuns = runs.filter((item) => !oldArticleQueue(item.job, citySession));
   const openRuns = liveRuns.filter((item) => !isRunFinished(item));
   const visibleRuns = openRuns.length > 0 ? openRuns : liveRuns.slice(-1);
-  const existing = locked && quickDraft?.targetEditions ? liveRuns.findLast(({job}) =>
-    job.draftId===quickDraft.id && job.targets.length===quickDraft.targetEditions?.length && job.targets.every((target)=>{
-      const edition=quickEditions?.get(target.id);
-      return edition && target.edition?.draftId===edition.draftId && target.edition.lang===edition.lang &&
-        target.edition.revision===edition.revision && pickedQuickAccounts.some((account)=>account.id===target.id);
-    })) : undefined;
+  const existing = locked && quickDraft && handoffSession ? liveRuns.findLast((item) =>
+    matchesHandoff(item, handoffSession, quickDraft, pickedQuickAccounts, quickEditions)) : undefined;
   const run = existing ?? visibleRuns.find((item) => item.job.jobId === pickedRunId)
     ?? visibleRuns.find((item) => pendingArticle(item))
     ?? visibleRuns.find((item) => item.job.targets.some((target) => item.states[target.id]?.state === "running"))
@@ -460,7 +484,13 @@ export function SidePanelApp(): ReactNode {
 
       {loading ? null : locked && !existing && (pendingPanel || !run) ? (
         !quickDraft || !pickedQuickAccounts.length || needsSelection || reviewInStudio ?
-          <div className="zp-sp-warning" role="alert">{t("sp.checkLocks")}</div> :
+          <div className="zp-sp-warning" role="alert">
+            {knownDrafts.size ? t("sp.existingDrafts") : t("sp.checkLocks")}
+            {pickedQuickAccounts.map((account) => {
+              const url = knownDrafts.get(account.id);
+              return url ? <div key={account.id}>@{account.handle.replace(/^@/,"")} · #{url.split("/").at(-1)}</div> : null;
+            })}
+          </div> :
           <LockedDrafts key={JSON.stringify([citySession.cityDid,citySession.viewerDid,citySession.activeEntityId,quickDraft.id,quickDraft.updatedAt,quickDraft.targetEditions])}
             title={quickDraft.title || t("studio.untitled")} accounts={pickedQuickAccounts}
             editions={quickEditions} offline={offline} preparing={preparingQuick} start={startQuickPrepare}/>
@@ -505,7 +535,8 @@ export function SidePanelApp(): ReactNode {
               const st = run.states[target.id];
               const selected = target === current && !run.paused;
               const ready = st?.state === "draft-ready";
-              const inspection = ready ? st.inspection : undefined;
+              const detached = ready && !!target.edition && target.channel !== "x-article" && st.tabId === undefined;
+              const inspection = ready && !detached ? st.inspection : undefined;
               const evidence = ready ? draftEvidence(target, st) : undefined;
               const blocking = ready ? articleSaveWait(runs, run, target) : undefined;
               const opening = checking?.runId === ref.runId && checking.targetId === target.id;
@@ -520,7 +551,7 @@ export function SidePanelApp(): ReactNode {
                 }
                 await update({ type: "RETRY_TARGET", ref, ...(ignoreExpectedHandle ? { ignoreExpectedHandle } : {}) });
               };
-              const status = opening && target.channel === "x-article" ? t("sp.checking")
+              const status = detached ? t("sp.closedDraft") : opening && target.channel === "x-article" ? t("sp.checking")
                 : st?.state === "running" ? progressText(target, st, t)
                 : st?.state === "queued" ? waitText(st.waitingOn, t)
                 : st?.state === "published" ? t("sp.published")
@@ -541,7 +572,7 @@ export function SidePanelApp(): ReactNode {
                         {status}
                       </span>
                     </div>
-                    {!run.paused && ready && !run.job.automatic && (
+                    {!run.paused && ready && !detached && !run.job.automatic && (
                       <button type="button" className={selected ? "zp-cta" : "zp-ghost on"}
                         data-review={target.id} aria-label={opening ? t("sp.opening") + " " + name : t("sp.openTab", { name })}
                         aria-disabled={unavailable} aria-busy={opening}
@@ -793,17 +824,28 @@ function LockedDrafts({title,accounts,editions,offline,preparing,start}:{
   const [linked,setLinked]=useState<ReadonlyMap<string,OriginalArticle & {title:string}>>(new Map());
   const [reading,setReading]=useState("");
   const [errors,setErrors]=useState<ReadonlySet<string>>(new Set());
+  const [picker,setPicker]=useState<{account:string;tabs:ReturnType<typeof originalTabs>}>();
   const busy=!!reading || preparing || offline;
-  const link = async (account:ConnectedChannelAccount)=>{
+  const link = async (account:ConnectedChannelAccount,selected?:{url:string;id:number})=>{
     if(busy || !account.handle) return;
     setReading(account.id);
 
     try {
       if(!await requestChannelHostPermissions(["x-article"]))throw new Error();
-      const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-      const url=xArticleUrl(tab?.url);
-      if(!url || tab?.id===undefined || !url.startsWith("https://x.com/") ||
-          [...linked.entries()].some(([id,old])=>id!==account.id && old.url===url)) throw new Error();
+      const panel = await chrome.tabs.getCurrent?.();
+      const tabs = await chrome.tabs.query(panel?.id === undefined
+        ? {active:true,currentWindow:true}
+        : {currentWindow:true,url:"https://x.com/compose/articles/edit/*"});
+      const candidates = originalTabs(tabs,panel?.id).filter((tab) =>
+        ![...linked.entries()].some(([id,old])=>id!==account.id && old.url===tab.url));
+      if (!selected && panel?.id !== undefined && candidates.length) {
+        setPicker({account:account.id,tabs:candidates});
+        return;
+      }
+      setPicker(undefined);
+      const tab = selected ? candidates.find((item)=>item.id===selected.id && item.url===selected.url) : candidates[0];
+      if (!tab) throw new Error();
+      const url=tab.url;
       const [frame]=await chrome.scripting.executeScript({
         target:{tabId:tab.id}, world:"MAIN",func:injectXArticleMainWorld,
         args:[{identifyOriginal:true,resumeUrl:url,skipOpen:true,title:"",expectedHandle:account.handle,
@@ -824,7 +866,7 @@ function LockedDrafts({title,accounts,editions,offline,preparing,start}:{
       setReading("");
     }
   };
-  const ready = !busy && errors.size === 0 && accounts.length>0 && accounts.every((a)=>editions?.get(a.id) && (!update||linked.has(a.id)));
+  const ready = !busy && !picker && errors.size === 0 && accounts.length>0 && accounts.every((a)=>editions?.get(a.id) && (!update||linked.has(a.id)));
   const confirm=()=>{
     if(!ready)return;
     if(!update){void start();return}
@@ -851,13 +893,19 @@ function LockedDrafts({title,accounts,editions,offline,preparing,start}:{
         {update && <button type="button" className="zp-original" aria-label={t("sp.linkDraft")+" · "+(account.handle || account.displayName)} disabled={busy} onClick={()=>void link(account)}>
           {reading===account.id?t("sp.checking"):old?"✓ "+old.title+" · #"+old.url.split("/").at(-1):t("sp.linkDraft")}
         </button>}
-        {errors.has(account.id) && <div role="alert" className="zp-sp-warning">{t("sp.missingLink")}</div>}
+        {update && picker?.account===account.id && <div role="group" aria-label={t("sp.chooseTab")}>
+          <p>{t("sp.chooseTab")}</p>
+          {picker.tabs.map((tab)=><button type="button" className="zp-original" disabled={busy} key={tab.id}
+            onClick={()=>void link(account,tab)}>#{tab.url.split("/").at(-1)}</button>)}
+          <button type="button" className="zp-link-btn" disabled={busy} onClick={()=>setPicker(undefined)}>{t("sp.cancelChoice")}</button>
+        </div>}
+        {picker?.account!==account.id && errors.has(account.id) && <div role="alert" className="zp-sp-warning">{t("sp.missingLink")}</div>}
       </li>;
     })}</ol>
     <button type="button" className="zp-cta" disabled={!ready} onClick={confirm}>
       {preparing?t("dist.preparing"):t(update?"sp.updateDrafts":"sp.quickPrepare",{count:accounts.length})}
     </button>
-    {allX && !errors.size && linked.size===0 && <button type="button" className="zp-link-btn" disabled={busy} onClick={()=>setUpdate(!update)}>
+    {allX && !picker && !errors.size && linked.size===0 && <button type="button" className="zp-link-btn" disabled={busy} onClick={()=>setUpdate(!update)}>
       {t(update?"sp.newInstead":"sp.updateInstead")}
     </button>}
   </section>;

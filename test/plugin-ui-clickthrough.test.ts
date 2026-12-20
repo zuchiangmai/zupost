@@ -378,6 +378,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
         return { ok: true, runs: await runner.retryTarget(req.ref) };
       case "FOCUS_TARGET_TAB":
         return { ok: true, runs: await runner.focusTargetTab(req.ref) };
+      case "INSPECT_TARGET_TAB":
+        return { ok: true, runs: await runner.inspectTargetTab(req.ref) };
       case "PAUSE_DELIVERY":
         return { ok: true, runs: await runner.pauseRun(req.runId) };
       case "END_DELIVERY":

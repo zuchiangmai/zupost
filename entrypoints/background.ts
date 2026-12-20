@@ -847,6 +847,7 @@ export default defineBackground(() => {
     }
     if (req.type !== "PING") await writes;
     const result = await executeRequest(req, sender);
+    if (!result.ok && req.type === "START_DELIVERY") return { ...result, notSent: true };
     if (!result.ok || !("runs" in result)) return result;
     const session = await currentSession();
     return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
@@ -911,7 +912,13 @@ export default defineBackground(() => {
         if (winId !== undefined) {
           chrome.sidePanel?.open?.({ windowId: winId }).catch(() => {});
         }
-        return { ok: true, runs: await runner.start(req.job) };
+        try {
+          return { ok: true, runs: await runner.start(req.job) };
+        } catch (error) {
+          const runs = await runner.getRuns();
+          if (runs.some((run) => run.job.jobId === req.job.jobId)) throw error;
+          return {ok:false, error:error instanceof Error ? error.message : "Unable to prepare drafts."};
+        }
       }
       case "RETRY_TARGET":
         return {

@@ -289,7 +289,8 @@ async function fillXArticleDraft(
   await assertAccount(true);
   let opened = resumeArticleUrl;
   try {
-    const text = await fillXArticleText(ctx, payload);
+    const text = await fillXArticleText(ctx, ctx.target.original && resumeArticleUrl ?
+      { ...payload, originalCheck: { ...check, mode: "partial", draftUrl: resumeArticleUrl } } : payload);
     signal?.throwIfAborted();
     const prior = !resumeArticleUrl && !ctx.job.automatic ? xArticleUrl(text.existingDraftUrl) : undefined;
     const draftUrl = prior ?? xArticleUrl(text.draftUrl);

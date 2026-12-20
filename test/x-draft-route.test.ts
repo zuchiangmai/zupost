@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
-import { clearUnconfirmedRoute, readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../src/core/x-draft-route.ts";
+import { articleSourceId, originalTabs, releaseRejectedRoutes, reservePanelRoutes, clearUnconfirmedRoute, readRoute, rememberBrowserUrls, rememberRoute, routeKey } from "../src/core/x-draft-route.ts";
 import { inspectPastArticles, stoppedBeforeArticleCreate } from "../src/core/x-draft-history.ts";
 
 test("direct drafts retain their own verified URL after a restart and block cross-route creation", () => {
@@ -85,4 +85,51 @@ test("pre-creation browser stops clear unconfirmed routes without poisoning past
   assert.equal(clearUnconfirmedRoute(journal, key, "wrong-run"), false);
   assert.equal(clearUnconfirmedRoute(journal, key, "attempt-2"), true);
   assert.equal(readRoute(journal, key), undefined);
+});
+
+test("a locked panel reserves each account and language once and keeps original URLs across a browser restart", () => {
+  const session=buildDemoCityBundle().session;
+  const map=new Map<string,string>();
+  const store={getItem:(key:string)=>map.get(key)??null,setItem:(key:string,value:string)=>map.set(key,value),removeItem:(key:string)=>map.delete(key)};
+  const work={kind:"article" as const,title:"Story",plainText:"Text",cleanHtml:"<p>Text</p>",figures:[],links:[]};
+  const targets=["en","ja"].map((lang,i)=>({id:"acc"+i,channel:"x-article" as const,expectedHandle:"writer"+i,
+    edition:{draftId:"master",revision:i,lang,work},original:{url:"https://x.com/compose/articles/edit/100"+i,signature:"a".repeat(64)}}));
+  const job={origin:"extension" as const,surface:"side-panel" as const,directXArticles:true as const,jobId:"one",authorDid:session.viewerDid,
+    cityHost:session.cityHost,cityDid:session.cityDid,entityId:session.activeEntityId,draftId:"master",contentCid:"article",work,targets};
+  assert.ok(reservePanelRoutes(store,session,job));
+  for (const target of targets) {
+    const key=routeKey(session,articleSourceId("master",target.edition),target.expectedHandle);
+    assert.equal(readRoute(store,key)?.url,undefined);
+    assert.equal(clearUnconfirmedRoute(store,key,"wrong"),false);
+  }
+  assert.equal(reservePanelRoutes(store,session,job),false);
+  releaseRejectedRoutes(store,session,{...job,jobId:"wrong"});
+  assert.equal(map.size,2);
+  releaseRejectedRoutes(store,session,job);
+  assert.equal(map.size,0);
+  assert.ok(reservePanelRoutes(store,session,job));
+  rememberBrowserUrls(store,session,job.draftId,[{job,states:{},startedAt:1,receiptCount:0,paused:false}]);
+  releaseRejectedRoutes(store,session,job);
+  for (const target of targets) {
+    const key=routeKey(session,articleSourceId("master",target.edition),target.expectedHandle);
+    assert.equal(readRoute(store,key)?.url,target.original.url);
+  }
+  assert.equal(reservePanelRoutes(store,session,{...job,jobId:"two",targets:[{...targets[1]!,expectedHandle:"other"},targets[0]!]}),false);
+  assert.equal(map.size,2);
+  assert.equal(reservePanelRoutes(store,{...session,viewerDid:"another"},job),false);
+});
+
+test("a fallback panel tab lists only distinct X editors while the native panel requires the active one", () => {
+  const url = "https://x.com/compose/articles/edit/42";
+  const tabs = [
+    {id:5,active:true,url:"chrome-extension://test/sidepanel.html"},
+    {id:6,url:url+"?source=tab"},
+    {id:7,url},
+    {id:8,url:"https://x.com/compose/articles/new"},
+    {id:9,url:"https://example.com/compose/articles/edit/43"},
+    {id:10,url:url+"0"},
+  ];
+  assert.deepEqual(originalTabs(tabs,undefined),[]);
+  assert.deepEqual(originalTabs(tabs,5),[{id:6,url},{id:10,url:url+"0"}]);
+  assert.deepEqual(originalTabs([{id:6,url,active:true},...tabs],undefined),[{id:6,url}]);
 });

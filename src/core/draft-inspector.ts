@@ -112,40 +112,34 @@ export async function captureTabInspection(input: {
   readonly activeHandle?: string;
   readonly downscaleDataUrl?: (dataUrl: string) => Promise<string | undefined>;
 }): Promise<DraftInspectionSnapshot | undefined> {
-  let domAudit: DraftDomAudit = {
-    titleText: "",
-    bodyChars: 0,
-    imageCount: 0,
-    hasRichBlocks: false,
-  };
-
-  if (chrome.scripting?.executeScript) {
-    const frames = await chrome.scripting
-      .executeScript({
-        target: { tabId: input.tabId },
-        world: "MAIN",
-        func: probeFilledComposerMainWorld,
-      })
-      .catch(() => undefined);
-    const hit = frames?.[0]?.result;
-    if (hit && typeof hit.bodyChars === "number") {
-      domAudit = hit;
-    }
-  }
-
-  let screenshotDataUrl: string | undefined;
-  if (chrome.tabs?.get && chrome.tabs?.captureVisibleTab) {
+  if (!chrome.scripting?.executeScript || !chrome.tabs?.get) return;
+  const currentTab = async () => {
     const tab = await chrome.tabs.get(input.tabId).catch(() => undefined);
-    if (tab?.active && tab.windowId !== undefined) {
-      const rawUrl = await chrome.tabs
-        .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 })
-        .catch(() => undefined);
-      if (typeof rawUrl === "string" && rawUrl.startsWith("data:image/")) {
-        screenshotDataUrl = input.downscaleDataUrl
-          ? ((await input.downscaleDataUrl(rawUrl).catch(() => undefined)) ?? rawUrl)
-          : rawUrl;
-      }
+    return tab?.url === input.draftUrl ? tab : undefined;
+  };
+  if (!await currentTab()) return;
+  const frames = await chrome.scripting.executeScript({
+    target: { tabId: input.tabId },
+    world: "MAIN",
+    func: probeFilledComposerMainWorld,
+  }).catch(() => undefined);
+  const domAudit = frames?.[0]?.result;
+  if (!domAudit || !Number.isFinite(domAudit.bodyChars) ||
+      !(domAudit.bodyChars > 0 || domAudit.imageCount > 0)) return;
+  const tab = await currentTab();
+  if (!tab) return;
+  let screenshotDataUrl: string | undefined;
+  if (chrome.tabs.captureVisibleTab && tab.active && tab.windowId !== undefined) {
+    const rawUrl = await chrome.tabs
+      .captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 })
+      .catch(() => undefined);
+    if (typeof rawUrl === "string" && rawUrl.startsWith("data:image/")) {
+      screenshotDataUrl = input.downscaleDataUrl
+        ? ((await input.downscaleDataUrl(rawUrl).catch(() => undefined)) ?? rawUrl)
+        : rawUrl;
     }
+    const after = await currentTab();
+    if (!after?.active || after.windowId !== tab.windowId) return;
   }
 
   return {

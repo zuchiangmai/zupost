@@ -997,3 +997,40 @@ test("a missing original never clicks Write or opens a new article", async (t) =
   assert.equal(result.ok,false);
   assert.equal(clicks,0);
 });
+
+test("a rejected multiline replacement leaves the title alone and a repeated successful handoff is read-only", async (t) => {
+  const win = page(menu + header + title + byline + body + "<p>One</p><p>Two</p></div>");
+  t.after(() => win.happyDOM.close());
+  const payload = { expectedHandle:"alice", resumeUrl:url, title:"New", plainText:first, htmlContent:"<p>"+first+"</p>", reverseFigures:[] };
+  const link = await run(win,injectXArticleMainWorld,{...payload,identifyOriginal:true});
+  assert.ok(link.ok && "original" in link && link.original);
+  const request = {...payload,original:link.original};
+  const el = win.document.querySelector('[data-article-part="body"]')!;
+  let pastes=0;
+  el.addEventListener("paste", (event) => {
+    event.preventDefault();
+    if (++pastes===2) el.innerHTML=payload.htmlContent;
+  });
+  assert.equal((await run(win,injectXArticleMainWorld,request)).ok,false);
+  assert.equal(win.document.querySelector("textarea")?.value,"Example");
+  assert.equal(el.textContent,"OneTwo");
+  assert.equal((await run(win,injectXArticleMainWorld,request)).ok,true);
+  assert.equal(win.document.querySelector("textarea")?.value,"New");
+  assert.equal((await run(win,injectXArticleMainWorld,request)).ok,true);
+  el.innerHTML="<p>Changed by the author</p>";
+  assert.equal((await run(win,injectXArticleMainWorld,request)).ok,false);
+  assert.equal(pastes,2);
+});
+
+test("a saved replacement resumes at missing images without pasting over an existing figure", async (t) => {
+  const check = {...expected,mode:"partial",html:expected.html+"<p>ZUPOSTIMG001</p>",figures:[...expected.figures,{anchorToken:"ZUPOSTIMG001"}]};
+  const win = page(menu+header+title+byline+body+intro+image+end+"<p>ZUPOSTIMG001</p></div>");
+  t.after(()=>win.happyDOM.close());
+  let pasted=false;
+  win.document.addEventListener("paste",()=>{pasted=true});
+  const result=await run(win,injectXArticleMainWorld,{original:{url,signature:"a".repeat(64)},originalCheck:check,resumeUrl:url,
+    title:check.title,expectedHandle:"alice",plainText:first+" "+last,htmlContent:check.html,reverseFigures:[]});
+  assert.ok(result.ok,JSON.stringify(result));
+  assert.equal(pasted,false);
+  assert.equal(win.document.querySelectorAll("figure").length,1);
+});
