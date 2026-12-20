@@ -1851,6 +1851,7 @@ export function StudioApp(): ReactNode {
         return {
           id: acc.id,
           channel,
+          ...(channel === "x-article" && acc.kind === "delegated" ? { xDelegated: true } : {}),
           ...(edition ? { edition } : {}),
           ...(acc.handle ? { expectedHandle: acc.handle } : {}),
           ...(destinationSubtarget ? { destinationSubtarget } : {}),

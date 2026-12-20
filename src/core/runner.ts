@@ -16,6 +16,8 @@ import type {
   DeliveryTargetRef,
 } from "../contracts/messages.ts";
 import { waitForActiveHandle } from "../adapters/active-handle.ts";
+import { restoreXDelegate } from "../adapters/x-account.ts";
+import { followDelegateArticles } from "../adapters/x-article-navigation.ts";
 import {
   probePageActiveHandleMainWorld,
   probePublishedPermalinkMainWorld,
@@ -1113,6 +1115,7 @@ export class SequentialRunner {
     if (await adapter.switchAccount?.(tabId, expected, signal)) {
       signal.throwIfAborted();
       this.browserAccount.set(family, expected);
+      if (target.channel === "x-article" && target.xDelegated) return;
       await navigateTabAndWait(tabId, composeUrl, 20000, signal);
       return;
     }
@@ -1135,8 +1138,19 @@ export class SequentialRunner {
     signal.throwIfAborted();
     await chrome.tabs.update(tabId, { active: true });
     await this.useExpectedAccount(adapter, target, tabId, X_HOME, signal);
-    await requireArticleAccount(tabId, target, signal);
-    await navigateTabAndWait(tabId, destination, 20000, signal);
+    if (target.xDelegated) {
+      const expected = normalizeChannelHandle(target.channel, target.expectedHandle);
+      if (!await followDelegateArticles(tabId, expected, destination, signal)) {
+        throw new AdapterStopError(
+          xArticleUrl(destination) ? "Open the original draft in the delegated account’s Articles list."
+            : "Check Articles in the delegated account. No new article was created.",
+          xArticleUrl(destination) ? "save-pending" : "account-mismatch",
+        );
+      }
+    } else {
+      await requireArticleAccount(tabId, target, signal);
+      await navigateTabAndWait(tabId, destination, 20000, signal);
+    }
     await requireArticleAccount(tabId, target, signal);
     if (xArticleUrl(destination) && xArticleUrl((await chrome.tabs.get(tabId)).url) !== destination) {
       throw new AdapterStopError("The saved article didn’t open. Check it in X before retrying.");
@@ -1193,6 +1207,9 @@ export class SequentialRunner {
         if (home.id === undefined) throw new AdapterStopError("Check your signed-in account in X.", "save-pending");
         try {
           await waitForTabComplete(home.id, 20000, signal);
+          if (target.xDelegated && !await restoreXDelegate(home.id, normalizeChannelHandle(target.channel, target.expectedHandle), signal)) {
+            throw new AdapterStopError("Check the delegated account in X.", "save-pending");
+          }
           await requireArticleAccount(home.id, target, signal);
         } catch (error) {
           if (error instanceof AdapterStopError) {

@@ -40,7 +40,7 @@ import { draftEvidence } from "./panel-status.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { DraftRule } from "./DraftRule.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import { preflightText, progressText, targetName, waitText } from "./delivery-text.ts";
+import { preflightText, progressText, stoppedText, targetName, waitText } from "./delivery-text.ts";
 import type { Locale, MessageKey } from "./i18n.ts";
 import { MaterialThumbChip } from "./PublishedDetailModal.tsx";
 
@@ -682,9 +682,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
             </h2>
             <p style={{ fontSize: 14.5, color: "var(--zp-ink-2)", margin: "0 0 8px" }}>
               {curState?.state === "stopped"
-                ? curState.code === "tab-closed"
-                  ? t("dist.tabClosed")
-                  : curState.detail
+                ? stoppedText(current, curState, t)
                 : curState?.state === "running"
                   ? progressText(current, curState, t)
                   : curState?.state === "queued"
@@ -695,7 +693,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       ? t("dist.savedArticleCount", { count: savedCount, total: articles.length })
                       : t("dist.runReadyDesc", { name: curName })}
             </p>
-            {curState?.state === "stopped" && curState.code !== "save-pending" ? (
+            {curState?.state === "stopped" && curState.code !== "save-pending" && curState.code !== "account-mismatch" ? (
               <p style={{ fontSize: 13, color: "var(--zp-ink-3)", margin: "0 0 20px" }}>{t("dist.pasteHint")}</p>
             ) : (
               <div style={{ height: 12 }} />

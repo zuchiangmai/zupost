@@ -679,15 +679,24 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       return failure("Check the existing drafts in X. No new article was created.", "save-pending");
     }
 
-    function findWriteControl(): { readonly href: string; click: () => void } | null {
+    function findWriteControl(): { readonly href: string; readonly blocked?: boolean; click: () => void } | null {
+      const writeTarget = (target: HTMLElement) => {
+        const anchor = target.closest("a");
+        const href = anchor instanceof HTMLAnchorElement ? anchor.href : "";
+        if (payload.xDelegated) {
+          const unsafe = !visible(target) || target.closest('[aria-disabled="true"],[disabled],[download],[role="dialog"],[contenteditable="true"]');
+          const invalidLink = anchor && ((anchor.target && anchor.target !== "_self") || !/^https:\/\/x\.com\/compose\/articles\/new\/?$/.test(href));
+          if (unsafe || invalidLink) return { href, blocked: true, click: () => undefined };
+        }
+        return { href, click: () => target.click() };
+      };
       const direct = document.querySelector(
         '[data-testid="empty_state_button_text"], a[href*="/compose/articles/new"]',
       );
       if (direct instanceof HTMLElement) {
         const host = direct.closest('a, button, [role="button"]');
         const target = host instanceof HTMLElement ? host : direct;
-        const href = target instanceof HTMLAnchorElement ? target.href : "";
-        return { href, click: () => target.click() };
+        return writeTarget(target);
       }
       const createPattern =
         /^(?:write|write an article|new article|create article|create|compose|撰写|撰写文章|写文章|写长文|新建文章|创建文章|作成|記事を作成)$/i;
@@ -709,8 +718,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
         if (forbidden.test(label) || forbidden.test(text)) continue;
         if (createPattern.test(label) || createPattern.test(text) || ariaCreatePattern.test(label)) {
-          const href = btn instanceof HTMLAnchorElement ? btn.href : "";
-          return { href, click: () => btn.click() };
+          return writeTarget(btn);
         }
       }
       const testIdBtn = document.querySelector(
@@ -721,8 +729,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
         const target = host instanceof HTMLElement ? host : testIdBtn;
         const label = `${target.getAttribute("aria-label") ?? ""} ${target.textContent ?? ""}`;
         if (!forbidden.test(label)) {
-          const href = target instanceof HTMLAnchorElement ? target.href : "";
-          return { href, click: () => target.click() };
+          return writeTarget(target);
         }
       }
       return null;
@@ -860,11 +867,12 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
                 "X Articles editor isn’t on this page. This account may not have Articles access. Copy the article and paste it into Write.",
             };
           }
+          if (write.blocked) return failure("Check Write in the delegated account. No new article was created.", "save-pending");
           const startHref = location.href;
           const existing = await matchingArticle(startHref);
           verifyAccount();
           if (existing) return existing;
-          if (write.href && write.href !== location.href && /\/compose\/articles\/(?:edit|new)/.test(write.href)) {
+          if (!payload.xDelegated && write.href && write.href !== location.href && /\/compose\/articles\/(?:edit|new)/.test(write.href)) {
             return {
               ok: false,
               code: "dom-changed",
@@ -876,7 +884,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
           }
           if (location.href === startHref && !findBody() && !findTitle()) {
             const control = findWriteControl();
-            if (!control || control.href !== write.href) return failure("Check the X Articles page before starting.");
+            if (!control || control.blocked || control.href !== write.href) return failure("Check the X Articles page before starting.");
             control.click();
           }
           await waitForSelector(bodyReadySelector, 10000);

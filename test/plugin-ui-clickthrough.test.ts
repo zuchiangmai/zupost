@@ -119,6 +119,27 @@ function mountSimulatedXPage(
     }
   });
   articles.mount(win, url);
+  const list = "https://x.com/compose/articles";
+  const follow = (parent: NonNullable<ReturnType<typeof win.document.querySelector>>, href: string) => {
+    const link = win.document.createElement("a");
+    link.href = href;
+    link.style.visibility = "visible";
+    link.getBoundingClientRect = () => new win.DOMRect(0, 0, 120, 36);
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      mountSimulatedXPage(win, state, href, articles);
+    });
+    parent.append(link);
+  };
+  if (url === "https://x.com/home") {
+    const nav = win.document.createElement("nav");
+    win.document.body.append(nav);
+    follow(nav, list);
+  } else if (url === list) {
+    const main = win.document.querySelector("main");
+    assert.ok(main);
+    for (const saved of articles.savedArticles()) follow(main, saved);
+  }
 }
 
 function mountSimulatedSubstackPage(win: Window, url: string): void {
@@ -207,6 +228,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
   const currentX = (): string => xState.active;
   const articles = createArticleFixture(xState);
   const readbacks: string[] = [];
+  const backgroundTabs = new Set<number>();
   const tabs = new Map<number, Window>();
   let nextTabId = 500;
 
@@ -410,8 +432,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
       },
       tabs: {
         create: async (props: { readonly url: string; readonly active?: boolean }) => {
-          if (props.active === false && props.url.includes("/compose/articles/edit/")) readbacks.push(props.url);
           const id = nextTabId++;
+          if (props.active === false) backgroundTabs.add(id);
           const tabWin = new Window({ url: props.url });
           if (props.url.includes("substack.com")) {
             mountSimulatedSubstackPage(tabWin, props.url);
@@ -440,6 +462,8 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
           return { id, windowId: 1, status: "complete", url: tabWin.location.href };
         },
         remove: async (id: number) => {
+          const url = tabs.get(id)?.location.href;
+          if (backgroundTabs.delete(id) && url?.includes("/compose/articles/edit/")) readbacks.push(url);
           tabs.delete(id);
         },
         group: async () => 1,
@@ -635,6 +659,7 @@ test("Plugin UI simulated clicks: StudioApp + SidePanelApp click through illustr
     const run = (await runner.getRuns()).at(-1);
     const articleTarget = run?.job.targets.find((target) => target.channel === "x-article");
     assert.ok(run && articleTarget);
+    assert.equal(articleTarget.xDelegated, true);
     const savedArticle = run.states[articleTarget.id];
     assert.equal(savedArticle?.state, "draft-ready");
     assert.equal(savedArticle.activeHandle, "cityhall");

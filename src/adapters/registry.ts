@@ -29,7 +29,8 @@ import {
   type ThreadInjectPayload,
   type VideoInjectPayload,
 } from "./overseas-injectors.ts";
-import { switchXAccount } from "./x-account.ts";
+import { restoreXDelegate, switchXAccount } from "./x-account.ts";
+import { followDelegateArticles } from "./x-article-navigation.ts";
 
 export class AdapterStopError extends Error {
   readonly code: ChannelStopCode;
@@ -155,6 +156,7 @@ function xArticleEdition(job: PublishJob, target: DeliveryTarget, override?: Cha
     ...(legacyHtml === html ? {} : { legacyHtml }),
   };
   const payload: ArticleInjectPayload = {
+    ...(target.xDelegated && !job.automatic ? { xDelegated: true } : {}),
     expectedHandle, title: delivery.title, htmlContent: html, plainText: intro.plain + delivery.plainText, reverseFigures: [],
     ...(job.automatic ? { automatic: true } : {}),
     ...(legacyHtml === html ? {} : { legacyHtml }),
@@ -196,15 +198,20 @@ export async function verifySavedXArticle(
 async function readBackXArticle(
   draftUrl: string,
   check: Omit<XArticleCheck, "mode">,
+  delegated: boolean,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const tab = await chrome.tabs.create({ url: draftUrl, active: false });
+  const tab = await chrome.tabs.create({ url: delegated ? "https://x.com/home" : draftUrl, active: false });
   if (tab.id === undefined) throw new AdapterStopError("X couldn’t reopen this draft.", "save-pending");
   const id = tab.id;
   try {
     await waitForTabComplete(id, 16000, signal);
     signal?.throwIfAborted();
+    if (delegated && (!await restoreXDelegate(id, check.expectedHandle, signal) ||
+      !await followDelegateArticles(id, check.expectedHandle, draftUrl, signal))) {
+      throw new AdapterStopError("Check the original article in the delegated account’s drafts.", "save-pending");
+    }
     await inspectXArticle(id, { ...check, draftUrl, mode: "readback" });
   } finally {
     await chrome.tabs.remove(id).catch(() => {});
@@ -231,7 +238,7 @@ async function fillXArticleText(
   signal?.throwIfAborted();
   if (!result.ok && result.reopenUrl !== undefined) {
     if (result.reopenUrl) {
-      if (!/^https:\/\/x\.com\/compose\/articles\/new\/?(?:[?#].*)?$/.test(result.reopenUrl)) {
+      if (payload.xDelegated || !/^https:\/\/x\.com\/compose\/articles\/new\/?(?:[?#].*)?$/.test(result.reopenUrl)) {
         throw new AdapterStopError("Open a new X article for this account.");
       }
       await navigateTabAndWait(tabId, result.reopenUrl, 12000, signal);
@@ -282,7 +289,13 @@ async function fillXArticleDraft(
     const prior = !resumeArticleUrl && !ctx.job.automatic ? xArticleUrl(text.existingDraftUrl) : undefined;
     const draftUrl = prior ?? xArticleUrl(text.draftUrl);
     if (prior) {
-      await navigateTabAndWait(tabId, prior, 16000, signal);
+      if (payload.xDelegated) {
+        if (!await followDelegateArticles(tabId, expectedHandle, prior, signal)) {
+          throw new AdapterStopError("Check the existing draft in the delegated account.", "save-pending");
+        }
+      } else {
+        await navigateTabAndWait(tabId, prior, 16000, signal);
+      }
       await assertAccount(true);
       const stored = await inspectXArticle(tabId, { ...check, mode: "partial", draftUrl: prior });
       signal?.throwIfAborted();
@@ -354,7 +367,7 @@ async function fillXArticleDraft(
       }
       status = next;
     }
-    await readBackXArticle(draftUrl, check, signal);
+    await readBackXArticle(draftUrl, check, Boolean(payload.xDelegated), signal);
     await assertAccount();
     signal?.throwIfAborted();
     ctx.reportProgress(total, total);

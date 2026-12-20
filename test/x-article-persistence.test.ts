@@ -580,6 +580,21 @@ for (const scenario of ["masked", "changed", "unrelated", "existing"]) {
 }
 
 
+for (const attr of ['target="_blank"', "download", "hidden", 'aria-hidden="true"', 'style="display:none"']) {
+  test("delegated writing skips a non-interactive or off-tab Write link with " + attr, async (t) => {
+    const win = page(menu + '<main><a href="/compose/articles/new" ' + attr + '>Write</a></main>', "https://x.com/compose/articles");
+    t.after(() => win.happyDOM.close());
+    let clicks = 0;
+    win.document.querySelector("main a")?.addEventListener("click", (event) => { event.preventDefault(); clicks++; });
+    const result = await run(win, injectXArticleMainWorld, {
+      xDelegated: true, title: "Example", plainText: first, htmlContent: intro, expectedHandle: "alice", reverseFigures: [],
+    });
+    assert.equal(clicks, 0);
+    assert.equal(result.ok, false);
+    assert.equal("reopenUrl" in result, false);
+  });
+}
+
 test("the draft list must finish loading before a new X article is started", async (t) => {
   const win = page(menu + '<main><button>Write</button><div role="progressbar"></div></main>', "https://x.com/compose/articles");
   t.after(() => win.happyDOM.close());

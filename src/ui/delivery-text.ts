@@ -25,7 +25,17 @@ export function waitText(wait: DeliveryWait | undefined, t: Translate): string {
 
 export function progressText(target: DeliveryTarget, state: Extract<ChannelRunState, { state: "running" }>, t: Translate): string {
   if (target.channel === "x-article" && state.total >= 2 && state.uploaded >= state.total - 1) return t("dist.checkingSave");
+  if (target.channel === "x-article" && target.xDelegated && state.total === 1 && !state.uploaded) return t("dist.delegatedCheck");
   return t("dist.statusRunning", { done: state.uploaded, total: state.total });
+}
+
+export function stoppedText(target: DeliveryTarget, state: Extract<ChannelRunState, { state: "stopped" }>, t: Translate): string {
+  if (state.code === "tab-closed") return t("dist.tabClosed");
+  if (target.channel === "x-article" && target.xDelegated &&
+    (state.code === "account-mismatch" || /delegated account/i.test(state.detail))) {
+    return t("dist.delegatedRetry", { account: "@" + cleanHandle(target.expectedHandle) });
+  }
+  return state.detail;
 }
 
 export function preflightText(issue: PreflightIssue, name: string, t: Translate): string {

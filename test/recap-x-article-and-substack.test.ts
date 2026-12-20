@@ -146,6 +146,7 @@ test("Recap workKind threads onto ArticleWork, coerces X accounts to x-article, 
     accounts: [xThreadAccount, xLongAccount],
   });
   assert.ok(quickJob);
+  assert.deepEqual(quickJob.targets.map((t) => t.xDelegated), [undefined, true]);
   assert.deepEqual(
     quickJob.targets.map((t) => t.channel),
     ["x-article", "x-article"],
