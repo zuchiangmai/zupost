@@ -1359,6 +1359,8 @@ test("canonical ?cat=replays and ?cat=text deep-links work alongside legacy ?cat
       await inspect(host, uiWin, wait);
     } finally {
       root.unmount();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await uiWin.happyDOM.waitUntilComplete();
       await uiWin.happyDOM.close();
       for (const key of [...Object.keys(domGlobals), "chrome"]) {
         const desc = savedDescriptors[key];
