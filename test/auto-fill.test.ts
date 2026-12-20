@@ -329,3 +329,30 @@ test("the delivery runner queues both approved channels, checks each account aga
     else Reflect.deleteProperty(globalThis,"chrome");
   }
 });
+
+test("an account's locked translation excludes only that destination, independently of master language or target order", async () => {
+  const { enqueueJob } = await import("../src/core/delivery-run.ts");
+  const job = example();
+  const work = job.work;
+  assert.ok(work.kind === "article");
+  const master = job.draftId.replace(/-en$/, "-zh-Hans");
+  const english = { draftId: job.draftId, lang: "en", revision: 2, work };
+  const chinese = { draftId: master, lang: "zh-Hans", revision: 1, work };
+  const alice = { ...rule.target, expectedHandle: "@ALICE", edition: english };
+  const bob = { ...rule.target, id: "other", expectedHandle: "bob", edition: chinese };
+  const { automatic, ...original } = job;
+  assert.ok(automatic);
+  const manual = { ...original, jobId: "locked", origin: "extension" as const, draftId: master };
+  for (const targets of [[alice, bob], [bob, alice]]) {
+    const { runs } = enqueueJob([], { ...manual, targets }, 1);
+    assert.equal(canQueueFill(runs, job), false);
+    assert.equal(canQueueFill(runs, { ...job, authorDid: "did:zu:other" }), true);
+    assert.equal(canQueueFill(runs, { ...job, cityDid: "did:zu:elsewhere" }), true);
+    assert.equal(canQueueFill(runs, { ...job, targets: [{ ...rule.target, expectedHandle: "bob" }] }), true);
+    assert.equal(canQueueFill(runs, { ...job, targets: [{ ...rule.target, channel: "x-article" }] }), true);
+  }
+  const swapped = [{ ...alice, edition: chinese }, { ...bob, edition: english }];
+  assert.equal(canQueueFill(enqueueJob([], { ...manual, targets: swapped }, 1).runs, job), true);
+  const manualSource = { ...manual, draftId: job.draftId, targets: [rule.target] };
+  assert.equal(canQueueFill(enqueueJob([], manualSource, 1).runs, job), false);
+});

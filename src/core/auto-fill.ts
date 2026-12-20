@@ -1,6 +1,7 @@
 import type { CityDraftSummary, CityIdentitySession, DeliveryTarget, PublishJob } from "../contracts/composer.ts";
 import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { normalizeChannelHandle } from "./channel-settings.ts";
+import { editionAccount } from "./target-edition.ts";
 import { cityScopeKey } from "./city-scope.ts";
 import { cityArticleContent } from "./city-article.ts";
 import { isRecord } from "./city-bridge-parser.ts";
@@ -65,10 +66,14 @@ export function matchesAccount(target: DeliveryTarget, session?: ChannelSessionI
 export function canQueueFill(runs: readonly ActiveDeliveryRun[], job: PublishJob): boolean {
   const target = job.targets[0];
   if (!target || job.targets.length !== 1 || !job.automatic) return false;
-  return !runs.some(({ job: prior }) =>
-    prior.draftId === job.draftId && prior.cityHost === job.cityHost && prior.cityDid === job.cityDid &&
-    prior.authorDid === job.authorDid && (!prior.automatic || prior.contentCid !== job.contentCid ||
-      prior.targets.some((t) => t.channel === target.channel)));
+  const account = editionAccount(target).toLowerCase();
+  return !runs.some(({ job: prior }) => {
+    if (prior.cityHost !== job.cityHost || prior.cityDid !== job.cityDid || prior.authorDid !== job.authorDid) return false;
+    if (prior.draftId === job.draftId && (!prior.automatic || prior.contentCid !== job.contentCid ||
+      prior.targets.some((t) => t.channel === target.channel))) return true;
+    return prior.targets.some((t) => t.edition?.draftId === job.draftId && t.channel === target.channel &&
+      editionAccount(t).toLowerCase() === account);
+  });
 }
 
 export function automaticJob(
