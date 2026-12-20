@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Window } from "happy-dom";
 import ts from "typescript";
@@ -409,64 +409,14 @@ test("buildSidePanelQuickJob with x-article passes validDirectArticles and succe
   }
 });
 
-test("SidePanelApp waits for pending handoff draft, auto-selects newly connected accounts, and surfaces START_DELIVERY errors", async () => {
+async function flushPanel() {
+  for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+type PushListener = (msg: object) => void;
+async function mountPanel(t: TestContext, sendMessage: (req: ExtensionRequest, cb?: (res: ExtensionResponse) => void) => void) {
   const ui = new Window({ url: "chrome-extension://zupost/sidepanel.html?lang=en" });
-  const city = buildDemoCityBundle();
-  const olderDraft: CityDraftSummary = {
-    id: "old-draft-1",
-    format: "article",
-    title: "Older Archive Note",
-    lead: "",
-    plainText: "Older body",
-    mediaCount: 0,
-    updatedAt: 1,
-  };
-  const handedOffDraft: CityDraftSummary = {
-    id: "demos-pending-99",
-    format: "article",
-    title: "Handed Off Essay",
-    lead: "",
-    plainText: "Freshly staged essay body",
-    mediaCount: 0,
-    updatedAt: 2,
-  };
-
-  type PushListener = (msg: object) => void;
   const pushListeners = new Set<PushListener>();
-  const startedDraftIds: string[] = [];
-  let cachedDrafts: readonly CityDraftSummary[] = [olderDraft];
-  let handoffState: { readonly handoffId: string; readonly draftId: string; readonly createdAt: number } | null = {
-    handoffId: "h-pending-99",
-    draftId: handedOffDraft.id,
-    createdAt: 10,
-  };
-
-  const reply = (req: ExtensionRequest): ExtensionResponse => {
-    if (req.type === "GET_DELIVERIES") return { ok: true, runs: [] };
-    if (req.type === "GET_CACHED_CITY") {
-      return {
-        ok: true,
-        connected: true,
-        session: city.session,
-        entities: city.entities,
-        events: city.events,
-        drafts: cachedDrafts,
-        posted: [],
-        materials: [],
-        handoff: handoffState,
-      };
-    }
-    if (req.type === "CONSUME_STUDIO_HANDOFF") {
-      handoffState = null;
-      return { ok: true, handoff: null };
-    }
-    if (req.type === "START_DELIVERY") {
-      startedDraftIds.push(req.job.draftId ?? "");
-      return { ok: false, error: "Check the existing X draft before starting another delivery." };
-    }
-    return { ok: false, error: "Unexpected request" };
-  };
-
   const domKeys = [
     "window",
     "document",
@@ -504,11 +454,7 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
             pushListeners.delete(fn);
           },
         },
-        sendMessage(req: ExtensionRequest, cb?: (res: ExtensionResponse) => void) {
-          const res = reply(req);
-          if (cb) cb(res);
-          return Promise.resolve(res);
-        },
+        sendMessage,
       },
     },
   };
@@ -516,6 +462,78 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   }
 
+  const { SidePanelApp } = await import("../src/ui/SidePanelApp.tsx");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    root.unmount();
+    await ui.happyDOM.close();
+    for (const key of [...domKeys, "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "chrome"]) {
+      const desc = saved[key];
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  root.render(createElement(StrictMode, null, createElement(SidePanelApp)));
+  return { host, pushListeners };
+}
+
+test("SidePanelApp waits for pending handoff draft, auto-selects newly connected accounts, and surfaces START_DELIVERY errors", async (t) => {
+  const city = buildDemoCityBundle();
+  const olderDraft: CityDraftSummary = {
+    id: "old-draft-1",
+    format: "article",
+    title: "Older Archive Note",
+    lead: "",
+    plainText: "Older body",
+    mediaCount: 0,
+    updatedAt: 1,
+  };
+  const handedOffDraft: CityDraftSummary = {
+    id: "demos-pending-99",
+    format: "article",
+    title: "Handed Off Essay",
+    lead: "",
+    plainText: "Freshly staged essay body",
+    mediaCount: 0,
+    updatedAt: 2,
+  };
+
+  const startedDraftIds: string[] = [];
+  let cachedDrafts: readonly CityDraftSummary[] = [olderDraft];
+  let handoffState: { readonly handoffId: string; readonly draftId: string; readonly createdAt: number } | null = {
+    handoffId: "h-pending-99",
+    draftId: handedOffDraft.id,
+    createdAt: 10,
+  };
+
+  const reply = (req: ExtensionRequest): ExtensionResponse => {
+    if (req.type === "GET_DELIVERIES") return { ok: true, runs: [] };
+    if (req.type === "GET_CACHED_CITY") {
+      return {
+        ok: true,
+        connected: true,
+        session: city.session,
+        entities: city.entities,
+        events: city.events,
+        drafts: cachedDrafts,
+        posted: [],
+        materials: [],
+        handoff: handoffState,
+      };
+    }
+    if (req.type === "CONSUME_STUDIO_HANDOFF") {
+      handoffState = null;
+      return { ok: true, handoff: null };
+    }
+    if (req.type === "START_DELIVERY") {
+      startedDraftIds.push(req.job.draftId ?? "");
+      return { ok: false, error: "Check the existing X draft before starting another delivery." };
+    }
+    return { ok: false, error: "Unexpected request" };
+  };
+
+  const { host, pushListeners } = await mountPanel(t, (req, cb) => cb?.(reply(req)));
   const waitUntil = async <T>(fn: () => T | null | undefined, timeoutMs = 3000): Promise<T> => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -526,78 +544,200 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     throw new Error("Timed out waiting for SidePanelApp state: " + (host.textContent ?? ""));
   };
 
-  const { SidePanelApp } = await import("../src/ui/SidePanelApp.tsx");
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  try {
-    root.render(createElement(SidePanelApp));
+  const pendingSelect = await waitUntil(() => {
+    const sel = host.querySelector("select");
+    return sel instanceof HTMLSelectElement && sel.value === handedOffDraft.id ? sel : null;
+  });
+  assert.ok(host.textContent?.includes("Syncing…"));
+  assert.equal(
+    Array.from(pendingSelect.options).some((opt) => opt.value === olderDraft.id),
+    true,
+  );
+  assert.equal(host.querySelector(".zp-sp-focus-card .zp-cta"), null);
 
-    const pendingSelect = await waitUntil(() => {
-      const sel = host.querySelector("select");
-      return sel instanceof HTMLSelectElement && sel.value === handedOffDraft.id ? sel : null;
+  cachedDrafts = [olderDraft, handedOffDraft];
+  for (const fn of pushListeners) {
+    fn({
+      type: "CITY_STATE_UPDATED",
+      session: city.session,
+      entities: city.entities,
+      events: city.events,
+      drafts: cachedDrafts,
+      posted: [],
+      materials: [],
     });
-    assert.ok(host.textContent?.includes("Syncing…"));
-    assert.equal(
-      Array.from(pendingSelect.options).some((opt) => opt.value === olderDraft.id),
-      true,
-    );
-    assert.equal(host.querySelector(".zp-sp-focus-card .zp-cta"), null);
-
-    cachedDrafts = [olderDraft, handedOffDraft];
-    for (const fn of pushListeners) {
-      fn({
-        type: "CITY_STATE_UPDATED",
-        session: city.session,
-        entities: city.entities,
-        events: city.events,
-        drafts: cachedDrafts,
-        posted: [],
-        materials: [],
-      });
-    }
-
-    await waitUntil(() => (host.textContent?.includes("Handed Off Essay") ? true : null));
-    assert.ok(host.textContent?.includes("Connect at least one channel in Studio first."));
-
-    saveConnectedAccounts([
-      {
-        id: "x::alice",
-        entityId: city.session.activeEntityId,
-        familyId: "x",
-        defaultChannel: "x-article",
-        handle: "alice",
-        displayName: "@alice",
-        kind: "primary",
-        addedAt: 1,
-      },
-    ]);
-    window.dispatchEvent(new Event("storage"));
-
-    const checkbox = await waitUntil(() => {
-      const el = host.querySelector('input[type="checkbox"]');
-      return el instanceof HTMLInputElement && el.checked ? el : null;
-    });
-    assert.equal(checkbox.checked, true);
-
-    const prepareBtn = await waitUntil(() => {
-      const btn = host.querySelector(".zp-sp-focus-card .zp-cta");
-      return btn instanceof HTMLButtonElement && !btn.disabled ? btn : null;
-    });
-    prepareBtn.click();
-
-    const notice = await waitUntil(() => {
-      const el = host.querySelector('[role="status"].zp-sp-notice');
-      return el?.textContent?.includes("Check the existing X draft") ? el.textContent : null;
-    });
-    assert.equal(notice, "Check the existing X draft before starting another delivery.");
-    assert.deepEqual(startedDraftIds, [handedOffDraft.id]);
-  } finally {
-    root.unmount();
-    await ui.happyDOM.close();
-    for (const key of [...domKeys, "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "chrome"]) {
-      const desc = saved[key];
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else Reflect.deleteProperty(globalThis, key);
-    }
   }
+
+  await waitUntil(() => (host.textContent?.includes("Handed Off Essay") ? true : null));
+  assert.ok(host.textContent?.includes("Connect at least one channel in Studio first."));
+
+  saveConnectedAccounts([
+    {
+      id: "x::alice",
+      entityId: city.session.activeEntityId,
+      familyId: "x",
+      defaultChannel: "x-article",
+      handle: "alice",
+      displayName: "@alice",
+      kind: "primary",
+      addedAt: 1,
+    },
+  ]);
+  window.dispatchEvent(new Event("storage"));
+
+  const checkbox = await waitUntil(() => {
+    const el = host.querySelector('input[type="checkbox"]');
+    return el instanceof HTMLInputElement && el.checked ? el : null;
+  });
+  assert.equal(checkbox.checked, true);
+
+  const prepareBtn = await waitUntil(() => {
+    const btn = host.querySelector(".zp-sp-focus-card .zp-cta");
+    return btn instanceof HTMLButtonElement && !btn.disabled ? btn : null;
+  });
+  prepareBtn.click();
+
+  const notice = await waitUntil(() => {
+    const el = host.querySelector('[role="status"].zp-sp-notice');
+    return el?.textContent?.includes("Check the existing X draft") ? el.textContent : null;
+  });
+  assert.equal(notice, "Check the existing X draft before starting another delivery.");
+  assert.deepEqual(startedDraftIds, [handedOffDraft.id]);
+});
+
+for (const withheld of ["GET_CACHED_CITY", "GET_DELIVERIES"] as const) {
+  test("SidePanelApp recovers from a stalled " + withheld + " without sending a draft", async (t) => {
+    const city = buildDemoCityBundle();
+    const requests: string[] = [];
+    const late: Array<() => void> = [];
+    let blocked = true;
+    const { host } = await mountPanel(t, (req, cb) => {
+      requests.push(req.type);
+      const response: ExtensionResponse = req.type === "GET_CACHED_CITY" ? {
+        ok: true, connected: true, session: city.session, entities: city.entities, events: [],
+        drafts: [{ id: "essay", title: blocked ? "Previous essay" : "Current essay", format: "article",
+          lead: "", plainText: "Text", mediaCount: 0, updatedAt: 1 }], posted: [], materials: [], handoff: null,
+      } : { ok: true, runs: [] };
+      if (blocked && req.type === withheld) late.push(() => cb?.(response));
+      else cb?.(response);
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await flushPanel();
+      assert.equal(late.length, 1);
+      t.mock.timers.tick(5100);
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("online"));
+      await flushPanel();
+      assert.equal(late.length, 1, "polls must not supersede a slow read");
+      t.mock.timers.tick(7000);
+      await flushPanel();
+      const retry = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent === "Retry");
+      assert.ok(retry, host.textContent ?? "");
+      assert.ok(host.querySelector("[hidden][inert] .zp-sp-focus-card"));
+      blocked = false;
+      retry.click();
+      await flushPanel();
+      assert.match(host.textContent ?? "", /Current essay/);
+      late.shift()?.();
+      await flushPanel();
+      assert.doesNotMatch(host.textContent ?? "", /Previous essay|Retry|Loading…/);
+      assert.deepEqual(requests.sort(), ["GET_CACHED_CITY", "GET_CACHED_CITY", "GET_DELIVERIES", "GET_DELIVERIES"]);
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
+
+test("SidePanelApp blocks a stale draft during read failures and restores the selection after recovery", async (t) => {
+  const city = buildDemoCityBundle();
+  const requests: string[] = [];
+  let fail = "";
+  const { host } = await mountPanel(t, (req, cb) => {
+    requests.push(req.type);
+    if (fail === req.type) cb?.({ ok: false, error: "Read failed" });
+    else if (req.type === "GET_CACHED_CITY") cb?.({
+      ok: true, connected: true, session: city.session, entities: city.entities, events: [],
+      drafts: ["First", "Second"].map((title) => ({ id: title, title, format: "article", lead: "",
+        plainText: "Text", mediaCount: 0, updatedAt: 1 })), posted: [], materials: [], handoff: null,
+    });
+    else cb?.({ ok: true, runs: [] });
+  });
+  await flushPanel();
+  const select = host.querySelector("select");
+  assert.ok(select);
+  select.value = "Second";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await flushPanel();
+  for (const missing of ["GET_DELIVERIES", "GET_CACHED_CITY"]) {
+    fail = missing;
+    window.dispatchEvent(new Event("online"));
+    await flushPanel();
+    assert.ok(select.closest("[hidden][inert]"));
+    const retry = host.querySelector(".zp-sp-retry button");
+    assert.ok(retry instanceof HTMLButtonElement);
+    fail = "";
+    retry.click();
+    await flushPanel();
+    assert.equal(host.querySelector(".zp-sp-retry"), null);
+    assert.equal(select.closest("[hidden]"), null);
+    assert.equal(host.querySelector("select")?.value, "Second");
+  }
+  assert.deepEqual([...new Set(requests)].sort(), ["GET_CACHED_CITY", "GET_DELIVERIES"]);
+});
+
+test("the linked original is announced by account and number, including after a read retry", async (t) => {
+  const city = buildDemoCityBundle();
+  const session = { ...city.session, activeEntityId: "me", activeEntityKind: "me" as const };
+  const account = { owner: "me" as const, platform: "x" as const, handle: "alice" };
+  const lock = { ...account, account: "local-alice", lang: "en", draftId: "english", updatedAt: 10 };
+  const draft: CityDraftSummary = {
+    id: "english", entityId: "me", owner: "me", format: "article", workKind: "recap",
+    lang: "en", title: "A table", lead: "Intro", plainText: "One empty seat.", mediaCount: 0, updatedAt: 10,
+    articleBlocks: [{ kind: "paragraph", text: "One empty seat." }],
+    targetEditions: [lock], editionIds: ["english"],
+  };
+  let online = true;
+  const { host } = await mountPanel(t, (req, cb) => {
+    if (!online) cb?.({ ok: false, error: "Busy" });
+    else if (req.type === "GET_CACHED_CITY") cb?.({
+      ok: true, connected: true, session, entities: [], events: [], drafts: [draft], posted: [], materials: [], handoff: null,
+      schedulableAccounts: [{ ...account, id: "local-alice", name: "alice", entityIds: ["me"] }],
+    });
+    else if (req.type === "GET_DELIVERIES") cb?.({ ok: true, runs: [] });
+    else assert.fail("Linking an existing article must never start delivery.");
+  });
+  const url = "https://x.com/compose/articles/edit/9000";
+  let match = true;
+  Object.assign(chrome, {
+    tabs: { getCurrent: async () => undefined, query: async () => [{ id: 4, active: true, url }] },
+    scripting: { executeScript: async () => match ? [{ result: { ok: true, originalTitle: "Original title",
+      original: { url, signature: "a".repeat(64) } } }] : [] },
+  });
+  saveConnectedAccounts([{ id: "local-alice", entityId: "me", familyId: "x", defaultChannel: "x-article",
+    handle: "alice", displayName: "alice", kind: "primary", addedAt: 1 }]);
+  await flushPanel();
+  const link = host.querySelector(".zp-original");
+  assert.ok(link instanceof HTMLButtonElement, host.textContent ?? "");
+  link.click();
+  await flushPanel();
+  const announcement = link.getAttribute("aria-label") ?? "";
+  assert.match(announcement, /alice/);
+  assert.match(announcement, /Original title · #9000/);
+  online = false;
+  window.dispatchEvent(new Event("online"));
+  await flushPanel();
+  assert.ok(link.closest("[inert]"));
+  online = true;
+  const retry = host.querySelector(".zp-sp-retry button");
+  assert.ok(retry instanceof HTMLButtonElement);
+  retry.click();
+  await flushPanel();
+  assert.equal(host.querySelector(".zp-original")?.getAttribute("aria-label"), announcement);
+  match = false;
+  link.click();
+  await flushPanel();
+  assert.doesNotMatch(link.textContent ?? "", /✓/);
+  assert.doesNotMatch(link.getAttribute("aria-label") ?? "", /#9000/);
+  assert.ok(host.querySelector(".zp-locked .zp-cta:disabled"));
 });
