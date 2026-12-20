@@ -1,4 +1,4 @@
-import type { ChannelId } from "../contracts/composer.ts";
+import type { ChannelId, CityWorkKind } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import {
   DEFAULT_FAMILY_FORMATS,
@@ -43,6 +43,31 @@ export interface ConnectedChannelAccount {
 
 export function accountOverrideKey(account: ConnectedChannelAccount): string {
   return JSON.stringify([account.id, account.defaultChannel, account.handle.toLowerCase(), account.subtarget]);
+}
+
+export function isXFamilyChannel(channel: ChannelId): boolean {
+  return channel === "x" || channel === "x-long" || channel === "x-article";
+}
+
+export function resolveEffectiveAccountChannel(
+  account: Pick<ConnectedChannelAccount, "familyId" | "defaultChannel">,
+  workKind?: CityWorkKind,
+): ChannelId {
+  if (
+    workKind === "recap" &&
+    (account.familyId === "x" || isXFamilyChannel(account.defaultChannel))
+  ) {
+    return "x-article";
+  }
+  return account.defaultChannel;
+}
+
+export function coerceAccountForWorkKind(
+  account: ConnectedChannelAccount,
+  workKind?: CityWorkKind,
+): ConnectedChannelAccount {
+  const nextChannel = resolveEffectiveAccountChannel(account, workKind);
+  return nextChannel === account.defaultChannel ? account : { ...account, defaultChannel: nextChannel };
 }
 
 export interface ConnectedAccountSummary {

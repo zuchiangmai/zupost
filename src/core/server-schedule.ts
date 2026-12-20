@@ -17,7 +17,7 @@ import type {
 import { fileToBase64, resolveAssetToFile } from "./asset-resolver.ts";
 import type { ConnectedChannelAccount } from "./channel-accounts.ts";
 import { normalizeHandle, X_HANDLE } from "./channel-settings.ts";
-import { resolveDeliveryForChannel } from "./format-engine.ts";
+import { resolveDeliveryForChannel, resolveWorkCityKind } from "./format-engine.ts";
 
 export function channelToSchedulablePlatform(channel: ChannelId): CitySchedulablePlatform | undefined {
   if (channel === "x" || channel === "x-long") return "x";
@@ -38,6 +38,7 @@ export function matchSchedulableTargets(
   selectedAccounts: readonly ConnectedChannelAccount[],
   schedulableAccounts: readonly CitySchedulableAccount[],
   activeEntityId: string,
+  workKind?: CityWorkKind,
 ): readonly MatchedSchedulableTarget[] {
   if (selectedAccounts.length === 0 || schedulableAccounts.length === 0) return [];
   if (activeEntityId.startsWith("local-entity:")) return [];
@@ -46,6 +47,7 @@ export function matchSchedulableTargets(
 
   for (const selected of selectedAccounts) {
     const platform = channelToSchedulablePlatform(selected.defaultChannel);
+    if (workKind === "recap" && (selected.familyId === "x" || platform === "x")) continue;
     if (!platform || (platform === "x" && !X_HANDLE.test(selected.handle.trim()))) continue;
     const wantedHandle = normalizeHandle(selected.handle).toLowerCase();
     const candidates = schedulableAccounts.filter((item) =>
@@ -115,11 +117,21 @@ interface ScheduleInput {
 }
 
 export async function buildServerScheduleRequests(input: ScheduleInput): Promise<readonly ServerScheduleRequest[]> {
+  const effectiveWorkKind = input.workKind ?? resolveWorkCityKind(input.work);
+  const eligibleMatched =
+    effectiveWorkKind === "recap"
+      ? input.matched.filter(
+          (item) =>
+            item.target.platform !== "x" &&
+            item.cityAccount.platform !== "x" &&
+            item.account.familyId !== "x",
+        )
+      : input.matched;
   const batches = new Map<string, {
     matched: MatchedSchedulableTarget[];
     overrides: ScheduleInput["overrides"];
   }>();
-  for (const item of input.matched) {
+  for (const item of eligibleMatched) {
     const { id, defaultChannel, subtarget } = item.account;
     const override = input.overrides[id] ?? input.overrides[defaultChannel];
     const key = JSON.stringify([defaultChannel, subtarget, override ? id : null]);

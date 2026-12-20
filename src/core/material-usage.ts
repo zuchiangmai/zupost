@@ -3,6 +3,7 @@ import type {
   CityDraftSummary,
   CityMaterialItem,
   CityPostedNote,
+  CityWorkKind,
 } from "../contracts/composer.ts";
 
 export interface PlatformFormatOption {
@@ -186,6 +187,16 @@ export const PLATFORM_FAMILIES: readonly PlatformFamily[] = [
 export const ALL_PROBE_CHANNELS: readonly ChannelId[] = PLATFORM_FAMILIES.flatMap((f) =>
   f.formats.map((fmt) => fmt.channel),
 );
+
+export function resolveFamilyFormatsForWorkKind(
+  family: PlatformFamily,
+  workKind?: CityWorkKind,
+): readonly PlatformFormatOption[] {
+  if (workKind === "recap" && family.id === "x") {
+    return family.formats.filter((fmt) => fmt.channel === "x-article");
+  }
+  return family.formats;
+}
 
 const MEDIA_EXT_PATTERN =
   /\.(?:jpe?g|png|webp|heic|heif|avif|tiff?|bmp|raw|cr2|cr3|nef|arw|dng|gif|mp4|mov|m4v|webm|m4a|mp3|wav|ogg|aac|pdf)$/i;

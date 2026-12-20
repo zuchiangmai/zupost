@@ -3,6 +3,7 @@ import type { CityDraftSummary, CityIdentitySession, DeliveryTarget } from "../c
 import type { ActiveDeliveryRun, DeliveryTargetRef, ExtensionRequest } from "../contracts/messages.ts";
 import { oldArticleQueue } from "../core/x-draft-history.ts";
 import {
+  coerceAccountForWorkKind,
   type ConnectedChannelAccount,
   filterConnectedAccountsForEntity,
   loadConnectedAccounts,
@@ -197,9 +198,13 @@ export function SidePanelApp(): ReactNode {
     if (!quickDraft || top.some((d) => d.id === quickDraft.id)) return top;
     return [quickDraft, ...importableDrafts.slice(0, 14)];
   }, [importableDrafts, quickDraft]);
+  const quickEntityAccounts = useMemo(
+    () => entityAccounts.map((acc) => coerceAccountForWorkKind(acc, quickDraft?.workKind)),
+    [entityAccounts, quickDraft?.workKind],
+  );
   const pickedQuickAccounts = useMemo(
-    () => entityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
-    [entityAccounts, selectedAccountIds],
+    () => quickEntityAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
+    [quickEntityAccounts, selectedAccountIds],
   );
   const userToggledAccounts = useRef(false);
   const prevEntityAccountCount = useRef<number>(entityAccounts.length);
@@ -748,7 +753,7 @@ export function SidePanelApp(): ReactNode {
             </>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {entityAccounts.map((acc) => {
+              {quickEntityAccounts.map((acc) => {
                 const checked = selectedAccountIds.includes(acc.id);
                 return (
                   <label

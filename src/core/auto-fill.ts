@@ -112,6 +112,7 @@ export function automaticJob(
     automatic: { rule: rule.id, tab },
     work: {
       kind: "article",
+      ...(draft.workKind ? { workKind: draft.workKind } : {}),
       title: draft.title,
       lead: draft.lead,
       plainText: draft.plainText,

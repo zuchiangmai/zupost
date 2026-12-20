@@ -381,11 +381,28 @@ async function prepareArticleInjectPayload(
   if (delivery.kind !== "article") {
     throw new Error("This channel requires an article manuscript.");
   }
-  const total = (delivery.cover ? 1 : 0) + delivery.inlineFigures.length;
+  const substackHeroCover = channel === "substack" ? delivery.cover : undefined;
+  const firstInline = delivery.inlineFigures[0];
+  const hasBodyText = Boolean(delivery.cleanHtml.trim());
+  const substackCoverAlreadyLeading = Boolean(
+    substackHeroCover &&
+      firstInline &&
+      (!hasBodyText || firstInline.blockIndex < 0) &&
+      firstInline.asset.cid === substackHeroCover.cid,
+  );
+  const anchored =
+    substackHeroCover && !substackCoverAlreadyLeading
+      ? buildAnchoredArticleHtml(delivery.cleanHtml, [
+          { blockIndex: -1, asset: substackHeroCover },
+          ...delivery.orderedFigures,
+        ])
+      : { anchoredHtml: delivery.anchoredHtml, placements: delivery.inlineFigures };
+  const dedicatedCover = channel === "substack" ? undefined : delivery.cover;
+  const total = (dedicatedCover ? 1 : 0) + anchored.placements.length;
   let uploaded = 0;
   let cover: SerializedFileTransfer | undefined;
-  if (delivery.cover) {
-    cover = await serializeFileForPage(await ctx.resolveAsset(delivery.cover, preferredAspect));
+  if (dedicatedCover) {
+    cover = await serializeFileForPage(await ctx.resolveAsset(dedicatedCover, preferredAspect));
     uploaded += 1;
     ctx.reportProgress(uploaded, total);
   }
@@ -395,7 +412,7 @@ async function prepareArticleInjectPayload(
     readonly caption?: string;
     readonly file: SerializedFileTransfer;
   }> = [];
-  for (const fig of delivery.inlineFigures) {
+  for (const fig of anchored.placements) {
     const file = await serializeFileForPage(await ctx.resolveAsset(fig.asset, preferredAspect));
     inlineFigures.push({
       blockIndex: fig.blockIndex,
@@ -407,7 +424,7 @@ async function prepareArticleInjectPayload(
     ctx.reportProgress(uploaded, total);
   }
   const reverseFigures = [...inlineFigures].reverse();
-  let anchoredWithCaptions = delivery.anchoredHtml;
+  let anchoredWithCaptions = anchored.anchoredHtml;
   for (const fig of inlineFigures) {
     const cap = fig.caption?.trim();
     if (cap) {

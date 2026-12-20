@@ -13,10 +13,11 @@ import type {
 import type { ActiveDeliveryRun, ChannelSessionInfo, DeliveryTargetRef } from "../contracts/messages.ts";
 import { currentTarget, familyOfChannel, isRunFinished, isTargetDone } from "../core/delivery-run.ts";
 import { previewDelivery } from "../core/preflight.ts";
-import { editThreadSegments, THREAD_SEPARATOR } from "../core/format-engine.ts";
+import { editThreadSegments, resolveWorkCityKind, THREAD_SEPARATOR } from "../core/format-engine.ts";
 import { buildTargetClipboardParts } from "../core/rich-clipboard.ts";
 import {
   accountOverrideKey,
+  coerceAccountForWorkKind,
   type ConnectedChannelAccount,
   summarizeConnectedAccount,
 } from "../core/channel-accounts.ts";
@@ -30,6 +31,7 @@ import {
   PLATFORM_FAMILIES,
   type PlatformFamily,
   type PlatformFormatOption,
+  resolveFamilyFormatsForWorkKind,
 } from "../core/material-usage.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { DraftRule } from "./DraftRule.tsx";
@@ -168,12 +170,17 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
     return `${nextHour.getFullYear()}-${pad(nextHour.getMonth() + 1)}-${pad(nextHour.getDate())}T${pad(nextHour.getHours())}:${pad(nextHour.getMinutes())}`;
   });
 
+  const effectiveWorkKind = resolveWorkCityKind(work) ?? props.sourceDraft?.workKind;
+
   const accountEntries = useMemo(
     () =>
       connectedAccounts
-        .map((account) => {
-          const family = PLATFORM_FAMILIES.find((f) => f.id === account.familyId);
-          if (!family) return null;
+        .map((rawAccount) => {
+          const baseFamily = PLATFORM_FAMILIES.find((f) => f.id === rawAccount.familyId);
+          if (!baseFamily) return null;
+          const account = coerceAccountForWorkKind(rawAccount, effectiveWorkKind);
+          const formats = resolveFamilyFormatsForWorkKind(baseFamily, effectiveWorkKind);
+          const family: PlatformFamily = formats === baseFamily.formats ? baseFamily : { ...baseFamily, formats };
           return {
             account,
             family,
@@ -185,12 +192,15 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
           readonly family: PlatformFamily;
           readonly summary: ReturnType<typeof summarizeConnectedAccount>;
         } => Boolean(x)),
-    [connectedAccounts, sessions],
+    [connectedAccounts, effectiveWorkKind, sessions],
   );
 
   const selectedAccounts = useMemo(
-    () => connectedAccounts.filter((acc) => selectedAccountIds.includes(acc.id)),
-    [connectedAccounts, selectedAccountIds],
+    () =>
+      connectedAccounts
+        .filter((acc) => selectedAccountIds.includes(acc.id))
+        .map((acc) => coerceAccountForWorkKind(acc, effectiveWorkKind)),
+    [connectedAccounts, effectiveWorkKind, selectedAccountIds],
   );
 
   const primarySelected = selectedAccounts.some(
@@ -222,8 +232,8 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
   const runTarget = activeRun ? currentTarget(activeRun, pickedTarget) : undefined;
 
   const preview = useMemo(
-    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride) : undefined,
-    [focusAdapter, focusOverride, work],
+    () => focusAdapter ? previewDelivery(work, focusAdapter, focusOverride, effectiveWorkKind) : undefined,
+    [effectiveWorkKind, focusAdapter, focusOverride, work],
   );
   const resolvedPreview = preview?.delivery;
   const previewIssue = preview?.issues[0];
@@ -582,7 +592,7 @@ export function DistributeStudio(props: DistributeStudioProps): ReactNode {
                       >
                         {t("ch.openLogin")}
                       </button>
-                    ) : current.channel === "x-article" && /X Premium/i.test(curState.detail) ? (
+                    ) : current.channel === "x-article" && effectiveWorkKind !== "recap" && /X Premium/i.test(curState.detail) ? (
                       <button
                         type="button"
                         className="zp-cta"

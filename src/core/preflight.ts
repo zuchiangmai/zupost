@@ -1,6 +1,7 @@
 import type {
   ChannelId,
   ChannelOverride,
+  CityWorkKind,
   PublishWork,
   ComposerAdapter,
   DeliveryTarget,
@@ -10,7 +11,7 @@ import type {
 } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import { X_HANDLE } from "./channel-settings.ts";
-import { buildCarouselPayload, resolveDeliveryForChannel } from "./format-engine.ts";
+import { buildCarouselPayload, resolveDeliveryForChannel, resolveWorkCityKind } from "./format-engine.ts";
 
 function normalizeHandle(raw: string | undefined): string {
   return (raw ?? "").trim().replace(/^@/, "").toLowerCase();
@@ -63,7 +64,7 @@ export function runChannelPreflight(input: {
   if (adapter.switchAccount && target && !X_HANDLE.test(target.expectedHandle?.trim() ?? "")) {
     issues.push({ channel, code: "missing-account", message: "Choose a valid X account before preparing a draft." });
   }
-  issues.push(...previewDelivery(job.work, adapter, override).issues);
+  issues.push(...previewDelivery(job.work, adapter, override, job.workKind).issues);
 
   for (const hook of hooks) {
     if (hook.appliesTo.includes(channel)) {
@@ -74,9 +75,22 @@ export function runChannelPreflight(input: {
   return issues;
 }
 
-export function previewDelivery(work: PublishWork, adapter: ComposerAdapter, override?: ChannelOverride) {
+export function previewDelivery(
+  work: PublishWork,
+  adapter: ComposerAdapter,
+  override?: ChannelOverride,
+  workKind?: CityWorkKind,
+) {
   const { channel } = adapter;
   const issues: PreflightIssue[] = [];
+  const effectiveWorkKind = workKind ?? resolveWorkCityKind(work);
+  if (effectiveWorkKind === "recap" && (channel === "x" || channel === "x-long")) {
+    issues.push({
+      channel,
+      code: "unsupported-format",
+      message: "Recaps publish on X as X Articles only.",
+    });
+  }
   const carousel = channel === "instagram" || channel === "linkedin";
   const longPost = channel === "x-long";
   const options = {

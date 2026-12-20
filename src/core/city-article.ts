@@ -254,18 +254,19 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
   let missingMedia = false;
   for (const block of blocks) {
     const text = renderMarkedInlineHtml(block.text ?? "", block.marks);
-    const citation = [block.cite, block.timeLabel].filter(Boolean).join(" · ");
     switch (block.kind) {
       case "heading": {
         const level = block.level === 1 || block.level === 3 ? block.level : 2;
         html.push("<h" + level + ">" + text + "</h" + level + ">");
         break;
       }
-      case "quote":
+      case "quote": {
+        const citation = (block.cite ?? "").trim();
         html.push("<blockquote><p>" + text + (citation ? " — " + escaped(citation) : "") + "</p></blockquote>");
         break;
+      }
       case "paragraph":
-        html.push("<p>" + text + (citation ? " — " + escaped(citation) : "") + "</p>");
+        html.push("<p>" + text + "</p>");
         break;
       case "divider":
         html.push("<hr>");
@@ -296,7 +297,7 @@ export function cityArticleContent(draft: CityDraftSummary, preferredLang?: stri
             cover = asset;
             continue;
           }
-          const caption = [block.caption?.trim(), citation].filter(Boolean).join(" · ");
+          const caption = (block.caption ?? "").trim();
           const attrs = {
             "data-cid": cid,
             "data-caption": caption,
