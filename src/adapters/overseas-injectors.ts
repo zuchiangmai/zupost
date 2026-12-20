@@ -264,6 +264,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     }>,
   ): Promise<void> {
     for (const item of ordered) {
+      if (!publicationMatches()) throw new Error("The publication changed.");
       const token = item.anchorToken;
       let matchedNode: Text | null = null;
       let tokenIdx = -1;
@@ -306,6 +307,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       const file = decodeFile(item.file);
       const fileDt = new DataTransferCtor();
       fileDt.items.add(file);
+      if (!publicationMatches()) throw new Error("The publication changed.");
       editor.dispatchEvent(
         new ClipboardEventCtor("paste", {
           bubbles: true,
@@ -325,6 +327,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       if (editor.querySelectorAll("img").length <= beforeImgs) {
         const dropDt = new DataTransferCtor();
         dropDt.items.add(file);
+        if (!publicationMatches()) throw new Error("The publication changed.");
         editor.dispatchEvent(new DragEventCtor("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
         let dropWaitedMs = 0;
         while (dropWaitedMs < 600) {
@@ -336,6 +339,9 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
         }
       }
 
+      if (!publicationMatches()) throw new Error("The publication changed.");
+      if (payload.automatic && editor.querySelectorAll("img").length <= beforeImgs)
+        throw new Error("Check the images in the Substack draft.");
       if (editor.querySelectorAll("img").length <= beforeImgs && sel && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
         range.deleteContents();
@@ -372,9 +378,17 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     editor.dispatchEvent(new EventCtor("change", { bubbles: true }));
   }
 
-  const publicationMatches = (): boolean => !payload.expectedPublication ||
-    (location.hostname.toLowerCase() === payload.expectedPublication.toLowerCase() + ".substack.com" &&
-      /^\/publish\/post(?:\/|$)/.test(location.pathname));
+  let draftId: string | undefined;
+  const publicationMatches = (): boolean => {
+    const publication = payload.expectedPublication?.toLowerCase();
+    if (!publication) return !payload.automatic;
+    if (payload.automatic) {
+      const path = /^\/publish\/post(?:\/(\d+))?\/?$/.exec(location.pathname);
+      if (!path || publication !== payload.expectedHandle?.toLowerCase() || (draftId && path[1] !== draftId)) return false;
+      draftId ??= path[1];
+    }
+    return location.origin === "https://" + publication + ".substack.com" && /^\/publish\/post(?:\/|$)/.test(location.pathname);
+  };
   const wrongPublication = (): InjectResult => ({
     ok: false, code: "account-mismatch", draftUrl: location.href, detail: "Open the selected publication in Substack and retry.",
   });
@@ -384,6 +398,17 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     const titleEl = await waitForSelector("textarea#post-title, textarea[placeholder*='Title']");
     await sleep(300);
     if (!publicationMatches()) return wrongPublication();
+    const editor = await waitForSelector('.ProseMirror[contenteditable="true"], div[contenteditable="true"]');
+    if (!(editor instanceof HTMLElement)) {
+      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Substack editor." };
+    }
+    if (!publicationMatches()) return wrongPublication();
+    const subtitleEl = document.querySelector("textarea#post-subtitle, textarea[placeholder*='subtitle' i]");
+    if (payload.automatic && (
+      !(titleEl instanceof HTMLTextAreaElement) || !titleEl.isConnected || titleEl.value || titleEl.readOnly || titleEl.disabled ||
+      (subtitleEl instanceof HTMLTextAreaElement && subtitleEl.value) ||
+      editor.textContent?.trim() || editor.querySelector("img, video, audio, iframe, figure, [data-node-view-wrapper]")
+    )) return { ok: false, draftUrl: location.href, code: "dom-changed", detail: "Use an empty Substack draft." };
     if (titleEl instanceof HTMLTextAreaElement) {
       titleEl.value = payload.title;
       titleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
@@ -392,7 +417,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
 
     let fallbackSubtitle = payload.subtitle || payload.lead;
     if (fallbackSubtitle) {
-      const subtitleEl = document.querySelector("textarea#post-subtitle, textarea[placeholder*='subtitle' i]");
+      if (!publicationMatches()) return wrongPublication();
       if (subtitleEl instanceof HTMLTextAreaElement) {
         subtitleEl.value = fallbackSubtitle;
         subtitleEl.dispatchEvent(new EventCtor("input", { bubbles: true }));
@@ -401,10 +426,6 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       }
     }
 
-    const editor = await waitForSelector('.ProseMirror[contenteditable="true"], div[contenteditable="true"]');
-    if (!(editor instanceof HTMLElement)) {
-      return { ok: false, draftUrl: location.href, detail: "Couldn’t find the Substack editor." };
-    }
     if (!publicationMatches()) return wrongPublication();
     editor.focus();
     const rawInline = payload.inlineFigures ?? [...payload.reverseFigures].reverse();
@@ -446,6 +467,7 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
       cancelable: true,
       clipboardData: dt,
     });
+    if (!publicationMatches()) return wrongPublication();
     const before = editor.textContent;
     editor.dispatchEvent(pasteEvent);
     await sleep(160);
@@ -456,6 +478,25 @@ export async function injectSubstackArticleMainWorld(payload: ArticleInjectPaylo
     await pasteInlineFigures(editor, orderedFigures);
     if (!publicationMatches()) return wrongPublication();
 
+    if (payload.automatic) {
+      const normalize = (text: string) => text.replace(/[\s\u200b\ufeff]+/g, "");
+      const template = document.createElement("template");
+      template.innerHTML = htmlBody;
+      let expected = template.content.textContent ?? "";
+      for (const fig of orderedFigures) if (fig.anchorToken) expected = expected.replaceAll(fig.anchorToken, "");
+      for (let i = 0; i < 30 && !/^\/publish\/post\/\d+\/?$/.test(location.pathname); i++) {
+        if (!publicationMatches()) return wrongPublication();
+        await sleep(100);
+      }
+      if (!publicationMatches()) return wrongPublication();
+      if (!(titleEl instanceof HTMLTextAreaElement) || !titleEl.isConnected || titleEl.value !== payload.title ||
+        (subtitleEl instanceof HTMLTextAreaElement && !fallbackSubtitle && subtitleEl.value !== (payload.subtitle || payload.lead || "")) ||
+        !editor.isConnected || !normalize(expected) || normalize(editor.textContent ?? "") !== normalize(expected) ||
+        editor.querySelectorAll("img").length < orderedFigures.length || !/^\/publish\/post\/\d+\/?$/.test(location.pathname)) {
+        return { ok: false, draftUrl: location.href, code: "save-pending", detail: "Check the saved Substack draft." };
+      }
+      return { ok: true, draftUrl: location.href, activeHandle: location.hostname.split(".")[0] ?? "" };
+    }
     return { ok: true, draftUrl: location.href };
   } catch (err) {
     return {

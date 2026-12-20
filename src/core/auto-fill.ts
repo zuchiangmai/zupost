@@ -1,8 +1,9 @@
 import type { CityDraftSummary, CityIdentitySession, DeliveryTarget, PublishJob } from "../contracts/composer.ts";
-import type { ChannelSessionInfo } from "../contracts/messages.ts";
+import type { ActiveDeliveryRun, ChannelSessionInfo } from "../contracts/messages.ts";
 import { normalizeChannelHandle } from "./channel-settings.ts";
 import { cityScopeKey } from "./city-scope.ts";
 import { cityArticleContent } from "./city-article.ts";
+import { isRecord } from "./city-bridge-parser.ts";
 import { extractInlineFiguresFromHtml } from "./article-figures.ts";
 
 export interface FillRule {
@@ -15,19 +16,59 @@ export interface FillRule {
   readonly target: DeliveryTarget;
 }
 
-export const ruleKey = (scope: string) => "zupost_auto_fill_v1:" + scope;
+const channels = ["x-article", "medium", "substack"] as const;
+export const ruleKey = (scope: string, channel?: string) =>
+  channel ? "zupost_auto_fill_v2:" + scope + ":" + channel : "zupost_auto_fill_v1:" + scope;
+
+export const ruleKeys = (scope: string) => [...channels.map((ch) => ruleKey(scope, ch)), ruleKey(scope)];
+
+function validTarget(target: unknown): target is DeliveryTarget {
+  if (!isRecord(target) || typeof target.id !== "string" || !target.id ||
+    typeof target.expectedHandle !== "string" || !target.expectedHandle.trim() ||
+    target.edition !== undefined || target.xDelegated !== undefined) return false;
+  if (target.channel === "substack") {
+    const pub = target.destinationSubtarget;
+    return typeof pub === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(pub) &&
+      pub !== "www" && target.expectedHandle.toLowerCase() === pub;
+  }
+  return (target.channel === "x-article" || target.channel === "medium") && target.destinationSubtarget === undefined;
+}
+
+export function fillRules(scope: string, storage: Readonly<Record<string, unknown>>) {
+  return ruleKeys(scope).flatMap((key) => {
+    const rule = storage[key];
+    if (!scope || !isRecord(rule) || rule.scope !== scope || typeof rule.id !== "string" || !rule.id ||
+      typeof rule.bot !== "string" || !rule.bot || typeof rule.source !== "string" || !rule.source ||
+      typeof rule.lang !== "string" || !rule.lang || typeof rule.after !== "number" || !Number.isSafeInteger(rule.after) ||
+      !validTarget(rule.target)) return [];
+    const { id, bot, source, lang, after, target } = rule;
+    if (key === ruleKey(scope) ? target.channel === "substack" : key !== ruleKey(scope, target.channel)) return [];
+    return [{ key, rule: { scope, id, bot, source, lang, after, target } }];
+  });
+}
+
+export async function readFillRules(scope: string) {
+  return fillRules(scope, await chrome.storage.local.get(ruleKeys(scope)));
+}
 
 export function matchesAccount(target: DeliveryTarget, session?: ChannelSessionInfo): boolean {
   const handle = normalizeChannelHandle(target.channel, target.expectedHandle).toLowerCase();
   return Boolean(
-    (target.channel === "x-article" || target.channel === "medium") &&
-      handle &&
-      !target.destinationSubtarget &&
+    validTarget(target) && handle &&
       session?.channel === target.channel &&
       session.signedIn &&
       session.permissionGranted &&
       normalizeChannelHandle(target.channel, session.activeHandle).toLowerCase() === handle,
   );
+}
+
+export function canQueueFill(runs: readonly ActiveDeliveryRun[], job: PublishJob): boolean {
+  const target = job.targets[0];
+  if (!target || job.targets.length !== 1 || !job.automatic) return false;
+  return !runs.some(({ job: prior }) =>
+    prior.draftId === job.draftId && prior.cityHost === job.cityHost && prior.cityDid === job.cityDid &&
+    prior.authorDid === job.authorDid && (!prior.automatic || prior.contentCid !== job.contentCid ||
+      prior.targets.some((t) => t.channel === target.channel)));
 }
 
 export function automaticJob(
@@ -41,6 +82,7 @@ export function automaticJob(
   if (
     !scope ||
     rule.scope !== scope ||
+    !validTarget(rule.target) ||
     !proof ||
     proof.bot !== rule.bot ||
     proof.source !== rule.source ||
@@ -49,6 +91,8 @@ export function automaticJob(
     !draft.eventId ||
     !draft.fromRefs?.length ||
     draft.format !== "article" ||
+    draft.targets?.length ||
+    draft.targetEditions?.length ||
     draft.owner !== "me" ||
     draft.entityId !== "me:" + session.viewerDid ||
     !draft.title.trim() ||
@@ -114,6 +158,7 @@ export function automaticJob(
       kind: "article",
       ...(draft.workKind ? { workKind: draft.workKind } : {}),
       title: draft.title,
+      ...(draft.subtitle ? { subtitle: draft.subtitle } : {}),
       lead: draft.lead,
       plainText: draft.plainText,
       links: [],

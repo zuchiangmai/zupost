@@ -1,4 +1,4 @@
-import { ruleKey } from "../core/auto-fill.ts";
+import { readFillRules } from "../core/auto-fill.ts";
 import { useOfficialDrafts } from "./useOfficialDrafts.ts";
 import { articleAccounts, isPolDraftRow } from "../core/x-draft-accounts.ts";
 import type { Editor } from "@tiptap/react";
@@ -677,11 +677,10 @@ export function StudioApp(): ReactNode {
   const revokeFill = useCallback(
     (id: string) => {
       if (!currentScope || typeof chrome === "undefined" || !chrome.storage?.local) return;
-      const key = ruleKey(currentScope);
-      void chrome.storage.local
-        .get(key)
-        .then((data) => {
-          if (data[key]?.target?.id === id) return chrome.storage.local.remove(key);
+      void readFillRules(currentScope)
+        .then((entries) => {
+          const keys = entries.filter(({ rule }) => rule.target.id === id).map(({ key }) => key);
+          if (keys.length) return chrome.storage.local.remove(keys);
         })
         .catch(() => {});
     },

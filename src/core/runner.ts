@@ -24,7 +24,7 @@ import {
   runXAccountMenuMainWorld,
 } from "../adapters/overseas-injectors.ts";
 import { AdapterStopError, getComposerAdapter, verifySavedXArticle } from "../adapters/registry.ts";
-import { matchesAccount } from "./auto-fill.ts";
+import { canQueueFill, matchesAccount } from "./auto-fill.ts";
 import { resolveAssetToFile } from "./asset-resolver.ts";
 import { hasChannelHostPermissions } from "./channel-permissions.ts";
 import { FAMILY_LOGIN_URLS, FAMILY_SWITCH_URLS, normalizeChannelHandle, X_HANDLE } from "./channel-settings.ts";
@@ -549,7 +549,7 @@ export class SequentialRunner {
         target.channel === "x-article" && inspectPastArticles(this.runs, scope, job, target.expectedHandle ?? "").blocked
       )) throw new Error("Check the existing X draft before starting another delivery.");
     }
-    if (job.automatic && this.runs.some((run) => run.job.draftId === job.draftId)) return this.runs;
+    if (job.automatic && !canQueueFill(this.runs, job)) return this.runs;
     const queued = enqueueJob(this.runs, job, Date.now());
     if (this.activeTask) {
       const { ref } = this.activeTask;

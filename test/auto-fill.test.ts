@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { automaticJob, matchesAccount, serializedFills, type FillRule } from "../src/core/auto-fill.ts";
+import { automaticJob, canQueueFill, fillRules, matchesAccount, ruleKey, serializedFills, type FillRule } from "../src/core/auto-fill.ts";
 import { parseDraft } from "../src/core/city-bridge-parser.ts";
 import { cityScopeKey } from "../src/core/city-scope.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
@@ -206,3 +206,126 @@ for (const failure of ["stale", "account", "offline", "switched", "none"]) {
     }
   });
 }
+
+test("a Recap can prepare separate editions for authorized platforms without replacing a pending editor", async () => {
+  const substack = {
+    id: "newsletter", channel: "substack" as const, expectedHandle: "weekly", destinationSubtarget: "weekly",
+  };
+  const observed = { channel: "substack", activeHandle: "weekly", signedIn: true, permissionGranted: true };
+  assert.equal(matchesAccount(substack, observed), true);
+  assert.equal(matchesAccount({ ...substack, destinationSubtarget: "other" }, observed), false);
+  assert.equal(matchesAccount({ ...substack, expectedHandle: "other" }, observed), false);
+  assert.equal(matchesAccount({ ...substack, xDelegated: true }, observed), false);
+  const second = automaticJob(session, { ...rule, id: "publication", target: substack }, source, 3);
+  assert.ok(second);
+  const edition = automaticJob(session, { ...rule, target: substack }, { ...source, subtitle: "A field report" }, 3);
+  assert.ok(edition && edition.work.kind === "article");
+  assert.equal(edition.work.subtitle, "A field report");
+  assert.equal(edition.work.lead, source.lead);
+  const configured = { platform: "substack", owner: "me" as const, account: "a-different-account" };
+  assert.equal(automaticJob(session, rule, { ...source, targets: [configured] }, 3), undefined);
+  assert.equal(automaticJob(session, rule, {
+    ...source, targetEditions: [{ ...configured, draftId: source.id, lang: "en", updatedAt: source.updatedAt }],
+  }, 3), undefined);
+  assert.equal(automaticJob(session, { ...rule, target: { ...substack, destinationSubtarget: "other" } }, source, 3), undefined);
+  const first = example();
+  assert.notEqual(first.jobId, second.jobId);
+  const runs = await import("../src/core/delivery-run.ts");
+  const initial = runs.enqueueJob([], first, 1);
+  assert.equal(canQueueFill(initial.runs, first), false);
+  assert.equal(canQueueFill(initial.runs, { ...second, contentCid: "changed" }), false);
+  assert.equal(canQueueFill(initial.runs, second), true);
+  const paired = runs.enqueueJob(initial.runs, second, 2);
+  assert.equal(canQueueFill(paired.runs, second), false);
+  assert.deepEqual(paired.runs.map((run) => run.job.jobId), [first.jobId, second.jobId]);
+  assert.equal(paired.runs[0]?.states.target?.state, "queued");
+  assert.equal(paired.runs[1]?.states.newsletter?.state, "queued");
+  assert.deepEqual(paired.staleTabIds, []);
+});
+
+test("fill permissions are isolated by city, channel and publication and may be revoked separately", () => {
+  const grant = {
+    ...rule, id: "newsletter",
+    target: { id: "publication", channel: "substack", expectedHandle: "weekly", destinationSubtarget: "weekly" },
+  };
+  const x = { ...rule, id: "x", target: { id: "x", channel: "x-article", expectedHandle: "reader" } };
+  const key = ruleKey(rule.scope, "substack");
+  const saved = { [ruleKey(rule.scope)]: rule, [ruleKey(rule.scope, "x-article")]: x, [key]: grant };
+  assert.deepEqual(fillRules(rule.scope, saved).map(({ rule }) => rule.id).sort(), [rule.id, grant.id, x.id].sort());
+  assert.deepEqual(fillRules("elsewhere", saved), []);
+  for (const item of [
+    undefined, null, { ...grant, scope: "elsewhere" }, { ...grant, target: x.target },
+    { ...grant, target: { ...grant.target, destinationSubtarget: "other" } },
+    { ...grant, target: { ...grant.target, edition: {} } },
+    { ...grant, target: { ...grant.target, xDelegated: true } },
+  ]) {
+    assert.deepEqual(fillRules(rule.scope, { ...saved, [key]: item }).map((entry) => entry.rule.id).sort(), [rule.id, x.id].sort());
+  }
+  assert.deepEqual(fillRules(rule.scope, { [ruleKey(rule.scope)]: grant }), []);
+});
+
+test("the delivery runner queues both approved channels, checks each account again and never submits", async () => {
+  const substack = automaticJob(session, { ...rule, id: "publication", target: {
+    id: "newsletter", channel: "substack", expectedHandle: "weekly", destinationSubtarget: "weekly",
+  } }, source, 3);
+  assert.ok(substack);
+  const tabs = new Map<number, {id: number; url: string; status: string}>();
+  const checked: string[] = [];
+  const filled: string[] = [];
+  let receipts = 0;
+  const api = {
+    tabs: {
+      create: async ({url}: {url: string}) => {
+        const tab = {id: tabs.size + 1, url, status: "complete"};
+        tabs.set(tab.id, tab);
+        return tab;
+      },
+      group: async () => 1,
+      get: async (id: number) => tabs.get(id),
+      query: async ({url}: {url: string[]}) =>
+        [...tabs.values()].filter((tab) => tab.url.includes("substack") === url.some((u) => u.includes("substack"))),
+      update: async (id: number) => tabs.get(id),
+      remove: async (id: number) => tabs.delete(id),
+      onUpdated: { addListener() {}, removeListener() {} },
+    },
+    tabGroups: { update: async () => {} },
+    cookies: { get: async () => ({value:"fixture"}) },
+    scripting: {
+      executeScript: async ({target, args}: {target: {tabId: number}; args?: Array<{expectedPublication?: string}>}) => {
+        const url = tabs.get(target.tabId)?.url ?? "";
+        const pub = url.includes("substack");
+        const handle = pub ? "weekly" : "alice";
+        if (!args?.length) return [{result: handle}];
+        if (pub) {
+          assert.equal(args[0]?.expectedPublication, "weekly");
+          assert.equal(url, "https://weekly.substack.com/publish/post");
+        }
+        filled.push(handle);
+        return [{result: {ok: true, activeHandle: handle, draftUrl: pub ? url + "/123" : url}}];
+      },
+    },
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", {configurable: true, value: api});
+  try {
+    const runner = new SequentialRunner({
+      stillCurrent: async (job) => { checked.push(job.automatic?.rule ?? ""); return true; },
+      onReceipt: async () => { receipts++; return {noteKey: "note", receiptCount: 1}; },
+    });
+    const work = { kind:"article" as const, title:"Story", plainText:"Morning", cleanHtml:"<p>Morning</p>", figures:[], links:[] };
+    await runner.start({ ...example(), work });
+    await runner.start({ ...substack, work });
+    await runner.start({ ...substack, work });
+    await runner.settled();
+    const runs = await runner.getRuns();
+    assert.equal(runs.length, 2);
+    assert.deepEqual(checked, ["grant","publication"]);
+    assert.deepEqual(filled, ["alice","weekly"]);
+    assert.equal(runs[0]?.states.target?.state, "draft-ready");
+    assert.equal(runs[1]?.states.newsletter?.state, "draft-ready");
+    assert.equal(receipts, 0);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis,"chrome", descriptor);
+    else Reflect.deleteProperty(globalThis,"chrome");
+  }
+});

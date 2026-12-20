@@ -457,7 +457,7 @@ async function prepareArticleInjectPayload(
     ...(ctx.job.automatic ? { automatic: true } : {}),
     title: delivery.title,
     ...(intro.field ? { subtitle: intro.field } : {}),
-    ...(ctx.target.edition && channel === "substack" && ctx.override?.destinationSubtarget
+    ...((ctx.target.edition || ctx.job.automatic) && channel === "substack" && ctx.override?.destinationSubtarget
       ? { expectedPublication: ctx.override.destinationSubtarget } : {}),
     htmlContent: intro.html + delivery.cleanHtml,
     ...(inlineFigures.length > 0 ? { anchoredHtml: intro.html + anchoredWithCaptions } : {}),

@@ -3,6 +3,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 import {
   injectMediumArticleMainWorld,
+  injectSubstackArticleMainWorld,
   injectXArticleMainWorld,
   injectXArticleMediaMainWorld,
   probePageActiveHandleMainWorld,
@@ -132,3 +133,43 @@ test("manual Medium fill tolerates an unavailable menu but rejects a verified di
     await win.happyDOM.close();
   }
 });
+
+for (const state of ["verified", "other", "title", "body", "partial", "redirect", "switched"]) {
+  test("automatic Substack checks publication and draft readback: " + state, async () => {
+    const publication = state === "other" ? "other" : "weekly";
+    const win = new Window({ url: "https://" + publication + ".substack.com/publish/post/123" });
+    try {
+      win.document.body.innerHTML =
+        '<textarea id="post-title"></textarea><div class="ProseMirror" contenteditable="true"></div>';
+      const editor = win.document.querySelector(".ProseMirror");
+      const title = win.document.querySelector("textarea");
+      assert.ok(editor && title);
+      if (state === "title") title.value = "Work in progress";
+      if (state === "body") editor.textContent = "Work in progress";
+      let pastes = 0;
+      editor.addEventListener("paste", (event) => {
+        event.preventDefault();
+        pastes++;
+        editor.textContent = state === "partial" ? "Private" : article.plainText;
+        if (state === "redirect") win.happyDOM.setURL("https://other.substack.com/publish/post/123");
+        if (state === "switched") win.happyDOM.setURL("https://weekly.substack.com/publish/post/222");
+      });
+      const result = await evaluateInPage(win, injectSubstackArticleMainWorld.toString(), [
+        { ...article, expectedHandle: "weekly", expectedPublication: "weekly" },
+      ]);
+      assert.ok(result && typeof result === "object" && "ok" in result);
+      assert.equal(result.ok, state === "verified");
+      if (state === "verified") {
+        assert.ok("activeHandle" in result && result.activeHandle === "weekly");
+        assert.ok("draftUrl" in result && result.draftUrl === win.location.href);
+      }
+      if (["title","body","other"].includes(state)) {
+        assert.equal(pastes, 0);
+        assert.equal(title.value, state === "title" ? "Work in progress" : "");
+        assert.equal(editor.textContent, state === "body" ? "Work in progress" : "");
+      }
+    } finally {
+      await win.happyDOM.close();
+    }
+  });
+}
