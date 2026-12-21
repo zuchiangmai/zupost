@@ -77,57 +77,35 @@ function normalizeInlineMarkType(raw: unknown): CityInlineMarkType | undefined {
   return undefined;
 }
 
-export function parseArticleMark(raw: unknown, maxTextLen?: number): CityArticleTextMark | null {
-  if (Array.isArray(raw)) {
-    const rawStart: unknown = raw[0];
-    const rawEnd: unknown = raw[1];
-    if (
-      typeof rawStart !== "number" ||
-      typeof rawEnd !== "number" ||
-      !Number.isSafeInteger(rawStart) ||
-      !Number.isSafeInteger(rawEnd) ||
-      rawStart < 0 ||
-      rawEnd <= rawStart
-    ) {
-      return null;
-    }
-    const end = maxTextLen !== undefined ? Math.min(rawEnd, maxTextLen) : rawEnd;
-    if (end <= rawStart) return null;
-    const explicitType = raw.length >= 3 ? normalizeInlineMarkType(raw[2]) : "bold";
-    if (!explicitType) return null;
-    if (explicitType === "link") {
-      const href = safeMarkHref(raw[3]);
-      if (!href) return null;
-      return { start: rawStart, end, type: "link", href };
-    }
-    return { start: rawStart, end, type: explicitType };
-  }
+function splitsCodePoint(text: string, offset: number): boolean {
+  return (text.codePointAt(offset - 1) ?? 0) > 0xffff;
+}
+
+export function parseArticleMark(raw: unknown, text: string): CityArticleTextMark | null {
   if (!isRecord(raw)) return null;
-  const rawStart = raw.start;
-  const rawEnd = raw.end;
+  const start: unknown = Array.isArray(raw) ? raw[0] : raw.start;
+  const end: unknown = Array.isArray(raw) ? raw[1] : raw.end;
   if (
-    typeof rawStart !== "number" ||
-    typeof rawEnd !== "number" ||
-    !Number.isSafeInteger(rawStart) ||
-    !Number.isSafeInteger(rawEnd) ||
-    rawStart < 0 ||
-    rawEnd <= rawStart
-  ) {
-    return null;
-  }
-  const end = maxTextLen !== undefined ? Math.min(rawEnd, maxTextLen) : rawEnd;
-  if (end <= rawStart) return null;
-  const type =
-    normalizeInlineMarkType(raw.type) ??
-    normalizeInlineMarkType(raw.kind) ??
-    (raw.href !== undefined || raw.url !== undefined ? "link" : "bold");
-  if (type === "link") {
-    const nestedHref = isRecord(raw.attrs) ? raw.attrs.href : undefined;
-    const href = safeMarkHref(raw.href ?? raw.url ?? nestedHref);
-    if (!href) return null;
-    return { start: rawStart, end, type: "link", href };
-  }
-  return { start: rawStart, end, type };
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end > text.length ||
+    splitsCodePoint(text, start) ||
+    splitsCodePoint(text, end)
+  ) return null;
+
+  const type = Array.isArray(raw)
+    ? raw.length === 2 ? "bold" : normalizeInlineMarkType(raw[2])
+    : normalizeInlineMarkType(raw.type ?? raw.kind ?? (raw.href !== undefined || raw.url !== undefined ? "link" : "bold"));
+  if (!type) return null;
+  if (type !== "link") return { start, end, type };
+  const href = safeMarkHref(Array.isArray(raw)
+    ? raw[3]
+    : raw.href ?? raw.url ?? (isRecord(raw.attrs) ? raw.attrs.href : undefined));
+  return href ? { start, end, type, href } : null;
 }
 
 function isValidHttpCreditUrl(raw: string): boolean {
@@ -532,7 +510,7 @@ function parseArticleBlock(raw: unknown, manuscript = false): CityArticleBlock |
   const parsedMarks =
     typeof text === "string" && Array.isArray(raw.marks)
       ? raw.marks
-          .map((m) => parseArticleMark(m, text.length))
+          .map((m) => parseArticleMark(m, text))
           .filter((m): m is CityArticleTextMark => m !== null)
       : [];
   const marks: readonly CityArticleTextMark[] =

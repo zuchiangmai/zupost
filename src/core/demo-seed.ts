@@ -424,7 +424,7 @@ export function buildDemoCityBundle(): CityBridgeBundle {
         assets: materials.flatMap((m) => m.eventId === "ev-demo" && m.asset ? [m.asset] : []),
         articleBlocks: [
           { kind: "heading", level: 2, text: "断网之后，工具还能做什么？" },
-          { kind: "paragraph", text: "第一组把设备切到飞行模式，字幕仍然跟得上台上的发言。" },
+          { kind: "paragraph", text: "第一组把设备切到飞行模式，字幕仍然跟得上台上的发言。", marks: [[13, 25, "bold"]] },
           { kind: "image", assetCids: ["cid-p5"], caption: "开场演示", width: "wide" },
           { kind: "quote", text: "把网络关掉，再试一次。", cite: "演示者", timeLabel: "02:16" },
           { kind: "image", assetCids: ["cid-p6"], caption: "七组参与者", width: "column" },

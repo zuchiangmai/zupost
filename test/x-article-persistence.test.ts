@@ -38,6 +38,28 @@ async function run(win: Window, fn: Function, payload: object) {
 }
 
 const complete = menu + header + title + byline + body + intro + image + end + "</div>";
+test("X article readback checks bold text across editor markup and leaves the draft available on a mismatch", async (t) => {
+  const check = { ...expected, html: expected.html.replace("ample detail", "<strong>ample detail</strong>") };
+  for (const [paragraph, ok] of [
+    [first, false],
+    [first.replace("Opening", "<strong>Opening</strong>"), false],
+    [first.replace("ample detail", '<b>ample</b> <span style="font-weight: 700">detail</span>'), true],
+    [first.replace("ample detail", "<strong><span>ample detail</span></strong>"), true],
+  ] as const) {
+    const win = page(complete.replace(first, paragraph));
+    t.after(() => win.happyDOM.close());
+    const before = win.document.body.innerHTML;
+    const result = await run(win, waitForXArticleDraftSavedMainWorld, check);
+    assert.equal(result.ok, ok, paragraph);
+    assert.equal(win.document.body.innerHTML, before);
+    if (!ok) {
+      assert.ok("code" in result && result.code === "save-pending");
+      assert.ok("draftUrl" in result && result.draftUrl === url);
+      assert.ok("detail" in result && String(result.detail).includes("bold"));
+    }
+  }
+});
+
 for (const [name, html] of [
   ["failed autosave", complete.replace("已保存", "无法保存")],
   ["hidden save label", complete.replace(header, '<div data-article-part="header-start">草稿<span hidden>已保存</span></div>')],

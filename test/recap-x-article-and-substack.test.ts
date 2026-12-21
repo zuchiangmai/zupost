@@ -53,6 +53,7 @@ import { buildSidePanelQuickJob } from "../src/core/draft-inspector.ts";
 import { hydrateVenueDraftPair, resolveDeliveryForChannel, resolveVenueDraftPair } from "../src/core/format-engine.ts";
 import { validDirectArticles } from "../src/core/x-draft-history.ts";
 import { buildXDraft } from "../src/core/official-x.ts";
+import { buildRichClipboardParts } from "../src/core/rich-clipboard.ts";
 import { previewDelivery, runChannelPreflight } from "../src/core/preflight.ts";
 import { buildServerScheduleRequests, matchSchedulableTargets } from "../src/core/server-schedule.ts";
 import { ArticleImageNode } from "../src/ui/article-image.ts";
@@ -244,7 +245,25 @@ test("Recap workKind threads onto ArticleWork, coerces X accounts to x-article, 
   assert.deepEqual(runChannelPreflight({ job: badJob, adapter: substackAdapter }), []);
 });
 
-test("cityArticleContent strips all timeLabel pollution from quotes, paragraphs, and uncaptioned photos while preserving italic closing notes end-to-end", async () => {
+test("bad emphasis ranges cannot split characters or turn unknown marks into bold in the reader", () => {
+  const draft = parseDraft({
+    id: "recap-unicode",
+    format: "article",
+    workKind: "recap",
+    title: "Measurements",
+    articleBlocks: [{
+      kind: "paragraph",
+      text: "💧日降雨量",
+      marks: [[0, 1], [1, 2, "bold"], [2, 100], { start: 2, end: 3, type: "unknown" }, [3, 6]],
+    }],
+    updatedAt: 1,
+  });
+  assert.ok(draft);
+  const html = cityArticleContent(draft).bodyHtml;
+  assert.equal(html, "<p>💧日<strong>降雨量</strong></p>");
+});
+
+test("Recap preserves bold and italic across editing, article destinations and plain copy", async () => {
   const win = new Window({ settings: { disableJavaScriptEvaluation: true, disableIframePageLoading: true } });
   const globals = { window: win, document: win.document, DOMParser: win.DOMParser, Node: win.Node };
   const saved = Object.getOwnPropertyDescriptors(globalThis);
@@ -263,6 +282,8 @@ test("cityArticleContent strips all timeLabel pollution from quotes, paragraphs,
       `<em>${disclaimerB}</em>`,
     );
 
+    const body = "💧每小时 < 5 mm，不能推断日降雨量。";
+    const marked = "<p>💧每小时 <strong>&lt; 5 mm</strong>，<strong>不能推断</strong>日降雨量。</p>";
     const cover = makePngAsset("cid-hero", "hero.png");
     const roomPhoto = makePngAsset("cid-room", "room.png");
     const slideFig = makePngAsset("cid-slide-3", "slide-3.png");
@@ -276,6 +297,7 @@ test("cityArticleContent strips all timeLabel pollution from quotes, paragraphs,
       articleBlocks: [
         { kind: "image", cover: true, assetCids: ["cid-hero"], timeLabel: "00:12" },
         { kind: "heading", level: 2, text: "First Section" },
+        { kind: "paragraph", text: body, marks: [[6, 12, "bold"], [13, 17]] },
         { kind: "paragraph", text: "Body paragraph with speaker metadata attached.", cite: "Dr. Lin", timeLabel: "24:43" },
         { kind: "quote", text: "Measure post-meal slope, not just fasting glucose.", cite: "Dr. Lin", timeLabel: "24:43" },
         { kind: "quote", text: "Anonymous audience question.", timeLabel: "28:19" },
@@ -333,6 +355,16 @@ test("cityArticleContent strips all timeLabel pollution from quotes, paragraphs,
       links: [],
       figures: extracted.figures,
     };
+    const clip = buildRichClipboardParts(articleWork);
+    assert.ok(clip.html.includes(marked), clip.html);
+    assert.ok(clip.plain.includes(body));
+    assert.doesNotMatch(clip.plain, /<strong>|\*\*/);
+    for (const channel of ["substack", "medium", "linkedin-article", "x-article"]) {
+      const delivery = resolveDeliveryForChannel(channel, articleWork, {});
+      assert.equal(delivery.kind, "article");
+      assert.ok(delivery.anchoredHtml.includes(marked), channel);
+      assert.ok(delivery.plainText.includes(body), channel);
+    }
     const substackDelivery = resolveDeliveryForChannel("substack", articleWork, {});
     assert.equal(substackDelivery.kind, "article");
     if (substackDelivery.kind === "article") {
@@ -341,6 +373,9 @@ test("cityArticleContent strips all timeLabel pollution from quotes, paragraphs,
     }
 
     const xDraft = await buildXDraft(articleWork);
+    const paragraph = xDraft.blocks.find((b) => b.kind === "paragraph" && b.text === body);
+    assert.ok(paragraph?.kind === "paragraph");
+    assert.equal(paragraph.html, marked);
     const tailBlocks = xDraft.blocks.slice(-2);
     assert.equal(tailBlocks[0]?.kind, "paragraph");
     assert.match(tailBlocks[0]?.html ?? "", new RegExp(`<em>${disclaimerA}<\\/em>`));
@@ -613,7 +648,7 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
     title: "Bilingual Recap X Article Only",
     lead: "Recap subtitle",
     plainText: "Recap paragraph.",
-    articleBlocks: [{ kind: "paragraph", text: "Recap paragraph." }],
+    articleBlocks: [{ kind: "paragraph", text: "Recap paragraph.", marks: [[0, 5, "bold"]] }],
     mediaCount: 0,
     updatedAt: 5000,
   };
@@ -643,7 +678,7 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
         subtitle: "一把空椅",
         lead: "开放的邀请。",
         blocks: [
-          { kind: "paragraph", text: "房间安静下来。" },
+          { kind: "paragraph", text: "房间安静下来。", marks: [[2, 6]] },
           { kind: "paragraph", text: "然后有人开口了。" },
           { kind: "image", assetCids: ["slide"], caption: "课件" },
         ],
@@ -781,6 +816,7 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
     try {
       recapRoot.render(createElement(StudioApp));
       await waitUntil(() => (recapHost.querySelector(".ProseMirror")?.textContent?.includes("Recap paragraph") ? true : null));
+      assert.equal(recapHost.querySelector(".ProseMirror p strong")?.textContent, "Recap");
       recapHost.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
       const rows = await waitUntil(() => {
         const list = Array.from(recapHost.querySelectorAll<HTMLElement>(".zp-ch-row"));
@@ -862,6 +898,7 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
       await waitUntil(() => title() === "圆桌" || null);
       assert.equal(subtitle(), "一把空椅");
       assert.match(body(), /房间安静下来/);
+      assert.equal(splitHost.querySelector(".zp-ap-body p strong")?.textContent, "安静下来");
       assert.doesNotMatch(body(), /The room grew quiet/);
       assert.equal(image(), "slide");
       splitHost.querySelector<HTMLButtonElement>(".zp-attach-rm")?.click();
