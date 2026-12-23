@@ -32,6 +32,24 @@ import {
   runOpenStudioHandoff,
   serializeWireCreators,
 } from "../src/core/city-bridge-parser.ts";
+import {
+  loadConnectedAccountsFromStorage,
+  STORAGE_CONNECTED_ACCOUNTS_KEY,
+} from "../src/core/channel-accounts.ts";
+import {
+  cityEntryFromSession,
+  cityOriginFromEntry,
+  cityOriginPattern,
+  cityWorkspaceUrl,
+  DEFAULT_CITY_HOST,
+  isBuiltInCityHost,
+  loadActiveCityHost,
+  loadCityRegistry,
+  normalizeCityHost,
+  saveCityRegistry,
+  upsertCityEntry,
+} from "../src/core/city-registry.ts";
+import { buildExtensionStatePayload } from "../src/core/extension-state.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
 import { automaticJob, canQueueFill, matchesAccount, readFillRules, serializedFills } from "../src/core/auto-fill.ts";
 import { canAccessDelivery, cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
@@ -58,6 +76,21 @@ function getCityTabPatterns(): string[] {
   return hosts.includes("http://127.0.0.1/*")
     ? [...BASE_CITY_TAB_PATTERNS, "http://127.0.0.1/*"]
     : [...BASE_CITY_TAB_PATTERNS];
+}
+
+async function getAllCityTabPatterns(): Promise<string[]> {
+  const patterns = new Set(getCityTabPatterns());
+  const registry = await loadCityRegistry().catch(() => []);
+  for (const entry of registry) {
+    if (isBuiltInCityHost(entry.host)) {
+      patterns.add(cityOriginPattern(entry));
+      continue;
+    }
+    const origin = cityOriginPattern(entry);
+    const allowed = await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false);
+    if (allowed) patterns.add(origin);
+  }
+  return [...patterns];
 }
 const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
@@ -189,7 +222,8 @@ async function downscaleImageBytes(
   }
 }
 async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
-  return chrome.tabs.query({ url: getCityTabPatterns() });
+  const patterns = await getAllCityTabPatterns();
+  return chrome.tabs.query({ url: patterns });
 }
 
 async function sendBlobRequestToTab(
@@ -408,13 +442,13 @@ async function callOrderedCityTabRpc(
 
 function studioSender(sender?: chrome.runtime.MessageSender): boolean {
   return !!sender?.id && sender.id === chrome.runtime.id && sender.frameId === 0 &&
-    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("studio.html");
+    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("sidepanel.html");
 }
 
 function extensionUiSender(sender?: chrome.runtime.MessageSender): boolean {
   if (!sender?.id || sender.id !== chrome.runtime.id || sender.frameId !== 0) return false;
   const page = sender.url?.split(/[?#]/)[0];
-  return page === chrome.runtime.getURL("studio.html") || page === chrome.runtime.getURL("sidepanel.html");
+  return page === chrome.runtime.getURL("sidepanel.html");
 }
 
 async function downscaleScreenshotDataUrl(dataUrl: string): Promise<string | undefined> {
@@ -433,6 +467,43 @@ async function broadcastRunsToCityTabs(runs: readonly ActiveDeliveryRun[]): Prom
     if (tab.id === undefined) continue;
     void chrome.tabs.sendMessage(tab.id, { type: "CITY_PUSH_DELIVERY_STATUS", runs }).catch(() => {});
   }
+}
+
+async function registerCustomCityScript(
+  cityHost: string,
+  protocol?: "https" | "http",
+): Promise<boolean> {
+  const normalized = normalizeCityHost(cityHost, protocol);
+  if (!normalized) return false;
+  const origin = cityOriginPattern(normalized);
+  if (!isBuiltInCityHost(normalized.host)) {
+    const allowed = await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false);
+    if (!allowed) return false;
+  }
+  const scriptId = `zupost-city-${normalized.host.replace(/[^a-z0-9]/gi, "-")}`;
+  if (typeof chrome.scripting?.registerContentScripts === "function") {
+    try {
+      await chrome.scripting.unregisterContentScripts?.({ ids: [scriptId] }).catch(() => {});
+      await chrome.scripting.registerContentScripts([
+        {
+          id: scriptId,
+          matches: [origin],
+          js: ["content-scripts/zuchiangmai.js"],
+          runAt: "document_idle",
+          persistAcrossSessions: true,
+        },
+      ]);
+    } catch {}
+  }
+  if (chrome.tabs?.query) {
+    const tabs = await chrome.tabs.query({ url: [origin] }).catch(() => []);
+    for (const tab of tabs) {
+      if (tab.id !== undefined) {
+        await ensureCityBridgeInjected(tab.id);
+      }
+    }
+  }
+  return true;
 }
 
 async function saveXDraftOnCityTab(
@@ -717,6 +788,35 @@ export default defineBackground(() => {
       JSON.stringify(live.work) === JSON.stringify(job.work);
   }
 
+  async function currentCityPayload(): Promise<CachedCityPayload | undefined> {
+    const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+    return readCachedCityPayload(raw[STORAGE_CITY_KEY]);
+  }
+
+  async function buildCurrentExtensionState(runsOverride?: readonly ActiveDeliveryRun[]) {
+    const [cached, browserAccounts, runs] = await Promise.all([
+      currentCityPayload(),
+      loadConnectedAccountsFromStorage(),
+      runsOverride ? Promise.resolve(runsOverride) : runner.getRuns(),
+    ]);
+    return buildExtensionStatePayload({
+      version: chrome.runtime.getManifest().version ?? "0.3.0",
+      ...(cached ? { bundle: cached, session: cached.session } : {}),
+      browserAccounts,
+      runs,
+    });
+  }
+
+  async function broadcastExtensionStateToCityTabs(runsOverride?: readonly ActiveDeliveryRun[]): Promise<void> {
+    if (!chrome.tabs?.query || !chrome.tabs?.sendMessage) return;
+    const state = await buildCurrentExtensionState(runsOverride);
+    const tabs = await findCityTabs();
+    for (const tab of tabs) {
+      if (tab.id === undefined) continue;
+      void chrome.tabs.sendMessage(tab.id, { type: "EXTENSION_STATE_UPDATED", state }).catch(() => {});
+    }
+  }
+
   const runner = new SequentialRunner({
     stillCurrent,
     readOriginalImage: async (tab, cid) => {
@@ -748,6 +848,7 @@ export default defineBackground(() => {
       }),
     onRunsChanged: (runs) => {
       void broadcastRunsToCityTabs(runs).catch(() => {});
+      void broadcastExtensionStateToCityTabs(runs).catch(() => {});
     },
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
@@ -834,10 +935,18 @@ export default defineBackground(() => {
     await Promise.all(other.map((run) => runner.pauseRun(run.job.jobId)));
   }
 
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "local" && STORAGE_CONNECTED_ACCOUNTS_KEY in changes) {
+      void broadcastExtensionStateToCityTabs().catch(() => {});
+    }
+  });
+
   async function handleRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
     if (
       req.type === "BRIDGE_SYNC_CITY" ||
       req.type === "OPEN_STUDIO" ||
+      req.type === "OPEN_WORKSPACE" ||
+      req.type === "QUEUE_BATCH" ||
       req.type === "OPEN_SIDEPANEL" ||
       req.type === "CONSUME_STUDIO_HANDOFF"
     ) {
@@ -949,70 +1058,122 @@ export default defineBackground(() => {
         const created = await chrome.tabs.create({ url: req.url, active: true });
         return { ok: true, openedTabId: created.id ?? -1 };
       }
+      case "GET_EXTENSION_STATE": {
+        const state = await buildCurrentExtensionState();
+        return { ok: true, state };
+      }
+      case "CHANNELS_UPDATED": {
+        void broadcastExtensionStateToCityTabs().catch(() => {});
+        return { ok: true, runs: [] };
+      }
+      case "REGISTER_CITY_CONTENT_SCRIPT": {
+        if (!extensionUiSender(sender)) {
+          return { ok: false, error: "Register custom cities from ZuPost." };
+        }
+        const registered = await registerCustomCityScript(req.cityHost, req.protocol);
+        return { ok: true, registered };
+      }
+      case "OPEN_WORKSPACE":
+      case "QUEUE_BATCH":
       case "OPEN_SIDEPANEL":
       case "OPEN_STUDIO": {
         const locked = Boolean(req.draft?.targetEditions?.length);
-        const isSidePanelOnly = req.type === "OPEN_SIDEPANEL" || locked;
+        const isQueueBatch = req.type === "QUEUE_BATCH" || req.autoQueue === true;
+        const fromPath = req.fromPath;
+        const wantsWorkspaceTab =
+          req.type === "OPEN_WORKSPACE" ||
+          (req.type === "OPEN_STUDIO" && !locked) ||
+          Boolean(fromPath);
+        const win =
+          sender?.tab?.windowId ??
+          (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]?.windowId;
         let panelOpened = false;
-        if (isSidePanelOnly) {
-          const win = sender?.tab?.windowId ?? (await chrome.tabs.query({ active:true, currentWindow:true }).catch(() => []))[0]?.windowId;
-          if (win !== undefined && chrome.sidePanel?.open) {
-            panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
-          }
+        if (win !== undefined && chrome.sidePanel?.open) {
+          panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
         }
         const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
-        if ((req.draftId || req.draft || req.drafts?.length || req.eventId) && !scope) {
+        if (
+          req.type !== "OPEN_WORKSPACE" &&
+          (req.draftId || req.draft || req.drafts?.length || req.draftIds?.length || req.eventId) &&
+          !scope
+        ) {
           return { ok: false, error: "Reconnect the city account and open this draft again." };
         }
-        await runOpenStudioHandoff(req, {
-          openStudioTab: !isSidePanelOnly,
-          defaultSession: EMPTY_CITY_SESSION,
-          studioBaseUrl: chrome.runtime.getURL("studio.html"),
-          nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,
-          nowMs: () => Date.now(),
-          readCityCache: async () => {
-            const rawCity = await chrome.storage.local.get(STORAGE_CITY_KEY);
-            return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
-          },
-          writeCityCache: async (nextCity) => {
-            await pauseOtherSessions(nextCity.session);
-            const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
-            if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
-              await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
-            }
-            await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
-          },
-          writeHandoff: async (handoff) => {
-            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
-          },
-          broadcastCityState: (nextCity) => {
-            chrome.runtime
-              .sendMessage({
-                type: "CITY_STATE_UPDATED",
-                ...nextCity,
-              })
-              .catch(() => {});
-          },
-          broadcastHandoff: (handoff) => {
-            chrome.runtime
-              .sendMessage({
-                type: "STUDIO_HANDOFF_UPDATED",
-                handoff: scope ? { ...handoff, scope } : handoff,
-              })
-              .catch(() => {});
-          },
-          queryStudioTabs: async (pattern) => chrome.tabs.query({ url: pattern }),
-          updateTab: async (tabId, props) => {
-            await chrome.tabs.update(tabId, props);
-          },
-          focusWindow: async (windowId) => {
-            await chrome.windows.update(windowId, { focused: true }).catch(() => {});
-          },
-          createTab: async (url) => {
-            await chrome.tabs.create({ url, active: true });
-          },
+        const requestedHost =
+          req.type === "OPEN_WORKSPACE" && req.cityHost
+            ? req.cityHost
+            : req.bundle?.session.cityHost ?? (await currentSession())?.cityHost ?? (await loadActiveCityHost());
+        const normalizedTarget = normalizeCityHost(
+          requestedHost || DEFAULT_CITY_HOST,
+          req.type === "OPEN_WORKSPACE" ? req.protocol : undefined,
+        );
+        const targetHost = normalizedTarget?.host ?? DEFAULT_CITY_HOST;
+        const targetProtocol = normalizedTarget?.protocol;
+        const targetOrigin = cityOriginFromEntry({
+          host: targetHost,
+          ...(targetProtocol ? { protocol: targetProtocol } : {}),
         });
-        if (locked && !panelOpened) await chrome.tabs.create({url:chrome.runtime.getURL("sidepanel.html"), active:true});
+        const workspaceBase = `${targetOrigin}/post`;
+        const openChannels = req.type === "OPEN_WORKSPACE" && req.openChannels === true;
+        await runOpenStudioHandoff(
+          {
+            ...req,
+            ...(isQueueBatch ? { autoQueue: true } : {}),
+            ...(openChannels ? { openChannels: true } : {}),
+            ...(fromPath ? { fromPath } : {}),
+          },
+          {
+            openStudioTab: wantsWorkspaceTab,
+            defaultSession: EMPTY_CITY_SESSION,
+            studioBaseUrl: workspaceBase,
+            nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,
+            nowMs: () => Date.now(),
+            readCityCache: async () => {
+              const rawCity = await chrome.storage.local.get(STORAGE_CITY_KEY);
+              return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
+            },
+            writeCityCache: async (nextCity) => {
+              await pauseOtherSessions(nextCity.session);
+              const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
+              if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
+                await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
+              }
+              await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
+            },
+            writeHandoff: async (handoff) => {
+              await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
+            },
+            broadcastCityState: (nextCity) => {
+              chrome.runtime
+                .sendMessage({
+                  type: "CITY_STATE_UPDATED",
+                  ...nextCity,
+                })
+                .catch(() => {});
+            },
+            broadcastHandoff: (handoff) => {
+              chrome.runtime
+                .sendMessage({
+                  type: "STUDIO_HANDOFF_UPDATED",
+                  handoff: scope ? { ...handoff, scope } : handoff,
+                })
+                .catch(() => {});
+            },
+            queryStudioTabs: async (pattern) => chrome.tabs.query({ url: pattern }),
+            updateTab: async (tabId, props) => {
+              await chrome.tabs.update(tabId, props);
+            },
+            focusWindow: async (windowId) => {
+              await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+            },
+            createTab: async (url) => {
+              await chrome.tabs.create({ url: fromPath ? cityWorkspaceUrl(targetHost, { ...(targetProtocol ? { protocol: targetProtocol } : {}), fromPath }) : url, active: true });
+            },
+          },
+        );
+        if (locked && !panelOpened) {
+          await chrome.tabs.create({ url: chrome.runtime.getURL("sidepanel.html"), active: true });
+        }
         return { ok: true, runs: [] };
       }
       case "CONSUME_STUDIO_HANDOFF": {
@@ -1052,6 +1213,17 @@ export default defineBackground(() => {
           syncedAt: Date.now(),
         };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
+        const cityEntry = cityEntryFromSession(req.session, payload.syncedAt ?? Date.now());
+        if (cityEntry) {
+          const origin = cityOriginPattern(cityEntry);
+          const trusted =
+            isBuiltInCityHost(cityEntry.host) ||
+            (await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false));
+          if (trusted) {
+            const existingCities = await loadCityRegistry().catch(() => []);
+            await saveCityRegistry(upsertCityEntry(existingCities, cityEntry)).catch(() => {});
+          }
+        }
         const tab = sender?.tab?.id;
         if (
           tab !== undefined &&
@@ -1073,6 +1245,7 @@ export default defineBackground(() => {
             ...payload,
           })
           .catch(() => {});
+        void broadcastExtensionStateToCityTabs().catch(() => {});
         return {
           ok: true,
           session: payload.session,

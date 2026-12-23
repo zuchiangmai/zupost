@@ -52,10 +52,11 @@ test("the extension retries stored receipt RPCs after same-account sync, sends p
     const offline = await dispatch(sync);
     assert.ok(offline.ok && "posted" in offline);
     assert.equal(offline.posted[0]?.receipts[0]?.pending, true);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0]?.tab, 2);
-    assert.equal(messages[0]?.type, "CITY_RPC_UPSERT_RECEIPT");
-    assert.deepEqual(messages[0]?.payload, {
+    const receiptMessages = () => messages.filter((m) => m.type === "CITY_RPC_UPSERT_RECEIPT");
+    assert.equal(receiptMessages().length, 1);
+    assert.equal(receiptMessages()[0]?.tab, 2);
+    assert.equal(receiptMessages()[0]?.type, "CITY_RPC_UPSERT_RECEIPT");
+    assert.deepEqual(receiptMessages()[0]?.payload, {
       cityHost: entry.cityHost, cityDid: entry.cityDid, viewerDid: entry.viewerDid, noteKey: entry.noteKey,
       draftId: entry.draftId, platform: "x", url: entry.publishedUrl, title: entry.title, text: entry.excerpt,
       event: entry.eventId, from: entry.sourceRefs, owner: "city", archiveDraft: false,
@@ -65,12 +66,12 @@ test("the extension retries stored receipt RPCs after same-account sync, sends p
     assert.ok(other.ok && "posted" in other);
     assert.deepEqual(other.drafts, []);
     assert.deepEqual(other.posted, []);
-    assert.equal(messages.length, 1);
+    assert.equal(receiptMessages().length, 1);
     const restored = await dispatch(sync);
     assert.ok(restored.ok && "posted" in restored);
     assert.equal(restored.posted[0]?.receipts[0]?.pending, undefined);
     await dispatch(sync);
-    assert.equal(messages.length, 2);
+    assert.equal(receiptMessages().length, 2);
     assert.deepEqual(storage.zupost_receipts_v1, [{ ...entry, pending: false }]);
   } finally {
     if (original) Object.defineProperty(globalThis, "chrome", original);

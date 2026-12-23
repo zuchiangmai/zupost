@@ -441,14 +441,15 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     createdAt: 10,
   };
 
+  const emptySession = { ...city.session, expectedHandles: {} };
   const reply = (req: ExtensionRequest): ExtensionResponse => {
     if (req.type === "GET_DELIVERIES") return { ok: true, runs: [] };
     if (req.type === "GET_CACHED_CITY") {
       return {
         ok: true,
         connected: true,
-        session: city.session,
-        entities: city.entities,
+        session: emptySession,
+        entities: [],
         events: city.events,
         drafts: cachedDrafts,
         posted: [],
@@ -533,7 +534,7 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     root.render(createElement(SidePanelApp));
 
     const pendingSelect = await waitUntil(() => {
-      const sel = host.querySelector("select");
+      const sel = host.querySelector('select[aria-label="Choose Draft"]');
       return sel instanceof HTMLSelectElement && sel.value === handedOffDraft.id ? sel : null;
     });
     assert.ok(host.textContent?.includes("Syncing…"));
@@ -547,8 +548,8 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     for (const fn of pushListeners) {
       fn({
         type: "CITY_STATE_UPDATED",
-        session: city.session,
-        entities: city.entities,
+        session: emptySession,
+        entities: [],
         events: city.events,
         drafts: cachedDrafts,
         posted: [],
@@ -557,7 +558,10 @@ test("SidePanelApp waits for pending handoff draft, auto-selects newly connected
     }
 
     await waitUntil(() => (host.textContent?.includes("Handed Off Essay") ? true : null));
-    assert.ok(host.textContent?.includes("Connect at least one channel in Studio first."));
+    assert.ok(
+      host.textContent?.includes("Add at least one publishing channel first."),
+      "got: " + (host.textContent ?? ""),
+    );
 
     saveConnectedAccounts([
       {

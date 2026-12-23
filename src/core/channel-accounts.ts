@@ -1,4 +1,4 @@
-import type { ChannelId, CityWorkKind } from "../contracts/composer.ts";
+import type { ChannelId, CityBridgeBundle, CityEntityOption, CityIdentitySession, CityWorkKind } from "../contracts/composer.ts";
 import type { ChannelSessionInfo } from "../contracts/messages.ts";
 import {
   DEFAULT_FAMILY_FORMATS,
@@ -7,7 +7,7 @@ import {
 } from "./channel-settings.ts";
 import { PLATFORM_FAMILIES } from "./material-usage.ts";
 
-const STORAGE_CONNECTED_ACCOUNTS_KEY = "zupost_connected_accounts_v1";
+export const STORAGE_CONNECTED_ACCOUNTS_KEY = "zupost_connected_accounts_v1";
 
 export type ConnectedAccountKind =
   | "primary"
@@ -38,6 +38,7 @@ export interface ConnectedChannelAccount {
   readonly kind: ConnectedAccountKind;
   readonly subtarget?: string;
   readonly xDraftVia?: XDraftVia;
+  readonly source?: "browser" | "city";
   readonly addedAt: number;
 }
 
@@ -199,7 +200,9 @@ function parseAccount(raw: unknown): ConnectedChannelAccount | null {
       ? raw.id.trim()
       : makeConnectedAccountId(familyId, handle, subtarget, entityId);
   const addedAt = typeof raw.addedAt === "number" && Number.isFinite(raw.addedAt) ? raw.addedAt : Date.now();
-  const xDraftVia = raw.xDraftVia === "post" ? ("post" as const) : undefined;
+  const xDraftVia: XDraftVia | undefined =
+    raw.xDraftVia === "post" ? "post" : raw.xDraftVia === "browser" ? "browser" : undefined;
+  const source = raw.source === "city" ? "city" : raw.source === "browser" ? "browser" : undefined;
 
   return {
     id,
@@ -211,8 +214,14 @@ function parseAccount(raw: unknown): ConnectedChannelAccount | null {
     kind: parseAccountKind(raw.kind),
     ...(subtarget ? { subtarget } : {}),
     ...(xDraftVia ? { xDraftVia } : {}),
+    ...(source ? { source } : {}),
     addedAt,
   };
+}
+
+function parseAccountArray(raw: unknown): readonly ConnectedChannelAccount[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.map(parseAccount).filter((item): item is ConnectedChannelAccount => Boolean(item));
 }
 
 export function loadConnectedAccounts(options?: {
@@ -227,21 +236,68 @@ export function loadConnectedAccounts(options?: {
       return options?.demoMode ? [...DEMO_CONNECTED_ACCOUNTS] : [];
     }
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return options?.demoMode ? [...DEMO_CONNECTED_ACCOUNTS] : [];
-    }
-    return parsed.map(parseAccount).filter((item): item is ConnectedChannelAccount => Boolean(item));
+    return parseAccountArray(parsed) ?? (options?.demoMode ? [...DEMO_CONNECTED_ACCOUNTS] : []);
   } catch {
     return options?.demoMode ? [...DEMO_CONNECTED_ACCOUNTS] : [];
   }
 }
 
+export async function loadConnectedAccountsFromStorage(options?: {
+  readonly demoMode?: boolean;
+}): Promise<readonly ConnectedChannelAccount[]> {
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.get) {
+    try {
+      const stored = await chrome.storage.local.get(STORAGE_CONNECTED_ACCOUNTS_KEY);
+      const fromChrome = parseAccountArray(stored[STORAGE_CONNECTED_ACCOUNTS_KEY]);
+      if (fromChrome && fromChrome.length > 0) {
+        return fromChrome;
+      }
+      if (typeof window !== "undefined") {
+        const localFallback = loadConnectedAccounts();
+        if (localFallback.length > 0) {
+          await chrome.storage.local.set({ [STORAGE_CONNECTED_ACCOUNTS_KEY]: localFallback }).catch(() => {});
+          return localFallback;
+        }
+      }
+      if (fromChrome) return fromChrome;
+    } catch {}
+  }
+  return loadConnectedAccounts(options);
+}
+
 export function saveConnectedAccounts(accounts: readonly ConnectedChannelAccount[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_CONNECTED_ACCOUNTS_KEY, JSON.stringify(accounts));
-  } catch {
-    return;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(STORAGE_CONNECTED_ACCOUNTS_KEY, JSON.stringify(accounts));
+    } catch {}
+  }
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.set) {
+    try {
+      void chrome.storage.local.set({ [STORAGE_CONNECTED_ACCOUNTS_KEY]: accounts }).catch(() => {});
+    } catch {}
+  }
+  if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+    try {
+      void Promise.resolve(chrome.runtime.sendMessage({ type: "CHANNELS_UPDATED" })).catch(() => {});
+    } catch {}
+  }
+}
+
+export async function saveConnectedAccountsToStorage(accounts: readonly ConnectedChannelAccount[]): Promise<void> {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(STORAGE_CONNECTED_ACCOUNTS_KEY, JSON.stringify(accounts));
+    } catch {}
+  }
+  if (typeof chrome !== "undefined" && chrome.storage?.local?.set) {
+    try {
+      await chrome.storage.local.set({ [STORAGE_CONNECTED_ACCOUNTS_KEY]: accounts });
+    } catch {}
+  }
+  if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+    try {
+      await Promise.resolve(chrome.runtime.sendMessage({ type: "CHANNELS_UPDATED" })).catch(() => {});
+    } catch {}
   }
 }
 
@@ -274,9 +330,224 @@ export function createConnectedAccount(input: {
     displayName,
     kind: input.kind ?? "manual",
     ...(subtarget ? { subtarget } : {}),
-    ...(input.xDraftVia === "post" ? { xDraftVia: "post" as const } : {}),
+    ...(input.xDraftVia === "post" || input.xDraftVia === "browser" ? { xDraftVia: input.xDraftVia } : {}),
+    source: "browser",
     addedAt: Date.now(),
   };
+}
+
+const DIRECT_CHANNEL_FAMILY: Readonly<Record<string, string>> = {
+  "x-article": "x",
+  x: "x",
+  "x-long": "x",
+  substack: "substack",
+  "substack-note": "substack",
+  medium: "medium",
+  linkedin: "linkedin",
+  "linkedin-article": "linkedin",
+  threads: "threads",
+  bsky: "bsky",
+  bluesky: "bsky",
+  ins: "instagram",
+  instagram: "instagram",
+  reddit: "reddit",
+  farcaster: "farcaster",
+  warpcast: "farcaster",
+};
+
+function expandCityPlatformChannels(rawPlatform: string): readonly { readonly familyId: string; readonly channel: ChannelId }[] {
+  const low = rawPlatform.trim().toLowerCase();
+  if (low === "fb" || low === "facebook") return [];
+  if (low === "x" || low === "twitter") {
+    return [
+      { familyId: "x", channel: "x" },
+      { familyId: "x", channel: "x-article" },
+    ];
+  }
+  if (low === "ins" || low === "instagram") return [{ familyId: "instagram", channel: "instagram" }];
+  if (low === "bsky" || low === "bluesky") return [{ familyId: "bsky", channel: "bsky" }];
+  if (low === "farcaster" || low === "warpcast") return [{ familyId: "farcaster", channel: "farcaster" }];
+  const familyId = DIRECT_CHANNEL_FAMILY[low];
+  if (!familyId) return [];
+  return [{ familyId, channel: low }];
+}
+
+function accountDedupKey(account: Pick<ConnectedChannelAccount, "entityId" | "defaultChannel" | "handle" | "subtarget">): string {
+  const scope = (account.entityId ?? "").trim();
+  const handle = normalizeChannelHandle(account.defaultChannel, account.handle || account.subtarget).toLowerCase();
+  return JSON.stringify([scope, account.defaultChannel, handle]);
+}
+
+function makeCityAccountId(entityId: string, channel: ChannelId, handle: string): string {
+  const scope = entityId.trim();
+  const norm = normalizeChannelHandle(channel, handle).toLowerCase() || "default";
+  return scope ? `${scope}::city::${channel}::${norm}` : `city::${channel}::${norm}`;
+}
+
+export function mergeCityAndBrowserAccounts(
+  bundle: CityBridgeBundle,
+  browserAccounts: readonly ConnectedChannelAccount[],
+): readonly ConnectedChannelAccount[] {
+  const merged = new Map<string, ConnectedChannelAccount>();
+  const seed = 0;
+
+  for (const acc of browserAccounts) {
+    const clean: ConnectedChannelAccount = {
+      ...acc,
+      source: acc.source === "city" ? "city" : "browser",
+    };
+    merged.set(accountDedupKey(clean), clean);
+  }
+
+  const upsertCity = (candidate: ConnectedChannelAccount): void => {
+    const key = accountDedupKey(candidate);
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, candidate);
+      return;
+    }
+    if (existing.source === "city") {
+      merged.set(key, {
+        ...existing,
+        ...candidate,
+        ...(existing.xDraftVia === "post" || candidate.xDraftVia === "post" ? { xDraftVia: "post" as const } : {}),
+        ...(existing.subtarget ? { subtarget: existing.subtarget } : {}),
+        source: "city",
+      });
+      return;
+    }
+    merged.set(key, {
+      ...existing,
+      ...(existing.subtarget ? {} : candidate.subtarget ? { subtarget: candidate.subtarget } : {}),
+      ...(existing.xDraftVia !== undefined ? {} : candidate.xDraftVia ? { xDraftVia: candidate.xDraftVia } : {}),
+    });
+  };
+
+  for (const sched of bundle.schedulableAccounts ?? []) {
+    const expanded = expandCityPlatformChannels(sched.platform);
+    if (expanded.length === 0) continue;
+    const rawHandle = sched.handle ?? "";
+    const targets = sched.entityIds.length > 0 ? sched.entityIds : [bundle.session.activeEntityId];
+    for (const entityId of targets) {
+      const cleanEntity = entityId.trim();
+      for (const { familyId, channel } of expanded) {
+        const handle = normalizeChannelHandle(channel, rawHandle);
+        if (!handle && !sched.id.trim()) continue;
+        const kind: ConnectedAccountKind =
+          sched.owner === "delegated"
+            ? "delegated"
+            : familyId === "substack"
+              ? "publication"
+              : familyId === "linkedin" && sched.owner === "city"
+                ? "org"
+                : sched.owner === "city"
+                  ? "multi"
+                  : "primary";
+        const subtarget =
+          familyId === "substack"
+            ? normalizeSubstackSubdomain(handle) || undefined
+            : familyId === "linkedin"
+              ? (sched.owner === "city" ? "organization" : "personal")
+              : undefined;
+        const xDraftVia: XDraftVia | undefined =
+          channel === "x-article" && bundle.session.xDraftApi === true ? "post" : undefined;
+        upsertCity({
+          id: makeCityAccountId(cleanEntity, channel, handle || sched.id),
+          ...(cleanEntity ? { entityId: cleanEntity } : {}),
+          familyId,
+          defaultChannel: channel,
+          handle,
+          displayName: sched.name.trim() || (handle ? `@${handle}` : familyId),
+          kind,
+          ...(subtarget ? { subtarget } : {}),
+          ...(xDraftVia ? { xDraftVia } : {}),
+          source: "city",
+          addedAt: seed,
+        });
+      }
+    }
+  }
+
+  for (const entity of bundle.entities) {
+    const cleanEntity = entity.id.trim();
+    for (const [rawPlatform, rawHandle] of Object.entries(entity.expectedHandles)) {
+      if (typeof rawHandle !== "string" || !rawHandle.trim()) continue;
+      const expanded = expandCityPlatformChannels(rawPlatform);
+      for (const { familyId, channel } of expanded) {
+        const handle = normalizeChannelHandle(channel, rawHandle);
+        if (!handle) continue;
+        const kind: ConnectedAccountKind =
+          entity.kind === "delegated"
+            ? "delegated"
+            : familyId === "substack"
+              ? "publication"
+              : familyId === "linkedin" && entity.kind === "city"
+                ? "org"
+                : entity.kind === "city"
+                  ? "multi"
+                  : "primary";
+        const subtarget =
+          familyId === "substack"
+            ? normalizeSubstackSubdomain(handle) || undefined
+            : familyId === "linkedin"
+              ? (entity.kind === "city" ? "organization" : "personal")
+              : undefined;
+        upsertCity({
+          id: makeCityAccountId(cleanEntity, channel, handle),
+          ...(cleanEntity ? { entityId: cleanEntity } : {}),
+          familyId,
+          defaultChannel: channel,
+          handle,
+          displayName: entity.name.trim() || (handle ? `@${handle}` : familyId),
+          kind,
+          ...(subtarget ? { subtarget } : {}),
+          source: "city",
+          addedAt: seed,
+        });
+      }
+    }
+  }
+
+  return [...merged.values()];
+}
+
+export function resolveDefaultEntityScope(
+  session: Pick<CityIdentitySession, "activeEntityId">,
+  _entities: readonly CityEntityOption[],
+  mergedAccounts: readonly ConnectedChannelAccount[],
+  preferredEntityId?: string,
+): string {
+  const countFor = (scope: string): number =>
+    filterConnectedAccountsForEntity(mergedAccounts, scope).length;
+  if (preferredEntityId && countFor(preferredEntityId) > 0) return preferredEntityId;
+  if (session.activeEntityId && countFor(session.activeEntityId) > 0) return session.activeEntityId;
+  if (mergedAccounts.length > 0) return "all";
+  return session.activeEntityId || "all";
+}
+
+export function filterConnectedAccountsForScope(
+  list: readonly ConnectedChannelAccount[],
+  scope: string,
+): readonly ConnectedChannelAccount[] {
+  const clean = scope.trim();
+  if (!clean || clean === "all") return list;
+  return filterConnectedAccountsForEntity(list, clean);
+}
+
+export function dedupeAccountsForWorkKind(
+  list: readonly ConnectedChannelAccount[],
+  workKind?: CityWorkKind,
+): readonly ConnectedChannelAccount[] {
+  const coerced = list.map((acc) => coerceAccountForWorkKind(acc, workKind));
+  const seen = new Set<string>();
+  const out: ConnectedChannelAccount[] = [];
+  for (const acc of coerced) {
+    const key = accountDedupKey(acc);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(acc);
+  }
+  return out;
 }
 
 export function filterConnectedAccountsForEntity(
@@ -333,7 +604,7 @@ export function updateConnectedAccount(
       displayName: patch.displayName?.trim() || item.displayName,
       kind: patch.kind ?? item.kind,
       ...(nextSub ? { subtarget: nextSub } : {}),
-      ...(nextVia === "post" ? { xDraftVia: "post" as const } : {}),
+      ...(nextVia === "post" || nextVia === "browser" ? { xDraftVia: nextVia } : {}),
     };
   });
 }

@@ -33,7 +33,7 @@ const account = {
 };
 const cache = { session, schedulableAccounts: [account] };
 type Listener = (msg: ExtensionRequest, from: object, done: (response: ExtensionResponse) => void) => void;
-const studioSender = { id: "extension", frameId: 0, url: "chrome-extension://extension/studio.html?handoff=story" };
+const studioSender = { id: "extension", frameId: 0, url: "chrome-extension://extension/sidepanel.html?handoff=story" };
 
 async function setup() {
   const sent: { tab: number; message: { type: string; payload?: unknown } }[] = [];
