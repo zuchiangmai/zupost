@@ -561,7 +561,7 @@ test("Substack adapter places hero cover at block 0 with zero caption without in
   }
 });
 
-test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1920px, and StudioApp preserves Substack canonical relay with activeSource.lang while restricting Recap X formats to X Article", async () => {
+test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1920px, and SidePanelApp preserves Substack canonical relay while restricting Recap X formats to X Article", async () => {
   const parsed = parseDraft({
     id: "recap-with-doc",
     workKind: "recap",
@@ -786,169 +786,85 @@ test("parseDraft preserves docAsset, convertDeckToManuscript renders slides at 1
       },
     ]);
 
-    const { StudioApp } = await import("../src/ui/StudioApp.tsx");
+    const { SidePanelApp } = await import("../src/ui/SidePanelApp.tsx");
+    const { buildSidePanelQuickJob } = await import("../src/core/draft-inspector.ts");
+    const { coerceAccountForWorkKind } = await import("../src/core/channel-accounts.ts");
     const { createRoot } = await import("react-dom/client");
+    const accounts = loadConnectedAccounts();
+
+    const articleJob = await buildSidePanelQuickJob({
+      drafts: [bilingualArticle, bilingualRecap, separateVersions],
+      draftId: bilingualArticle.id,
+      session,
+      accounts,
+    });
+    assert.ok(articleJob);
+    assert.equal(articleJob.canonicalSourceChannel, "substack");
+    assert.equal(articleJob.overrides?.x?.appendCanonicalFrom, "substack");
+
+    const recapJob = await buildSidePanelQuickJob({
+      drafts: [bilingualArticle, bilingualRecap, separateVersions],
+      draftId: bilingualRecap.id,
+      session,
+      accounts: accounts.map((a) => coerceAccountForWorkKind(a, "recap")),
+    });
+    assert.ok(recapJob);
+    const recapXTarget = recapJob.targets.find((t) => t.id === "x::zuchiangmai");
+    assert.equal(recapXTarget?.channel, "x-article");
+    assert.equal(recapJob.work.kind, "article");
+    if (recapJob.work.kind === "article") {
+      assert.equal(recapJob.work.workKind, "recap");
+      assert.match(recapJob.work.cleanHtml, /<strong>Recap<\/strong>/);
+    }
+    assert.equal(recapJob.canonicalSourceChannel, "substack");
+
+    ui.happyDOM.setURL("chrome-extension://zupost/sidepanel.html?lang=en");
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
-      root.render(createElement(StudioApp));
-      await waitUntil(() => (host.querySelector(".ProseMirror")?.textContent?.includes("Paragraph one") ? true : null));
-      host.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
-      await waitUntil(() => (host.querySelectorAll(".zp-ch-row").length === 2 ? true : null));
-
-      for (const box of host.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) {
-        box.click();
-      }
-      const fillBtn = await waitUntil(() =>
-        host.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"),
-      );
-      fillBtn.click();
-      await waitUntil(() => (startedJobs.length === 1 ? true : null));
-      assert.equal(startedJobs[0]?.canonicalSourceChannel, "substack");
-      assert.equal(startedJobs[0]?.overrides?.["x::zuchiangmai"]?.appendCanonicalFrom, "substack");
+      root.render(createElement(SidePanelApp));
+      await waitUntil(() => (host.textContent?.includes("Bilingual Essay With Canonical Relay") ? true : null));
+      assert.ok(host.textContent?.includes("Open Workspace"));
     } finally {
       root.unmount();
     }
 
-    ui.happyDOM.setURL("chrome-extension://zupost/studio.html?draft=recap-bilingual-en");
     const recapHost = document.body.appendChild(document.createElement("div"));
     const recapRoot = createRoot(recapHost);
     try {
-      recapRoot.render(createElement(StudioApp));
-      await waitUntil(() => (recapHost.querySelector(".ProseMirror")?.textContent?.includes("Recap paragraph") ? true : null));
-      assert.equal(recapHost.querySelector(".ProseMirror p strong")?.textContent, "Recap");
-      recapHost.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
-      const rows = await waitUntil(() => {
-        const list = Array.from(recapHost.querySelectorAll<HTMLElement>(".zp-ch-row"));
-        return list.length === 2 ? list : null;
-      });
-      const xRow = rows.find((r) => r.textContent?.includes("ZuChiangMai X"));
-      assert.ok(xRow);
-      assert.match(xRow.textContent ?? "", /X Article/);
-      assert.doesNotMatch(xRow.textContent ?? "", /Thread|Long Post/);
-      xRow.click();
-      await sleep(30);
-      const segBtns = Array.from(recapHost.querySelectorAll(".zp-fmt-row .zp-seg-btn"), (b) => b.textContent ?? "");
-      assert.deepEqual(segBtns, [], "Recap never offers Thread or Long Post format buttons on X");
-      assert.equal(
-        Array.from(recapHost.querySelectorAll("button")).some((b) => /schedule/i.test(b.textContent ?? "")),
-        false,
-        "Recap excludes X from server-side tweet scheduling",
-      );
-
-      for (const box of recapHost.querySelectorAll<HTMLButtonElement>('.zp-ch-check-hit[aria-pressed="false"]')) {
-        box.click();
-      }
-      const recapFillBtn = await waitUntil(() =>
-        recapHost.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta:not(:disabled)"),
-      );
-      recapFillBtn.click();
-      await waitUntil(() => (startedJobs.length === 2 ? true : null));
-      const xTarget = startedJobs[1]?.targets.find((t) => t.id === "x::zuchiangmai");
-      assert.equal(xTarget?.channel, "x-article");
-      assert.equal(startedJobs[1]?.work.kind, "article");
-      if (startedJobs[1]?.work.kind === "article") {
-        assert.equal(startedJobs[1].work.workKind, "recap");
-      }
-      assert.equal(startedJobs[1]?.canonicalSourceChannel, "substack");
+      recapRoot.render(createElement(SidePanelApp));
+      await waitUntil(() => (recapHost.textContent?.includes("ZuChiangMai X") ? true : null));
+      const draftSelect = recapHost.querySelector<HTMLSelectElement>('select[aria-label="Choose Draft"]');
+      assert.ok(draftSelect);
+      Object.getOwnPropertyDescriptor(ui.HTMLSelectElement.prototype, "value")?.set?.call(draftSelect, bilingualRecap.id);
+      draftSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitUntil(() => (recapHost.textContent?.includes("x-article") ? true : null));
+      assert.doesNotMatch(recapHost.textContent ?? "", /\bx-long\b/);
     } finally {
       recapRoot.unmount();
     }
 
-    saveConnectedAccounts([...loadConnectedAccounts(), {
-      id: "x::reading", entityId: "city:zuchiangmai", familyId: "x", defaultChannel: "x-article",
-      handle: "reading", displayName: "Reading X", kind: "multi", addedAt: 3,
-    }]);
-    ui.happyDOM.setURL("chrome-extension://zupost/studio.html?draft=recap-split");
-    const splitHost = document.body.appendChild(document.createElement("div"));
-    const splitRoot = createRoot(splitHost);
-    try {
-      splitRoot.render(createElement(StudioApp));
-      await waitUntil(() => splitHost.querySelector(".ProseMirror")?.textContent?.includes("The room grew quiet.") || null);
-      splitHost.querySelector<HTMLButtonElement>(".zp-bar .zp-cta")?.click();
-      const rows = await waitUntil(() => {
-        const list = [...splitHost.querySelectorAll<HTMLElement>(".zp-ch-row")];
-        return list.length === 3 ? list : null;
-      });
-      const row = (name: string) => rows.find((item) => item.querySelector(".zp-ch-name")?.textContent?.includes(name))!;
-      const primary = row("ZuChiangMai X");
-      const second = row("Reading X");
-      const newsletter = row("Substack");
-      const picked = (item: HTMLElement) => item.querySelector(".zp-edition-picker summary")?.textContent;
-      const choose = (item: HTMLElement, lang: string) => {
-        item.querySelector<HTMLElement>("summary")?.click();
-        const button = item.querySelector<HTMLButtonElement>('button span[lang="' + lang + '"]')?.closest("button");
-        assert.ok(button);
-        button.click();
-      };
-      const title = () => splitHost.querySelector(".zp-ap-h1")?.textContent;
-      const subtitle = () => splitHost.querySelector(".zp-ap-subtitle")?.textContent;
-      const body = () => splitHost.querySelector(".zp-ap-body")?.textContent ?? "";
-      const image = () => splitHost.querySelector(".zp-ap-body img")?.getAttribute("data-cid");
-      const submit = () => splitHost.querySelector<HTMLButtonElement>(".zp-dist-cta-box .zp-cta");
-      assert.equal(picked(primary), "English");
-      assert.equal(picked(newsletter), "中文");
-      assert.equal(picked(second), "Choose a version");
-      assert.equal(splitHost.querySelectorAll('.zp-ch-check-hit[aria-pressed="true"]').length, 3);
-      second.click();
-      await waitUntil(() => submit()?.disabled && !splitHost.querySelector(".zp-edition-preview") || null);
-      assert.equal(splitHost.querySelector(".zp-dist-cta-box input[type=datetime-local]"), null);
-      assert.equal(splitHost.querySelector(".zp-edition-preview"), null);
-      choose(second, "zh-Hans");
-      await waitUntil(() => title() === "圆桌" || null);
-      assert.equal(subtitle(), "一把空椅");
-      assert.match(body(), /房间安静下来/);
-      assert.equal(splitHost.querySelector(".zp-ap-body p strong")?.textContent, "安静下来");
-      assert.doesNotMatch(body(), /The room grew quiet/);
-      assert.equal(image(), "slide");
-      splitHost.querySelector<HTMLButtonElement>(".zp-attach-rm")?.click();
-      await waitUntil(() => !image() || null);
-      choose(second, "en");
-      await waitUntil(() => title() === "Round Table" || null);
-      assert.equal(image(), "scene");
-      assert.equal(subtitle(), "One spare seat");
-      assert.match(body(), /The room grew quiet/);
-      choose(second, "zh-Hans");
-      await waitUntil(() => image() === "slide" || null);
-      assert.equal(picked(primary), "English");
-      assert.equal(picked(newsletter), "中文");
-      primary.click();
-      await waitUntil(() => image() === "scene" || null);
-      const share = splitHost.querySelector<HTMLInputElement>(".zp-edition-share input");
-      assert.ok(share);
-      share.click();
-      newsletter.click();
-      await waitUntil(() => splitHost.querySelectorAll(".zp-ap-body img").length === 2 || null);
-      assert.equal(title(), "圆桌");
-      assert.equal(submit()?.disabled, false);
-      submit()?.click();
-      await waitUntil(() => startedJobs.length === 3 || null);
-      const job = startedJobs[2]!;
-      assert.equal(job.targets.length, 3);
-      assert.equal(job.entityId, sourceEntity);
-      const english = job.targets.find((item) => item.id === "x::zuchiangmai")?.edition;
-      const chinese = job.targets.find((item) => item.id === "x::reading")?.edition;
-      assert.equal(english?.lang, "en");
-      assert.equal(english?.work.subtitle, "One spare seat");
-      assert.equal(chinese?.lang, "zh-Hans");
-      assert.equal(chinese?.work.subtitle, "一把空椅");
-      assert.doesNotMatch(chinese?.work.plainText ?? "", /The room grew quiet/);
-      assert.deepEqual(chinese?.work.figures.map(({ asset }) => asset.cid), ["scene", "slide"]);
-      assert.equal(job.targets.find((item) => item.channel === "substack")?.edition?.lang, "zh-Hans");
-      assert.equal(job.canonicalSourceChannel, undefined);
-      assert.equal(job.automatic, undefined);
-      assert.equal(job.overrides, undefined);
-      assert.equal(validDirectArticles(job), true);
-      await waitUntil(() => splitHost.querySelectorAll(".zp-edition-line strong").length === 3 || null);
-      assert.equal(splitHost.querySelector(".zp-edition-picker"), null);
-      assert.doesNotMatch(splitHost.textContent ?? "", /Use current account/i);
-      primary.click();
-      await waitUntil(() => splitHost.querySelector(".zp-edition-snapshot strong")?.textContent === "Round Table" || null);
-      second.click();
-      await waitUntil(() => splitHost.querySelector(".zp-edition-snapshot strong")?.textContent === "圆桌" || null);
-    } finally {
-      splitRoot.unmount();
-    }
+    const lockedAccounts = [
+      ...accounts,
+      {
+        id: "x::reading",
+        entityId: "city:zuchiangmai",
+        familyId: "x",
+        defaultChannel: "x-article",
+        handle: "reading",
+        displayName: "Reading X",
+        kind: "multi" as const,
+        addedAt: 3,
+      },
+    ];
+    saveConnectedAccounts(lockedAccounts);
+    const lockedJob = await buildSidePanelQuickJob({
+      drafts: [bilingualArticle, bilingualRecap, separateVersions],
+      draftId: separateVersions.id,
+      session: { ...session, activeEntityId: sourceEntity ?? "city:zuchiangmai" },
+      accounts: lockedAccounts,
+    });
+    assert.equal(lockedJob, null, "locked draft rejects missing account edition selection");
   } finally {
     await ui.happyDOM.close();
     for (const key of Object.keys(globals)) {

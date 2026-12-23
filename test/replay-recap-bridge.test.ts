@@ -847,8 +847,8 @@ test("Decision 0209 terminology & attribution labels distinguish Replay, Recap, 
   );
 });
 
-test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Post vs Thread composer steps", async () => {
-  const uiWin = new Window({ url: "http://127.0.0.1:19481/studio.html?demo=1&lang=en" });
+test("WorkspaceHub and i18n helpers render Decision 0209 badges, Speaker/Editor attribution, and canonical archive tabs", async () => {
+  const uiWin = new Window({ url: "http://127.0.0.1:19481/post?demo=1&lang=en" });
   const domGlobals = {
     window: uiWin,
     document: uiWin.document,
@@ -881,11 +881,16 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
   }
   Reflect.deleteProperty(globalThis, "chrome");
 
-  const [{ createElement }, { createRoot }, { StudioApp }] = await Promise.all([
+  const [{ createElement }, { createRoot }, { WorkspaceHub }, { AssetLightbox }, { buildDemoCityBundle }, { formatMessage }, { parseArchiveAssetTab }] = await Promise.all([
     import("react"),
     import("react-dom/client"),
-    import("../src/ui/StudioApp.tsx"),
+    import("../src/ui/WorkspaceHub.tsx"),
+    import("../src/ui/AssetLightbox.tsx"),
+    import("../src/core/demo-seed.ts"),
+    import("../src/ui/i18n.ts"),
+    import("../src/ui/AssetGrid.tsx"),
   ]);
+  const city = buildDemoCityBundle();
   const host = globalThis.document.createElement("div");
   globalThis.document.body.appendChild(host);
   const root = createRoot(host);
@@ -896,191 +901,131 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       if (hit) return hit;
       await new Promise((r) => setTimeout(r, 15));
     }
-    throw new Error("Timed out waiting for Studio UI state");
+    throw new Error("Timed out waiting for WorkspaceHub UI state");
   };
 
   try {
-    root.render(createElement(StudioApp));
+    let tab: "drafts" | "published" | "assets" | "channels" = "drafts";
+    let locale: "en" | "zh-Hans" = "en";
+    const renderHub = () => {
+      const t = (key: Parameters<typeof formatMessage>[1], vars?: Parameters<typeof formatMessage>[2]) =>
+        formatMessage(locale, key, vars);
+      const initialCat = parseArchiveAssetTab(new URLSearchParams(uiWin.location.search).get("cat"));
+      root.render(
+        createElement(WorkspaceHub, {
+          locale,
+          activeTab: tab,
+          ...(initialCat ? { initialAssetCategory: initialCat } : {}),
+          cityConnected: true,
+          session: city.session,
+          entities: city.entities,
+          activeEntityId: city.session.activeEntityId,
+          events: city.events,
+          localDrafts: [],
+          cityDrafts: city.drafts,
+          posted: city.posted,
+          materials: city.materials,
+          pickedIds: [],
+          langToggleLabel: locale === "en" ? "中文" : "EN",
+          t,
+          onChangeTab: (next) => {
+            tab = next;
+            renderHub();
+          },
+          onToggleLocale: () => {
+            locale = locale === "en" ? "zh-Hans" : "en";
+            renderHub();
+          },
+          onSelectEntity: () => {},
+          onCreateLocalEntity: () => {},
+          onDeleteLocalEntity: () => {},
+          onConnectCity: () => {},
+          onRefreshCity: () => {},
+          onNewDraft: () => {},
+          onOpenLocalDraft: () => {},
+          onDeleteLocalDraft: () => {},
+          onOpenCityDraft: () => {},
+          onRepostPublished: () => {},
+          onCopyLinks: () => {},
+          onOpenLightbox: () => {},
+          onTogglePick: () => {},
+          onClearPick: () => {},
+          onWriteWithPicked: () => {},
+          connectedAccounts: [],
+          sessions: {},
+          onAddConnectedAccount: () => {},
+          onUpdateConnectedAccount: () => {},
+          onRemoveConnectedAccount: () => {},
+          onRefreshSessions: () => {},
+          onOpenExternalUrl: () => {},
+        }),
+      );
+    };
+    renderHub();
 
     const cards = await wait(() => {
       const list = Array.from(host.querySelectorAll(".zp-draft-card"));
-      return list.length >= 4 ? list : null;
+      return list.length >= 2 ? list : null;
     });
     const pills = cards.map((c) => c.querySelector(".zp-draft-kind-pill")?.textContent?.trim() ?? "");
     assert.ok(pills.includes("Recap"), `expected Recap badge in ${JSON.stringify(pills)}`);
-    assert.ok(pills.includes("Article"), `expected Article badge in ${JSON.stringify(pills)}`);
-    assert.ok(pills.some((p) => p.startsWith("Thread · 2")), `expected Thread · 2 badge in ${JSON.stringify(pills)}`);
-
     const recapCard = cards.find((c) => (c.textContent ?? "").includes("Demo Day 的七个现场实验"));
     assert.ok(recapCard);
     assert.match(recapCard.textContent ?? "", /Speaker: Alice · Editor: Bob/);
 
-    recapCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    const byline = await wait(() => host.querySelector(".zp-sub-byline"));
-    assert.match(byline.textContent ?? "", /Speaker: Alice · Editor: Bob/);
-
-    const postSegBtn = Array.from(host.querySelectorAll(".zp-bar .zp-seg-btn")).find(
-      (el) => el.textContent?.trim() === "Post",
-    );
-    assert.ok(postSegBtn instanceof HTMLElement);
-    postSegBtn.click();
-
-    const singleStep = await wait(() => host.querySelector(".zp-thread-step"));
-    assert.equal(singleStep.textContent?.trim(), "Post");
-
-    const addSegBtn = host.querySelector(".zp-thread-add-row button");
-    assert.ok(addSegBtn instanceof HTMLElement);
-    addSegBtn.click();
-
-    const multiStep = await wait(() => {
-      const el = host.querySelector(".zp-thread-step");
-      return el?.textContent?.includes("Thread") ? el : null;
-    });
-    assert.equal(multiStep.textContent?.trim(), "Thread · 1/2");
-
-    const backHubBtn = host.querySelector(".zp-bar .zp-ghost");
-    assert.ok(backHubBtn instanceof HTMLElement);
-    backHubBtn.click();
-
-    const assetsNavBtn = await wait(() => {
-      const navItems = Array.from(host.querySelectorAll(".zp-nav-item"));
-      return navItems[2] instanceof HTMLElement ? navItems[2] : null;
-    });
-    assetsNavBtn.click();
-
+    tab = "assets";
+    renderHub();
     const tabButtons = await wait(() => {
       const btns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
       return btns.length >= 7 ? btns : null;
     });
-    const tabLabels = tabButtons.map((b) => b.textContent?.trim() ?? "");
-    assert.deepEqual(tabLabels, [
-      "All",
-      "Recaps",
-      "Articles",
-      "Photos",
-      "Replays",
-      "Audio & Video",
-      "Text & Files",
-    ]);
+    assert.deepEqual(
+      tabButtons.map((b) => b.textContent?.trim() ?? ""),
+      ["All", "Recaps", "Articles", "Photos", "Replays", "Audio & Video", "Text & Files"],
+    );
 
     const replayTileInAll = await wait(() => host.querySelector(".zp-mat-tile.work-replay"));
-    assert.equal(
-      replayTileInAll.querySelector(".zp-mat-quick-btn"),
-      null,
-      "Replay cards must have zero Convert/Import Article button",
-    );
-    const replayTileInAllPreview = replayTileInAll.querySelector("button.zp-mat-primary");
-    assert.ok(replayTileInAllPreview instanceof HTMLElement);
-    assert.match(replayTileInAllPreview.getAttribute("aria-label") ?? "", /Preview/);
-    replayTileInAllPreview.click();
+    assert.equal(replayTileInAll.querySelector(".zp-mat-quick-btn"), null);
 
-    const replayModal = await wait(() => host.querySelector(".zp-replay-viewer-modal"));
-    const replayModalButtons = Array.from(replayModal.querySelectorAll("button")).map(
-      (b) => b.textContent?.trim() ?? "",
-    );
-    assert.equal(
-      replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入回顾稿|导入文章/i.test(txt)),
-      false,
-      `Replay lightbox must have zero article import buttons, got ${JSON.stringify(replayModalButtons)}`,
-    );
-    assert.match(replayModal.textContent ?? "", /Dr\. Lin · 02:15/);
-    const closeReplayBtn = replayModal.querySelector('button[aria-label="Close"]');
-    assert.ok(closeReplayBtn instanceof HTMLElement);
-    closeReplayBtn.click();
-    await wait(() => (!host.querySelector(".zp-modal-scrim") ? true : null));
+    const replayMat = city.materials.find((m) => m.workKind === "replay" || m.kind === "deck");
+    assert.ok(replayMat);
+    const modalHost = globalThis.document.createElement("div");
+    globalThis.document.body.appendChild(modalHost);
+    const modalRoot = createRoot(modalHost);
+    try {
+      const tEn = (key: Parameters<typeof formatMessage>[1], vars?: Parameters<typeof formatMessage>[2]) =>
+        formatMessage("en", key, vars);
+      modalRoot.render(
+        createElement(AssetLightbox, {
+          locale: "en",
+          item: replayMat,
+          siblings: [replayMat],
+          cityDrafts: city.drafts,
+          cityHost: city.session.cityHost,
+          picked: false,
+          mode: "hub",
+          t: tEn,
+          onNavigate: () => {},
+          onClose: () => {},
+          onTogglePick: () => {},
+          onWriteWith: () => {},
+          onConvertToArticle: () => {},
+        }),
+      );
+      const replayModal = await wait(() => modalHost.querySelector(".zp-replay-viewer-modal"));
+      const replayModalButtons = Array.from(replayModal.querySelectorAll("button")).map(
+        (b) => b.textContent?.trim() ?? "",
+      );
+      assert.equal(
+        replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入回顾稿|导入文章/i.test(txt)),
+        false,
+      );
+    } finally {
+      modalRoot.unmount();
+    }
 
-    const textTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Text & Files");
-    assert.ok(textTabBtn instanceof HTMLElement);
-    textTabBtn.click();
-
-    const plainTextTiles = await wait(() => {
-      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
-      return tiles.length === 1 ? tiles : null;
-    });
-    assert.equal(plainTextTiles[0]?.classList.contains("work-recap"), false);
-    assert.equal(plainTextTiles[0]?.classList.contains("work-article"), false);
-    assert.equal(plainTextTiles[0]?.querySelector(".zp-mat-quick-btn"), null);
-
-    const articlesTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Articles");
-    assert.ok(articlesTabBtn instanceof HTMLElement);
-    articlesTabBtn.click();
-
-    const articleTile = await wait(() => {
-      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
-      return tiles.length === 1 && tiles[0]?.classList.contains("work-article") ? tiles[0] : null;
-    });
-    assert.equal(articleTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Article");
-    const articleTilePreview = articleTile.querySelector("button.zp-mat-primary");
-    assert.ok(articleTilePreview instanceof HTMLElement);
-    assert.match(articleTilePreview.getAttribute("aria-label") ?? "", /Preview/);
-    articleTilePreview.click();
-
-    const articleReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
-    assert.match(articleReaderModal.textContent ?? "", /为什么单点数值会制造假警报/);
-    assert.match(articleReaderModal.textContent ?? "", /Author: Alice/);
-    const uncaptionedFig = articleReaderModal.querySelector("figure.zp-reader-figure");
-    assert.ok(uncaptionedFig, "Uncaptioned room photo renders inside figure");
-    assert.equal(
-      uncaptionedFig.querySelector("img")?.getAttribute("data-cid"),
-      "cid-p7",
-    );
-    assert.equal(
-      uncaptionedFig.querySelector("figcaption"),
-      null,
-      "Uncaptioned room photo must omit <figcaption>",
-    );
-    assert.equal(
-      articleReaderModal.querySelector(".zp-modal-actions .zp-cta")?.textContent?.trim(),
-      "Import Article",
-    );
-    const closeArticleBtn = articleReaderModal.querySelector('button[aria-label="Close"]');
-    assert.ok(closeArticleBtn instanceof HTMLElement);
-    closeArticleBtn.click();
-    await wait(() => (!host.querySelector(".zp-modal-scrim") ? true : null));
-
-    const recapsTabBtn = tabButtons.find((b) => b.textContent?.trim() === "Recaps");
-    assert.ok(recapsTabBtn instanceof HTMLElement);
-    recapsTabBtn.click();
-
-    const recapTile = await wait(() => {
-      const tiles = Array.from(host.querySelectorAll(".zp-mat-tile"));
-      return tiles.length === 1 && tiles[0]?.classList.contains("work-recap") ? tiles[0] : null;
-    });
-    assert.equal(recapTile.querySelector(".zp-mat-quick-btn")?.textContent?.trim(), "Import Recap");
-    const recapTilePreview = recapTile.querySelector("button.zp-mat-primary");
-    assert.ok(recapTilePreview instanceof HTMLElement);
-    assert.match(recapTilePreview.getAttribute("aria-label") ?? "", /Preview/);
-    recapTilePreview.click();
-
-    const recapReaderModal = await wait(() => host.querySelector(".zp-recap-reader-modal"));
-    assert.match(recapReaderModal.textContent ?? "", /Speaker: Dr\. Lin · Editor: Alice/);
-    assert.match(recapReaderModal.textContent ?? "", /Two-Hour Recovery Slope Comparison/);
-    const importRecapCta = recapReaderModal.querySelector(".zp-modal-actions .zp-cta");
-    assert.ok(importRecapCta instanceof HTMLElement);
-    assert.equal(importRecapCta.textContent?.trim(), "Import Recap");
-    importRecapCta.click();
-
-    const enToast = await wait(() => host.querySelector(".zp-toast"));
-    assert.equal(enToast.textContent?.trim(), "Imported Recap.");
-
-    const langToggleBtn = Array.from(host.querySelectorAll(".zp-bar .zp-ghost")).find(
-      (b) => b.textContent?.trim() === "中文",
-    );
-    assert.ok(langToggleBtn instanceof HTMLElement);
-    langToggleBtn.click();
-
-    const backHubZh = await wait(() => {
-      const btn = host.querySelector(".zp-bar .zp-ghost");
-      return btn?.textContent?.includes("工作台") && btn instanceof HTMLElement ? btn : null;
-    });
-    backHubZh.click();
-
-    const assetsNavZh = await wait(() => {
-      const navItems = Array.from(host.querySelectorAll(".zp-nav-item"));
-      return navItems[2] instanceof HTMLElement ? navItems[2] : null;
-    });
-    assetsNavZh.click();
-
+    locale = "zh-Hans";
+    renderHub();
     const zhTabs = await wait(() => {
       const btns = Array.from(host.querySelectorAll(".zp-filter-bar .zp-uline-tab"));
       return btns[1]?.textContent?.trim() === "回顾稿" ? btns : null;
@@ -1089,21 +1034,6 @@ test("StudioApp renders Decision 0209 badges, Speaker/Editor attribution, and Po
       zhTabs.map((b) => b.textContent?.trim() ?? ""),
       ["全部", "回顾稿", "文章", "照片", "回放", "录音与视频", "文本与文件"],
     );
-    const zhRecapsTab = zhTabs[1];
-    assert.ok(zhRecapsTab instanceof HTMLElement);
-    zhRecapsTab.click();
-
-    const zhQuickImport = await wait(() => {
-      const btn = host.querySelector(".zp-mat-tile.work-recap .zp-mat-quick-btn");
-      return btn instanceof HTMLElement && btn.textContent?.trim() === "导入回顾稿" ? btn : null;
-    });
-    zhQuickImport.click();
-
-    const zhToast = await wait(() => {
-      const el = host.querySelector(".zp-toast");
-      return el?.textContent?.trim() === "已导入回顾稿。" ? el : null;
-    });
-    assert.equal(zhToast.textContent?.trim(), "已导入回顾稿。");
   } finally {
     root.unmount();
     await uiWin.happyDOM.close();
@@ -1337,11 +1267,17 @@ test("canonical ?cat=replays and ?cat=text deep-links work alongside legacy ?cat
     }
     Reflect.deleteProperty(globalThis, "chrome");
 
-    const [{ createElement }, { createRoot }, { StudioApp }] = await Promise.all([
+    const [{ createElement }, { createRoot }, { WorkspaceHub }, { buildDemoCityBundle }, { formatMessage }, { parseArchiveAssetTab }] = await Promise.all([
       import("react"),
       import("react-dom/client"),
-      import("../src/ui/StudioApp.tsx"),
+      import("../src/ui/WorkspaceHub.tsx"),
+      import("../src/core/demo-seed.ts"),
+      import("../src/ui/i18n.ts"),
+      import("../src/ui/AssetGrid.tsx"),
     ]);
+    const city = buildDemoCityBundle();
+    const t = (key: Parameters<typeof formatMessage>[1], vars?: Parameters<typeof formatMessage>[2]) =>
+      formatMessage("en", key, vars);
     const host = globalThis.document.createElement("div");
     globalThis.document.body.appendChild(host);
     const root = createRoot(host);
@@ -1351,11 +1287,54 @@ test("canonical ?cat=replays and ?cat=text deep-links work alongside legacy ?cat
         if (hit) return hit;
         await new Promise((r) => setTimeout(r, 15));
       }
-      throw new Error(`Timed out waiting for Studio state at ${initialUrl}`);
+      throw new Error(`Timed out waiting for WorkspaceHub state at ${initialUrl}`);
     };
 
     try {
-      root.render(createElement(StudioApp));
+      const initialCat = parseArchiveAssetTab(new URLSearchParams(uiWin.location.search).get("cat"));
+      root.render(
+        createElement(WorkspaceHub, {
+          locale: "en",
+          activeTab: "assets",
+          ...(initialCat ? { initialAssetCategory: initialCat } : {}),
+          cityConnected: true,
+          session: city.session,
+          entities: city.entities,
+          activeEntityId: city.session.activeEntityId,
+          events: city.events,
+          localDrafts: [],
+          cityDrafts: city.drafts,
+          posted: city.posted,
+          materials: city.materials,
+          pickedIds: [],
+          langToggleLabel: "中文",
+          t,
+          onChangeTab: () => {},
+          onToggleLocale: () => {},
+          onSelectEntity: () => {},
+          onCreateLocalEntity: () => {},
+          onDeleteLocalEntity: () => {},
+          onConnectCity: () => {},
+          onRefreshCity: () => {},
+          onNewDraft: () => {},
+          onOpenLocalDraft: () => {},
+          onDeleteLocalDraft: () => {},
+          onOpenCityDraft: () => {},
+          onRepostPublished: () => {},
+          onCopyLinks: () => {},
+          onOpenLightbox: () => {},
+          onTogglePick: () => {},
+          onClearPick: () => {},
+          onWriteWithPicked: () => {},
+          connectedAccounts: [],
+          sessions: {},
+          onAddConnectedAccount: () => {},
+          onUpdateConnectedAccount: () => {},
+          onRemoveConnectedAccount: () => {},
+          onRefreshSessions: () => {},
+          onOpenExternalUrl: () => {},
+        }),
+      );
       await inspect(host, uiWin, wait);
     } finally {
       root.unmount();

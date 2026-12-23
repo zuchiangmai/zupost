@@ -988,11 +988,22 @@ export interface ParsedOpenStudioPayload {
   readonly articleLang?: string;
   readonly eventId?: string;
   readonly draftId?: string;
+  readonly draftIds?: readonly string[];
+  readonly autoQueue?: boolean;
+  readonly fromPath?: string;
   readonly draft?: CityDraftSummary;
   readonly drafts?: readonly CityDraftSummary[];
   readonly bundle?: CityBridgeBundle;
   readonly clipText?: string;
   readonly newDraft?: boolean;
+}
+
+function parseSafeFromPath(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return undefined;
+  if (/^\/post(?:\/|\?|$)/.test(trimmed)) return undefined;
+  return trimmed.slice(0, 500);
 }
 
 export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayload | null {
@@ -1021,6 +1032,24 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
         ((source.lang ?? "und") !== lock.lang && !source.deckManuscripts?.[lock.lang])) return null;
     }
   }
+
+  const rawDraftIds = Array.isArray(raw.draftIds)
+    ? raw.draftIds
+    : nested && Array.isArray(nested.draftIds)
+      ? nested.draftIds
+      : undefined;
+  const parsedDraftIds = rawDraftIds
+    ? [...new Set(rawDraftIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))]
+    : [];
+  const inferredDraftIds =
+    parsedDraftIds.length > 0
+      ? parsedDraftIds
+      : drafts && drafts.length > 1
+        ? drafts.map((d) => d.id)
+        : [];
+  const draftIds = inferredDraftIds.length > 0 ? inferredDraftIds : undefined;
+  const autoQueue = raw.autoQueue === true || nested?.autoQueue === true;
+  const fromPath = parseSafeFromPath(raw.fromPath) ?? parseSafeFromPath(nested?.fromPath);
 
   const bundle =
     parseCityStatePayload(raw.bundle) ??
@@ -1053,7 +1082,7 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
   const eventId = explicitEventId ?? draft?.eventId ?? single?.eventId;
   if ((raw.draft !== undefined || nested?.draft !== undefined) && !draft) return null;
   if (explicitDraftId && draft && draft.id !== explicitDraftId && "city:" + draft.id !== explicitDraftId) return null;
-  const draftId = explicitDraftId ?? draft?.id ?? single?.id;
+  const draftId = explicitDraftId ?? draft?.id ?? single?.id ?? (parsedDraftIds.length > 0 ? parsedDraftIds[0] : undefined);
   const articleLang = raw.articleLang ?? nested?.articleLang;
   if (articleLang !== undefined && (!draftId || typeof articleLang !== "string" ||
     !/^[a-zA-Z][a-zA-Z0-9-]{0,34}$/.test(articleLang))) return null;
@@ -1061,6 +1090,9 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
   return {
     ...(eventId ? { eventId } : {}),
     ...(draftId ? { draftId } : {}),
+    ...(draftIds ? { draftIds } : {}),
+    ...(autoQueue ? { autoQueue: true } : {}),
+    ...(fromPath ? { fromPath } : {}),
     ...(articleLang ? { articleLang } : {}),
     ...(draft ? { draft } : {}),
     ...(drafts ? { drafts } : {}),
@@ -1102,6 +1134,10 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
   if (!isRecord(raw) || typeof raw.handoffId !== "string" || raw.handoffId.length === 0) {
     return null;
   }
+  const draftIds = Array.isArray(raw.draftIds)
+    ? raw.draftIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    : [];
+  const fromPath = parseSafeFromPath(raw.fromPath);
   return {
     handoffId: raw.handoffId,
     ...(raw.panelOnly === true ? { panelOnly: true } : {}),
@@ -1109,6 +1145,10 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
     ...(typeof raw.scope === "string" && raw.scope ? { scope: raw.scope } : {}),
     ...(typeof raw.eventId === "string" && raw.eventId.length > 0 ? { eventId: raw.eventId } : {}),
     ...(typeof raw.draftId === "string" && raw.draftId.length > 0 ? { draftId: raw.draftId } : {}),
+    ...(draftIds.length > 0 ? { draftIds } : {}),
+    ...(raw.autoQueue === true ? { autoQueue: true } : {}),
+    ...(fromPath ? { fromPath } : {}),
+    ...(raw.openChannels === true ? { openChannels: true } : {}),
     ...(typeof raw.clipText === "string" && raw.clipText.length > 0 ? { clipText: raw.clipText } : {}),
     ...(raw.newDraft === true ? { newDraft: true } : {}),
     createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
@@ -1118,6 +1158,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
 export function buildStudioUrl(
   baseUrl: string,
   opts: {
+    readonly fromPath?: string;
     readonly articleLang?: string;
     readonly eventId?: string;
     readonly draftId?: string;
@@ -1125,6 +1166,7 @@ export function buildStudioUrl(
   },
 ): string {
   const params = new URLSearchParams();
+  if (opts.fromPath) params.set("from", opts.fromPath);
   if (opts.eventId) params.set("event", opts.eventId);
   if (opts.draftId) params.set("draft", opts.draftId);
   if (opts.draftId && opts.articleLang) params.set("article", opts.articleLang);
@@ -1197,8 +1239,9 @@ export async function runOpenStudioHandoff(
     deps.broadcastCityState(nextCity);
   }
 
-  const hasTarget = Boolean(parsed.eventId || parsed.draftId || parsed.clipText);
-  const wantsHandoff = hasTarget || parsed.newDraft === true;
+  const hasTarget = Boolean(parsed.eventId || parsed.draftId || parsed.draftIds?.length || parsed.clipText);
+  const openChannels = isRecord(rawReq) && rawReq.openChannels === true;
+  const wantsHandoff = hasTarget || parsed.newDraft === true || parsed.autoQueue === true || openChannels;
   let handoff: StudioHandoffState | null = null;
   if (wantsHandoff) {
     handoff = {
@@ -1207,6 +1250,10 @@ export async function runOpenStudioHandoff(
       ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
       ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
       ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
+      ...(parsed.draftIds ? { draftIds: parsed.draftIds } : {}),
+      ...(parsed.autoQueue ? { autoQueue: true } : {}),
+      ...(parsed.fromPath ? { fromPath: parsed.fromPath } : {}),
+      ...(openChannels ? { openChannels: true } : {}),
       ...(parsed.clipText ? { clipText: parsed.clipText.slice(0, 600) } : {}),
       ...(parsed.newDraft ? { newDraft: true } : {}),
       createdAt: deps.nowMs(),
@@ -1215,22 +1262,29 @@ export async function runOpenStudioHandoff(
     deps.broadcastHandoff(handoff);
   }
 
-  const fullUrl = buildStudioUrl(deps.studioBaseUrl, {
-    ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
-    ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
-    ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
-    ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
-  });
+  const baseClean = deps.studioBaseUrl.replace(/\/+$/, "");
+  const isPostWorkspace = /^https?:\/\//.test(baseClean) && /\/post$/.test(baseClean);
+  const fullUrl = isPostWorkspace
+    ? buildStudioUrl(baseClean, {
+        ...(parsed.fromPath ? { fromPath: parsed.fromPath } : {}),
+      })
+    : buildStudioUrl(deps.studioBaseUrl, {
+        ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
+        ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
+        ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
+        ...(parsed.clipText ? { clipText: parsed.clipText } : {}),
+      });
 
   if (deps.openStudioTab === false) {
     return { fullUrl, handoff };
   }
 
-  const existingTabs = await deps.queryStudioTabs(`${deps.studioBaseUrl}*`);
+  const existingTabs = await deps.queryStudioTabs(`${baseClean}*`);
   const hit = existingTabs.find((t) => t.id !== undefined);
   if (hit && hit.id !== undefined) {
+    const shouldNav = isPostWorkspace ? Boolean(parsed.fromPath && hit.url !== fullUrl) : Boolean(hasTarget && hit.url !== fullUrl);
     await deps.updateTab(hit.id, {
-      ...(hasTarget && hit.url !== fullUrl ? { url: fullUrl } : {}),
+      ...(shouldNav ? { url: fullUrl } : {}),
       active: true,
     });
     if (hit.windowId !== undefined) {

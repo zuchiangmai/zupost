@@ -69,8 +69,11 @@ export function selectedCityAccounts(
     if ("handle" in target && typeof target.handle === "string" &&
       normalizeHandle(account.handle).toLowerCase() !== normalizeHandle(target.handle).toLowerCase()) return [];
     const family = account.platform === "ins" ? "instagram" : account.platform;
-    const local = connected.filter((item) => (!item.entityId || item.entityId === entityId) &&
+    const candidates = connected.filter((item) => (!item.entityId || item.entityId === entityId) &&
       item.familyId === family && normalizeHandle(item.handle).toLowerCase() === normalizeHandle(account.handle).toLowerCase());
+    const local = candidates.length > 1 && account.platform === "x"
+      ? candidates.filter((item) => item.defaultChannel === "x-article")
+      : candidates;
     if (local.length !== 1 || !local[0] || selected.has(local[0].id)) return [];
     selected.add(local[0].id);
   }

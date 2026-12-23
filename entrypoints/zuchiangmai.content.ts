@@ -9,7 +9,7 @@ import {
 
 import { cityScopeKey, canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
 import type { CityBridgeBundle } from "../src/contracts/composer.ts";
-import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
+import type { ActiveDeliveryRun, ExtensionStatePayloadWire } from "../src/contracts/messages.ts";
 
 export { parseDraft };
 
@@ -47,7 +47,54 @@ export default defineContentScript({
     try {
       document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
       document.documentElement.dataset.zupostEditions = "1";
+      document.documentElement.dataset.zupostWorkspace = "post";
     } catch {}
+
+    const postExtensionState = (state: ExtensionStatePayloadWire): void => {
+      window.postMessage(
+        {
+          channel: BRIDGE_CHANNEL,
+          direction: "from-extension",
+          type: "ZUPOST_EXTENSION_STATE",
+          payload: state,
+        },
+        window.location.origin,
+      );
+    };
+
+    const requestAndPostExtensionState = (): void => {
+      if (!runtimeAlive()) {
+        cleanup();
+        return;
+      }
+      try {
+        void Promise.resolve(chrome.runtime.sendMessage({ type: "GET_EXTENSION_STATE" }))
+          .then((resp: unknown) => {
+            if (isRecord(resp) && resp.ok === true && isRecord(resp.state)) {
+              const rawState = resp.state;
+              const channels = Array.isArray(rawState.channels) ? rawState.channels : [];
+              const runs = Array.isArray(rawState.runs) ? rawState.runs : [];
+              postExtensionState({
+                version: typeof rawState.version === "string" ? rawState.version : chrome.runtime.getManifest().version,
+                channels,
+                runs,
+              });
+            }
+          })
+          .catch(() => {
+            if (!runtimeAlive()) cleanup();
+          });
+      } catch {
+        cleanup();
+      }
+    };
+
+    const currentNonPostPath = (): string | undefined => {
+      const path = window.location.pathname;
+      if (/^\/post(?:\/|$)/.test(path)) return undefined;
+      const combined = `${path}${window.location.search}`;
+      return combined.startsWith("/") && !combined.startsWith("//") ? combined.slice(0, 500) : undefined;
+    };
 
     const safeRespond = (
       sendResponse: (response?: unknown) => void,
@@ -128,8 +175,22 @@ export default defineContentScript({
         return;
       }
 
-      if (msg.type === "ZUPOST_OPEN_STUDIO" || msg.type === "ZUPOST_OPEN_SIDEPANEL") {
-        const openType = msg.type === "ZUPOST_OPEN_SIDEPANEL" ? "OPEN_SIDEPANEL" : "OPEN_STUDIO";
+      if (msg.type === "ZUPOST_REQUEST_EXTENSION_STATE") {
+        requestAndPostExtensionState();
+        return;
+      }
+
+      if (
+        msg.type === "ZUPOST_OPEN_STUDIO" ||
+        msg.type === "ZUPOST_OPEN_SIDEPANEL" ||
+        msg.type === "ZUPOST_QUEUE_BATCH"
+      ) {
+        const openType =
+          msg.type === "ZUPOST_QUEUE_BATCH"
+            ? "QUEUE_BATCH"
+            : msg.type === "ZUPOST_OPEN_SIDEPANEL"
+              ? "OPEN_SIDEPANEL"
+              : "OPEN_STUDIO";
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
@@ -152,15 +213,25 @@ export default defineContentScript({
             current = incoming;
           }
         }
-        if (openType === "OPEN_STUDIO" && (parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
+        if (
+          (openType === "OPEN_STUDIO" || openType === "QUEUE_BATCH") &&
+          (parsed.draft || parsed.drafts?.length || parsed.draftIds?.length || parsed.draftId || parsed.eventId) &&
+          !cityScopeKey(current?.session)
+        ) {
+          return;
+        }
         const approved = current?.drafts.find(item => !parsed.draft?.targetEditions && item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
+        const fromPath = parsed.fromPath ?? currentNonPostPath();
         safeSend({
           type: openType,
+          ...(fromPath ? { fromPath } : {}),
           ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
+          ...(parsed.draftIds ? { draftIds: parsed.draftIds } : {}),
+          ...(openType === "QUEUE_BATCH" || parsed.autoQueue ? { autoQueue: true } : {}),
           ...(parsed.draft ? { draft: approved ?? parsed.draft } : {}),
           ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
           ...(current ? { bundle: current } : {}),
@@ -208,6 +279,18 @@ export default defineContentScript({
         safeRespond(sendResponse, { ok: true });
         return false;
       }
+      if (rawMsg.type === "EXTENSION_STATE_UPDATED" && isRecord(rawMsg.state)) {
+        const rawState = rawMsg.state;
+        const channels = Array.isArray(rawState.channels) ? rawState.channels : [];
+        const runs = Array.isArray(rawState.runs) ? rawState.runs : [];
+        postExtensionState({
+          version: typeof rawState.version === "string" ? rawState.version : chrome.runtime.getManifest().version,
+          channels,
+          runs,
+        });
+        safeRespond(sendResponse, { ok: true });
+        return false;
+      }
       if (rawMsg.type === "CITY_PULL_STATE") {
         window.postMessage(
           {
@@ -217,6 +300,7 @@ export default defineContentScript({
           },
           window.location.origin,
         );
+        requestAndPostExtensionState();
         safeRespond(sendResponse, { ok: true });
         return false;
       }
@@ -335,5 +419,6 @@ export default defineContentScript({
       },
       window.location.origin,
     );
+    requestAndPostExtensionState();
   },
 });

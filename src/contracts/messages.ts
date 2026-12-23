@@ -56,9 +56,47 @@ export interface StudioHandoffState {
   readonly handoffId: string;
   readonly eventId?: string;
   readonly draftId?: string;
+  readonly draftIds?: readonly string[];
+  readonly autoQueue?: boolean;
+  readonly fromPath?: string;
+  readonly openChannels?: boolean;
   readonly clipText?: string;
   readonly newDraft?: boolean;
   readonly createdAt: number;
+}
+
+export interface ExtensionStateChannelWire {
+  readonly id: string;
+  readonly channel: ChannelId;
+  readonly handle: string;
+  readonly label: string;
+  readonly entityScope: string;
+  readonly subtarget?: string;
+  readonly source: "browser" | "city";
+}
+
+export interface ExtensionStateTargetWire {
+  readonly id: string;
+  readonly channel: ChannelId;
+  readonly handle?: string;
+  readonly state: ChannelRunState["state"];
+  readonly draftUrl?: string;
+  readonly publishedUrl?: string;
+  readonly error?: string;
+}
+
+export interface ExtensionStateRunWire {
+  readonly runId: string;
+  readonly draftId: string;
+  readonly title: string;
+  readonly noteKey?: string;
+  readonly targets: readonly ExtensionStateTargetWire[];
+}
+
+export interface ExtensionStatePayloadWire {
+  readonly version: string;
+  readonly channels: readonly ExtensionStateChannelWire[];
+  readonly runs: readonly ExtensionStateRunWire[];
 }
 
 export type ExtensionRequest =
@@ -84,11 +122,51 @@ export type ExtensionRequest =
   | { readonly type: "END_DELIVERY"; readonly runId: string }
   | { readonly type: "OPEN_CHANNEL_URL"; readonly url: string }
   | { readonly type: "GET_DELIVERIES" }
+  | { readonly type: "GET_EXTENSION_STATE" }
+  | { readonly type: "CHANNELS_UPDATED" }
   | {
-      readonly type: "OPEN_SIDEPANEL";
+      readonly type: "REGISTER_CITY_CONTENT_SCRIPT";
+      readonly cityHost: string;
+      readonly protocol?: "https" | "http";
+    }
+  | {
+      readonly type: "OPEN_WORKSPACE";
+      readonly cityHost?: string;
+      readonly protocol?: "https" | "http";
+      readonly fromPath?: string;
       readonly articleLang?: string;
       readonly eventId?: string;
       readonly draftId?: string;
+      readonly draftIds?: readonly string[];
+      readonly autoQueue?: boolean;
+      readonly openChannels?: boolean;
+      readonly draft?: CityDraftSummary;
+      readonly drafts?: readonly CityDraftSummary[];
+      readonly bundle?: CityBridgeBundle;
+      readonly clipText?: string;
+      readonly newDraft?: boolean;
+    }
+  | {
+      readonly type: "QUEUE_BATCH";
+      readonly fromPath?: string;
+      readonly articleLang?: string;
+      readonly eventId?: string;
+      readonly draftId?: string;
+      readonly draftIds?: readonly string[];
+      readonly autoQueue?: boolean;
+      readonly draft?: CityDraftSummary;
+      readonly drafts?: readonly CityDraftSummary[];
+      readonly bundle?: CityBridgeBundle;
+      readonly clipText?: string;
+    }
+  | {
+      readonly type: "OPEN_SIDEPANEL";
+      readonly fromPath?: string;
+      readonly articleLang?: string;
+      readonly eventId?: string;
+      readonly draftId?: string;
+      readonly draftIds?: readonly string[];
+      readonly autoQueue?: boolean;
       readonly draft?: CityDraftSummary;
       readonly drafts?: readonly CityDraftSummary[];
       readonly bundle?: CityBridgeBundle;
@@ -97,9 +175,12 @@ export type ExtensionRequest =
     }
   | {
       readonly type: "OPEN_STUDIO";
+      readonly fromPath?: string;
       readonly articleLang?: string;
       readonly eventId?: string;
       readonly draftId?: string;
+      readonly draftIds?: readonly string[];
+      readonly autoQueue?: boolean;
       readonly draft?: CityDraftSummary;
       readonly drafts?: readonly CityDraftSummary[];
       readonly bundle?: CityBridgeBundle;
@@ -136,6 +217,8 @@ export type ExtensionResponse =
       readonly openedTab?: boolean;
     }
   | { readonly ok: true; readonly runs: readonly ActiveDeliveryRun[] }
+  | { readonly ok: true; readonly state: ExtensionStatePayloadWire }
+  | { readonly ok: true; readonly registered: boolean }
   | {
       readonly ok: true;
       readonly session: CityIdentitySession | null;
