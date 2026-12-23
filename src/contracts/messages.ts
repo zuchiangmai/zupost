@@ -60,6 +60,7 @@ export interface StudioHandoffState {
   readonly autoQueue?: boolean;
   readonly fromPath?: string;
   readonly openChannels?: boolean;
+  readonly channel?: ChannelId;
   readonly clipText?: string;
   readonly newDraft?: boolean;
   readonly createdAt: number;
@@ -140,6 +141,7 @@ export type ExtensionRequest =
       readonly draftIds?: readonly string[];
       readonly autoQueue?: boolean;
       readonly openChannels?: boolean;
+      readonly channel?: ChannelId;
       readonly draft?: CityDraftSummary;
       readonly drafts?: readonly CityDraftSummary[];
       readonly bundle?: CityBridgeBundle;
@@ -167,6 +169,8 @@ export type ExtensionRequest =
       readonly draftId?: string;
       readonly draftIds?: readonly string[];
       readonly autoQueue?: boolean;
+      readonly openChannels?: boolean;
+      readonly channel?: ChannelId;
       readonly draft?: CityDraftSummary;
       readonly drafts?: readonly CityDraftSummary[];
       readonly bundle?: CityBridgeBundle;

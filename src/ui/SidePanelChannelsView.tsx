@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ChannelId, CityEntityOption } from "../contracts/composer.ts";
 import type { BrowserDiscoveredAccount } from "../contracts/messages.ts";
 import {
@@ -33,12 +33,18 @@ const CHANNEL_OPTIONS: readonly { readonly channel: ChannelId; readonly familyId
   { channel: "farcaster", familyId: "farcaster", label: "Farcaster" },
 ];
 
+export interface ChannelAddRequest {
+  readonly channel: ChannelId;
+  readonly token: string;
+}
+
 export interface SidePanelChannelsViewProps {
   readonly locale: Locale;
   readonly entities: readonly CityEntityOption[];
   readonly activeScope: string;
   readonly mergedAccounts: readonly ConnectedChannelAccount[];
   readonly browserAccounts: readonly ConnectedChannelAccount[];
+  readonly channelRequest?: ChannelAddRequest;
   readonly t: (key: MessageKey, vars?: Readonly<Record<string, string | number>>) => string;
   readonly onBack: () => void;
   readonly onSaveBrowserAccounts: (next: readonly ConnectedChannelAccount[]) => Promise<void>;
@@ -55,9 +61,9 @@ interface FormState {
   readonly xDraftVia: XDraftVia;
 }
 
-function defaultForm(scope: string): FormState {
+function defaultForm(scope: string, channel: ChannelId = "x-article"): FormState {
   return {
-    channel: "x-article",
+    channel,
     handle: "",
     displayName: "",
     subtarget: "",
@@ -95,17 +101,28 @@ export function SidePanelChannelsView(props: SidePanelChannelsViewProps): ReactN
     activeScope,
     mergedAccounts,
     browserAccounts,
+    channelRequest,
     t,
     onBack,
     onSaveBrowserAccounts,
     onNotice,
   } = props;
 
-  const [formOpen, setFormOpen] = useState(mergedAccounts.length === 0);
-  const [form, setForm] = useState<FormState>(() => defaultForm(activeScope));
+  const [formOpen, setFormOpen] = useState(Boolean(channelRequest) || mergedAccounts.length === 0);
+  const [form, setForm] = useState<FormState>(() => defaultForm(activeScope, channelRequest?.channel));
   const [formError, setFormError] = useState("");
   const [scanning, setScanning] = useState(false);
   const [detected, setDetected] = useState<readonly BrowserDiscoveredAccount[]>([]);
+  const appliedRequestToken = useRef(channelRequest?.token);
+
+  useEffect(() => {
+    if (!channelRequest || appliedRequestToken.current === channelRequest.token) return;
+    appliedRequestToken.current = channelRequest.token;
+    setForm(defaultForm(activeScope, channelRequest.channel));
+    setFormError("");
+    setDetected([]);
+    setFormOpen(true);
+  }, [channelRequest, activeScope]);
 
   const startAdd = (): void => {
     setForm(defaultForm(activeScope));

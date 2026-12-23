@@ -223,7 +223,7 @@ export default defineContentScript({
         const approved = current?.drafts.find(item => !parsed.draft?.targetEditions && item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
-        const fromPath = parsed.fromPath ?? currentNonPostPath();
+        const fromPath = openType === "OPEN_SIDEPANEL" ? parsed.fromPath : (parsed.fromPath ?? currentNonPostPath());
         safeSend({
           type: openType,
           ...(fromPath ? { fromPath } : {}),
@@ -231,6 +231,8 @@ export default defineContentScript({
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
           ...(parsed.draftIds ? { draftIds: parsed.draftIds } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels ? { openChannels: true } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.channel ? { channel: parsed.channel } : {}),
           ...(openType === "QUEUE_BATCH" || parsed.autoQueue ? { autoQueue: true } : {}),
           ...(parsed.draft ? { draft: approved ?? parsed.draft } : {}),
           ...(parsed.drafts ? { drafts: parsed.drafts } : {}),

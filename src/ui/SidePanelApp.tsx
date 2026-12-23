@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { injectXArticleMainWorld } from "../adapters/x-article.ts";
 import { matchesHandoff, selectedCityAccounts, sessionForHandoff } from "../core/city-intake.ts";
 import type {
+  ChannelId,
   CityBridgeBundle,
   CityDraftSummary,
   CityEntityOption,
@@ -84,7 +85,7 @@ import {
 import { buildTargetClipboardParts, writeRichClipboard } from "../core/rich-clipboard.ts";
 import { PublicationConfirmation } from "./PublicationConfirmation.tsx";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
-import { SidePanelChannelsView } from "./SidePanelChannelsView.tsx";
+import { type ChannelAddRequest, SidePanelChannelsView } from "./SidePanelChannelsView.tsx";
 import { formatDeckLangLabel } from "../core/deck-article.ts";
 import { progressText, stoppedText, targetName, waitText } from "./delivery-text.ts";
 import { draftEvidence, reviewCounts } from "./panel-status.ts";
@@ -112,6 +113,7 @@ export function SidePanelApp(): ReactNode {
     loadConnectedAccounts().map((a) => a.id),
   );
   const [channelsOpen, setChannelsOpen] = useState(false);
+  const [channelRequest, setChannelRequest] = useState<ChannelAddRequest>();
   const [userPickedScope, setUserPickedScope] = useState(false);
   const [pickedScope, setPickedScope] = useState("");
   const [cities, setCities] = useState<readonly CityRegistryEntry[]>(() => loadCityRegistrySync());
@@ -185,9 +187,16 @@ export function SidePanelApp(): ReactNode {
       readonly draftIds?: readonly string[];
       readonly autoQueue?: boolean;
       readonly openChannels?: boolean;
+      readonly channel?: ChannelId;
       readonly panelOnly?: true;
     }) => {
-      if (handoff.openChannels) setChannelsOpen(true);
+      const wantsChannels = Boolean(handoff.openChannels || handoff.channel);
+      if (wantsChannels) {
+        setChannelsOpen(true);
+        setChannelRequest(
+          handoff.channel ? { channel: handoff.channel, token: handoff.handoffId } : undefined,
+        );
+      }
       if (handoff.draftIds && handoff.draftIds.length > 0) {
         setQueuedDraftIds(handoff.draftIds);
         setFocusedDraftId(handoff.draftId ?? handoff.draftIds[0] ?? "");
@@ -203,6 +212,10 @@ export function SidePanelApp(): ReactNode {
           setQueuedDraftIds([handoff.draftId]);
           setAutoQueuePending(true);
         }
+        void consumeStudioHandoff(handoff.handoffId);
+        return;
+      }
+      if (wantsChannels) {
         void consumeStudioHandoff(handoff.handoffId);
       }
     },
@@ -841,7 +854,12 @@ export function SidePanelApp(): ReactNode {
           <button
             type="button"
             className={channelsOpen ? "zp-ghost on" : "zp-link-btn"}
-            onClick={() => setChannelsOpen((v) => !v)}
+            onClick={() =>
+              setChannelsOpen((v) => {
+                if (v) setChannelRequest(undefined);
+                return !v;
+              })
+            }
           >
             {t("sp.channelsBtn")}
           </button>
@@ -1009,8 +1027,12 @@ export function SidePanelApp(): ReactNode {
           activeScope={effectiveScope}
           mergedAccounts={mergedAccounts}
           browserAccounts={browserAccounts}
+          {...(channelRequest ? { channelRequest } : {})}
           t={t}
-          onBack={() => setChannelsOpen(false)}
+          onBack={() => {
+            setChannelsOpen(false);
+            setChannelRequest(undefined);
+          }}
           onSaveBrowserAccounts={handleSaveBrowserAccounts}
           onNotice={setSyncNotice}
         />
