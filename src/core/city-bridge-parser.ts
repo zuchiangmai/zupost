@@ -24,7 +24,9 @@ import type {
   CitySchedulableAccount,
   CitySchedulablePlatform,
   CityWorkKind,
+  OverseasChannelId,
 } from "../contracts/composer.ts";
+import { V1_OVERSEAS_CHANNELS } from "../contracts/composer.ts";
 import { sameCityScope } from "./city-scope.ts";
 import type { StoredSuggestion } from "./manuscript-loro.ts";
 import type { StudioHandoffState } from "../contracts/messages.ts";
@@ -984,6 +986,13 @@ export function parseCityStatePayload(raw: unknown): CityBridgeBundle | null {
   };
 }
 
+const VALID_OPEN_CHANNELS: ReadonlySet<string> = new Set(V1_OVERSEAS_CHANNELS);
+
+export function parseOpenChannel(raw: unknown): OverseasChannelId | undefined {
+  if (typeof raw !== "string" || !VALID_OPEN_CHANNELS.has(raw)) return undefined;
+  return V1_OVERSEAS_CHANNELS.find((ch) => ch === raw);
+}
+
 export interface ParsedOpenStudioPayload {
   readonly articleLang?: string;
   readonly eventId?: string;
@@ -991,6 +1000,8 @@ export interface ParsedOpenStudioPayload {
   readonly draftIds?: readonly string[];
   readonly autoQueue?: boolean;
   readonly fromPath?: string;
+  readonly openChannels?: boolean;
+  readonly channel?: OverseasChannelId;
   readonly draft?: CityDraftSummary;
   readonly drafts?: readonly CityDraftSummary[];
   readonly bundle?: CityBridgeBundle;
@@ -1049,6 +1060,8 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
         : [];
   const draftIds = inferredDraftIds.length > 0 ? inferredDraftIds : undefined;
   const autoQueue = raw.autoQueue === true || nested?.autoQueue === true;
+  const openChannels = raw.openChannels === true || nested?.openChannels === true;
+  const channel = parseOpenChannel(raw.channel) ?? parseOpenChannel(nested?.channel);
   const fromPath = parseSafeFromPath(raw.fromPath) ?? parseSafeFromPath(nested?.fromPath);
 
   const bundle =
@@ -1093,6 +1106,8 @@ export function parseOpenStudioBridgeMessage(raw: unknown): ParsedOpenStudioPayl
     ...(draftIds ? { draftIds } : {}),
     ...(autoQueue ? { autoQueue: true } : {}),
     ...(fromPath ? { fromPath } : {}),
+    ...(openChannels ? { openChannels: true } : {}),
+    ...(channel ? { channel } : {}),
     ...(articleLang ? { articleLang } : {}),
     ...(draft ? { draft } : {}),
     ...(drafts ? { drafts } : {}),
@@ -1138,6 +1153,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
     ? raw.draftIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
     : [];
   const fromPath = parseSafeFromPath(raw.fromPath);
+  const channel = parseOpenChannel(raw.channel);
   return {
     handoffId: raw.handoffId,
     ...(raw.panelOnly === true ? { panelOnly: true } : {}),
@@ -1149,6 +1165,7 @@ export function parseStudioHandoff(raw: unknown): StudioHandoffState | null {
     ...(raw.autoQueue === true ? { autoQueue: true } : {}),
     ...(fromPath ? { fromPath } : {}),
     ...(raw.openChannels === true ? { openChannels: true } : {}),
+    ...(channel ? { channel } : {}),
     ...(typeof raw.clipText === "string" && raw.clipText.length > 0 ? { clipText: raw.clipText } : {}),
     ...(raw.newDraft === true ? { newDraft: true } : {}),
     createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
@@ -1240,8 +1257,9 @@ export async function runOpenStudioHandoff(
   }
 
   const hasTarget = Boolean(parsed.eventId || parsed.draftId || parsed.draftIds?.length || parsed.clipText);
-  const openChannels = isRecord(rawReq) && rawReq.openChannels === true;
-  const wantsHandoff = hasTarget || parsed.newDraft === true || parsed.autoQueue === true || openChannels;
+  const openChannels = parsed.openChannels === true;
+  const channel = parsed.channel;
+  const wantsHandoff = hasTarget || parsed.newDraft === true || parsed.autoQueue === true || openChannels || Boolean(channel);
   let handoff: StudioHandoffState | null = null;
   if (wantsHandoff) {
     handoff = {
@@ -1254,6 +1272,7 @@ export async function runOpenStudioHandoff(
       ...(parsed.autoQueue ? { autoQueue: true } : {}),
       ...(parsed.fromPath ? { fromPath: parsed.fromPath } : {}),
       ...(openChannels ? { openChannels: true } : {}),
+      ...(channel ? { channel } : {}),
       ...(parsed.clipText ? { clipText: parsed.clipText.slice(0, 600) } : {}),
       ...(parsed.newDraft ? { newDraft: true } : {}),
       createdAt: deps.nowMs(),

@@ -26,6 +26,7 @@ import {
   mergeCityDraftLists,
   parseCityStatePayload,
   parseDraft,
+  parseOpenChannel,
   parseSession,
   parseStoredSuggestion,
   parseStudioHandoff,
@@ -747,7 +748,7 @@ export default defineBackground(() => {
 
   function visibleHandoff(raw: unknown, session?: CityIdentitySession) {
     const item = parseStudioHandoff(raw);
-    if (item?.newDraft && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
+    if ((item?.newDraft || item?.openChannels || item?.channel) && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
     return item?.scope && item.scope === cityScopeKey(session) ? item : null;
   }
 
@@ -1083,7 +1084,7 @@ export default defineBackground(() => {
         const wantsWorkspaceTab =
           req.type === "OPEN_WORKSPACE" ||
           (req.type === "OPEN_STUDIO" && !locked) ||
-          Boolean(fromPath);
+          (req.type !== "OPEN_SIDEPANEL" && Boolean(fromPath));
         const win =
           sender?.tab?.windowId ??
           (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]?.windowId;
@@ -1114,12 +1115,19 @@ export default defineBackground(() => {
           ...(targetProtocol ? { protocol: targetProtocol } : {}),
         });
         const workspaceBase = `${targetOrigin}/post`;
-        const openChannels = req.type === "OPEN_WORKSPACE" && req.openChannels === true;
+        const wantsChannels = req.type === "OPEN_WORKSPACE" || req.type === "OPEN_SIDEPANEL";
+        const openChannels = wantsChannels && req.openChannels === true;
+        const channel = wantsChannels ? parseOpenChannel(req.channel) : undefined;
+        const { openChannels: _ignoredOpenChannels, channel: _ignoredChannel, ...baseReq } =
+          wantsChannels ? req : { ...req, openChannels: undefined, channel: undefined };
+        void _ignoredOpenChannels;
+        void _ignoredChannel;
         await runOpenStudioHandoff(
           {
-            ...req,
+            ...baseReq,
             ...(isQueueBatch ? { autoQueue: true } : {}),
             ...(openChannels ? { openChannels: true } : {}),
+            ...(channel ? { channel } : {}),
             ...(fromPath ? { fromPath } : {}),
           },
           {
