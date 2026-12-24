@@ -22,6 +22,7 @@ import type {
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
 import {
+  cityCreditContextFromSession,
   isRecord,
   mergeCityDraftLists,
   parseCityStatePayload,
@@ -363,7 +364,7 @@ async function upsertReceiptOnCityTab(
   req: UpsertReceiptRequest,
 ): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
   const tabs = await findCityTabs();
-  const wireCreator = serializeWireCreators(req.creator);
+  const wireCreator = serializeWireCreators(req.creator, req.cityDid ? { cityDid: req.cityDid } : undefined);
   const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
   const payload = {
     ...(req.draftId.length <= 128 ? { draftId: req.draftId } : {}),
@@ -631,7 +632,7 @@ async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
   | { readonly ok: true; readonly scheduled: ServerScheduleResult }
   | { readonly ok: false; readonly error: string }
 > {
-  const wireCreator = serializeWireCreators(req.creator);
+  const wireCreator = serializeWireCreators(req.creator, req.cityDid ? { cityDid: req.cityDid } : undefined);
   const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
   const { creator: _rawCreator, creditText: _rawCreditText, ...baseReq } = req;
   void _rawCreator;
@@ -771,7 +772,10 @@ export default defineBackground(() => {
         },
       })
       .catch(() => null);
-    const draft = isRecord(reply) && reply.ok === true ? parseDraft(reply.data) : null;
+    const draft =
+      isRecord(reply) && reply.ok === true
+        ? parseDraft(reply.data, job.cityDid ? { cityDid: job.cityDid } : undefined)
+        : null;
     if (!draft) return false;
     const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
     const cache = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
@@ -1203,10 +1207,12 @@ export default defineBackground(() => {
         const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
         const handoff = visibleHandoff(rawPrev[STORAGE_HANDOFF_KEY], req.session);
         if (!handoff && rawPrev[STORAGE_HANDOFF_KEY]) await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
-        const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
+        const cityCtx = cityCreditContextFromSession(req.session, req.entities);
+        const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d, cityCtx) ?? d);
         const mergedDrafts = mergeCityDraftLists(
           sameCityScope(req.session, prevCity?.session) ? prevCity?.drafts ?? [] : [],
           normalizedDrafts,
+          cityCtx,
         );
         const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(req.materials, req.session.cityHost);

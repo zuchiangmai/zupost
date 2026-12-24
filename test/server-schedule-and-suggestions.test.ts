@@ -4,7 +4,13 @@ import background from "../entrypoints/background.ts";
 import type { CitySchedulableAccount, PublishWork } from "../src/contracts/composer.ts";
 import type { ExtensionRequest, ExtensionResponse } from "../src/contracts/messages.ts";
 import type { ConnectedChannelAccount } from "../src/core/channel-accounts.ts";
-import { parseCityStatePayload, parseStoredSuggestion } from "../src/core/city-bridge-parser.ts";
+import {
+  parseCityStatePayload,
+  parseCreatorCredits,
+  parseMaterial,
+  parseStoredSuggestion,
+  serializeWireCreators,
+} from "../src/core/city-bridge-parser.ts";
 import { buildDemoCityBundle } from "../src/core/demo-seed.ts";
 import { buildServerScheduleRequest, matchSchedulableTargets } from "../src/core/server-schedule.ts";
 
@@ -161,7 +167,7 @@ test("parseCityStatePayload and background bridge route server schedule and edit
 
   const parsedSug = parseStoredSuggestion({
     id: "sug-1",
-    authorLabel: "City Editor",
+    authorLabel: "Suggested edit",
     kind: "replace-text",
     summary: "Sharpen lead",
     targetText: "Before",
@@ -169,6 +175,19 @@ test("parseCityStatePayload and background bridge route server schedule and edit
     createdAt: 123,
   });
   assert.equal(parsedSug?.id, "sug-1");
+  assert.equal(parsedSug?.authorLabel, "Suggested edit");
+  assert.equal(
+    parseStoredSuggestion({ id: "sug-fallback", kind: "replace-text", summary: "Tighten" })?.authorLabel,
+    "Suggested edit",
+  );
+  assert.equal(
+    parseStoredSuggestion({ id: "sug-legacy-ed", authorLabel: "City Editor", kind: "replace-text", summary: "Tighten" })?.authorLabel,
+    "Suggested edit",
+  );
+  assert.equal(
+    parseStoredSuggestion({ id: "sug-legacy-arc", authorLabel: "City Archive", kind: "insert-figure", summary: "Add figure" })?.authorLabel,
+    "Archive",
+  );
 
   const storage: Record<string, unknown> = {};
   const sent: Array<{ tab: number; type: string }> = [];
@@ -211,7 +230,7 @@ test("parseCityStatePayload and background bridge route server schedule and edit
               suggestions: [
                 {
                   id: "sug-fig-1",
-                  authorLabel: "City Archive",
+                  authorLabel: "Archive",
                   kind: "insert-figure",
                   summary: "Add stage photo",
                   figureCid: "cid-p2",
@@ -266,6 +285,7 @@ test("parseCityStatePayload and background bridge route server schedule and edit
     });
     assert.ok(sugResp.ok && "suggestions" in sugResp);
     assert.equal(sugResp.suggestions.length, 1);
+    assert.equal(sugResp.suggestions[0]?.authorLabel, "Archive");
     assert.equal(sugResp.suggestions[0]?.figureCid, "cid-p2");
     assert.deepEqual(sent, [
       { tab: 20, type: "CITY_RPC_SCHEDULE_DRAFT" },
@@ -281,4 +301,137 @@ test("a different X handle must never inherit the entity's scheduled account", (
   const alice = SELECTED.find(item => item.familyId === "x");
   assert.ok(alice);
   assert.equal(matchSchedulableTargets([{ ...alice, handle: "alice" }], SCHEDULABLE, "entity:zcm").length, 0);
+});
+
+test("parseCreatorCredits and parseCityStatePayload strip city self-credits while keeping real people and third-party orgs", () => {
+  const standalone = parseCreatorCredits({
+    creator: [
+      { did: "did:zu:zcm", name: "ZuChiangMai", role: "Author" },
+      { name: "Zuzalu ChiangMai", type: "Organization", role: "Editor" },
+      { did: "did:plc:alice", name: "Alice", role: "Speaker" },
+      { name: "4Seas", type: "Organization", role: "Host" },
+    ],
+    contributor: [{ handle: "@ZuChiangMai", role: "Editor" }, { name: "Bob", role: "Editor" }],
+    translator: [{ name: "Zuzalu Chiang Mai" }],
+    creditText: "ZuChiangMai",
+  });
+  assert.deepEqual(
+    standalone.creator?.map((c) => c.name),
+    ["Alice", "4Seas"],
+  );
+  assert.deepEqual(
+    standalone.contributor?.map((c) => c.name),
+    ["Bob"],
+  );
+  assert.equal(standalone.translator, undefined);
+  assert.equal(standalone.creditText, undefined);
+
+  const customCity = parseCreatorCredits(
+    {
+      creator: [
+        { did: "did:zu:zuberlin", name: "Community Desk", role: "Author" },
+        { name: "ZuBerlin", type: "Organization", role: "Editor" },
+        { did: "did:plc:alice", name: "Alice", role: "Author" },
+      ],
+      agent: [
+        {
+          roleName: "Drafting",
+          model: "example/v1",
+          operator: { did: "did:zu:zuberlin", name: "ZuBerlin", type: "Organization" },
+          with: ["did:zu:zuberlin", "did:plc:alice"],
+        },
+      ],
+      creditText: "ZuBerlin",
+    },
+    { cityDid: "did:zu:zuberlin", cityName: "ZuBerlin" },
+  );
+  assert.deepEqual(
+    customCity.creator?.map((c) => c.name),
+    ["Alice"],
+  );
+  assert.equal(customCity.agent?.[0]?.operator, undefined);
+  assert.deepEqual(customCity.agent?.[0]?.with, ["did:plc:alice"]);
+  assert.equal(customCity.creditText, undefined);
+
+  const wire = serializeWireCreators(
+    [
+      { did: "did:zu:zuberlin", name: "ZuBerlin", type: "Organization" },
+      { did: "did:plc:alice", name: "Alice", role: "Author" },
+    ],
+    { cityDid: "did:zu:zuberlin", cityName: "ZuBerlin" },
+  );
+  assert.deepEqual(wire, [{ did: "did:plc:alice", name: "Alice", roleName: "Author" }]);
+
+  const bundle = parseCityStatePayload({
+    session: {
+      cityHost: "zuberlin.zuzalu.ink",
+      cityDid: "did:zu:zuberlin",
+      viewerDid: "did:plc:alice",
+      activeEntityId: "me:alice",
+      activeEntityKind: "me",
+      activeEntityName: "Alice",
+      autoCredit: true,
+      expectedHandles: {},
+    },
+    entities: [
+      { id: "city:zuberlin", kind: "city", name: "ZuBerlin", expectedHandles: {} },
+      { id: "me:alice", kind: "me", name: "Alice", expectedHandles: {} },
+    ],
+    events: [],
+    materials: [
+      {
+        id: "m1",
+        ref: "arc:m1",
+        pool: "archive",
+        kind: "image",
+        title: "Stage photo",
+        authorName: "ZuBerlin",
+        creator: [{ did: "did:zu:zuberlin", name: "ZuBerlin", type: "Organization" }],
+      },
+    ],
+    drafts: [
+      {
+        id: "d1",
+        format: "article",
+        title: "Recap",
+        lead: "",
+        plainText: "Body",
+        creator: [
+          { did: "did:zu:zuberlin", name: "ZuBerlin", type: "Organization", role: "Editor" },
+          { did: "did:plc:alice", name: "Alice", role: "Speaker" },
+        ],
+        creditText: "ZuChiangMai Sleep Week",
+        updatedAt: 1000,
+      },
+    ],
+    posted: [
+      {
+        key: "p1",
+        at: 1000,
+        title: "Published",
+        excerpt: "",
+        creator: [{ name: "ZuBerlin", type: "Organization" }],
+        receipts: [],
+      },
+    ],
+  });
+  assert.ok(bundle);
+  assert.equal(bundle.materials[0]?.authorName, undefined);
+  assert.equal(bundle.materials[0]?.creator, undefined);
+  assert.deepEqual(
+    bundle.drafts[0]?.creator?.map((c) => c.name),
+    ["Alice"],
+  );
+  assert.equal(bundle.drafts[0]?.creditText, "ZuChiangMai Sleep Week");
+  assert.equal(bundle.posted[0]?.creator, undefined);
+
+  const legacyMaterial = parseMaterial({
+    id: "m-legacy",
+    ref: "arc:m-legacy",
+    pool: "archive",
+    kind: "image",
+    title: "Legacy photo",
+    authorName: "ZuChiangMai",
+  });
+  assert.equal(legacyMaterial?.authorName, undefined);
 });

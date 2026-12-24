@@ -1,6 +1,7 @@
 import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT } from "../src/core/x-draft-rpc.ts";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import {
+  cityCreditContextFromSession,
   isRecord,
   parseCityStatePayload,
   parseDraft,
@@ -317,8 +318,9 @@ export default defineContentScript({
           safeRespond(sendResponse, { ok: false });
           return false;
         }
+        const cityCtx = cityCreditContextFromSession(current?.session, current?.entities) ?? { cityDid };
         void callCityRpc("ZUPOST_CHECK_DRAFT", { cityDid, viewerDid, draftId, revision }).then((res) =>
-          safeRespond(sendResponse, { ok: res.ok === true, data: res.ok ? parseDraft(res.data) : null }),
+          safeRespond(sendResponse, { ok: res.ok === true, data: res.ok ? parseDraft(res.data, cityCtx) : null }),
         );
         return true;
       }
