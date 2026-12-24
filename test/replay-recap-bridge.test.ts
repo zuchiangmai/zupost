@@ -1020,6 +1020,40 @@ test("WorkspaceHub and i18n helpers render Decision 0209 badges, Speaker/Editor 
         replayModalButtons.some((txt) => /Convert|Import Recap|Import Article|转为文章|导入回顾稿|导入文章/i.test(txt)),
         false,
       );
+
+      const bareDeckItem = {
+        id: "deck-no-event",
+        ref: "arc:deck-no-event",
+        pool: "archive" as const,
+        kind: "deck" as const,
+        workKind: "replay" as const,
+        title: "Standalone Slides",
+        deckPages: 3,
+      };
+      modalRoot.render(
+        createElement(AssetLightbox, {
+          locale: "en",
+          item: bareDeckItem,
+          siblings: [bareDeckItem],
+          cityDrafts: [],
+          cityHost: city.session.cityHost,
+          picked: false,
+          mode: "hub",
+          t: tEn,
+          onNavigate: () => {},
+          onClose: () => {},
+          onTogglePick: () => {},
+          onWriteWith: () => {},
+          onConvertToArticle: () => {},
+        }),
+      );
+      const fallbackKicker = await wait(() => {
+        const titleEl = modalHost.querySelector(".zp-deck-fallback-title");
+        return titleEl?.textContent?.trim() === "Standalone Slides"
+          ? modalHost.querySelector(".zp-deck-fallback-kicker")
+          : null;
+      });
+      assert.equal(fallbackKicker.textContent?.trim(), "P1");
     } finally {
       modalRoot.unmount();
     }

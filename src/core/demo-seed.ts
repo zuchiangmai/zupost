@@ -161,7 +161,6 @@ function makePhoto(
     eventId,
     eventTitle,
     at,
-    authorName: "ZuChiangMai",
     excerpt,
     asset: {
       cid: `cid-${id}`,

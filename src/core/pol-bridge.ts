@@ -885,7 +885,7 @@ export async function requestCityEditorialSuggestions(req: EditorialSuggestReque
           : `${firstLong.replace(/[.!]+$/, "")}, keeping sub-second response times completely offline.`;
       out.push({
         id: `demo-sug-text-${Date.now()}`,
-        authorLabel: "City Editor",
+        authorLabel: "Suggested edit",
         kind: "replace-text",
         summary: hasCjk ? "润色首段核心现场细节" : "Tighten opening detail",
         targetText: firstLong,
@@ -905,7 +905,7 @@ export async function requestCityEditorialSuggestions(req: EditorialSuggestReque
       const anchor = paragraphs[Math.min(1, Math.max(0, paragraphs.length - 1))];
       out.push({
         id: `demo-sug-fig-${unusedPhoto.asset.cid}`,
-        authorLabel: "City Archive",
+        authorLabel: "Archive",
         kind: "insert-figure",
         summary: `${/[\u4e00-\u9fff]/.test(req.plainText) ? "插入新入库现场图" : "Add Archive photo"}: ${unusedPhoto.title}`,
         ...(anchor ? { targetText: anchor } : {}),

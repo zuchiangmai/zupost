@@ -650,7 +650,11 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
         ) : (
           <div className="zp-deck-fallback-slide">
             <div className="zp-deck-fallback-kicker">
-              {loadingSlides ? t("modal.loadingSlides") : `${item.eventTitle ?? "ZuChiangMai"} · P${slidePage}`}
+              {loadingSlides
+                ? t("modal.loadingSlides")
+                : item.eventTitle?.trim()
+                  ? `${item.eventTitle.trim()} · P${slidePage}`
+                  : `P${slidePage}`}
             </div>
             <div className="zp-deck-fallback-title">
               {activeChapterForSlide &&
