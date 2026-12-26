@@ -167,6 +167,7 @@ test("content script forwards openChannels and validated channel only for ZUPOST
           channel: "zupost-city-bridge",
           direction: "from-city",
           type: "ZUPOST_OPEN_SIDEPANEL",
+          reqId: "request-a",
           payload: { openChannels: true, channel: "substack" },
         },
       }),
@@ -219,6 +220,7 @@ test("content script forwards openChannels and validated channel only for ZUPOST
       const hits = runtimeSent.filter((m) => m.type === "OPEN_SIDEPANEL");
       return hits.length >= 2 ? hits : null;
     });
+    assert.equal(panelMsgs[0]?.reqId, "request-a");
     assert.equal(panelMsgs[0]?.openChannels, true);
     assert.equal(panelMsgs[0]?.channel, "substack");
     assert.equal("fromPath" in (panelMsgs[0] ?? {}), false);
@@ -235,6 +237,16 @@ test("content script forwards openChannels and validated channel only for ZUPOST
     const batchMsg = await waitUntil(() => runtimeSent.find((m) => m.type === "QUEUE_BATCH"));
     assert.equal("openChannels" in batchMsg, false);
     assert.equal("channel" in batchMsg, false);
+    Reflect.deleteProperty(chrome.runtime, "id");
+    win.dispatchEvent(new win.MessageEvent("message", { source: win, origin: win.location.origin }));
+    assert.equal(win.document.documentElement.dataset.zupostExtension, undefined);
+    assert.equal(win.document.documentElement.dataset.zupostWorkspace, undefined);
+    Reflect.set(chrome.runtime, "id", "reloaded");
+    Reflect.apply(content.main, content, []);
+    const previous = globalThis.zupostBridgeCleanup;
+    Reflect.apply(content.main, content, []);
+    previous?.();
+    assert.equal(win.document.documentElement.dataset.zupostExtension, "0.3.1");
   } finally {
     globalThis.zupostBridgeCleanup?.();
     await win.happyDOM.close();
@@ -439,6 +451,48 @@ test("background OPEN_SIDEPANEL persists openChannels/channel without opening a 
     assert.equal(finalState?.version, "0.3.1");
     assert.equal(finalState?.channels[0]?.channel, "bsky");
     assert.equal(finalState?.channels[0]?.handle, "alice.bsky.social");
+
+    const add = { type: "OPEN_SIDEPANEL", openChannels: true, channel: "x", reqId: "one" } as const;
+    const panel = { id: api.runtime.id, url: api.runtime.getURL("sidepanel.html") };
+    let windowId = 5;
+    let tabId = -1;
+
+    const pull = async () => {
+      const result = await sendBg({ type: "GET_CHANNEL_FORM", windowId }, tabId < 0 ? panel : { ...panel, frameId: 0, tab: { id: tabId, windowId } });
+      assert.ok(result.ok && "handoff" in result);
+      return result.handoff;
+    };
+    await sendBg(add);
+    const first = await pull();
+    assert.equal(first?.channel, "x");
+    assert.ok(first);
+    const ready = { type: "CHANNEL_FORM_READY", windowId, handoffId: first.handoffId, channel: "x" } as const;
+    windowId = 6;
+    assert.equal(await pull(), null);
+    assert.equal((await sendBg({ ...ready, windowId }, panel)).ok, false);
+    windowId = 5;
+    assert.equal((await sendBg({ ...ready, channel: "medium" }, panel)).ok, false);
+    assert.equal((await sendBg(ready, panel)).ok, true);
+    assert.equal((await sendBg(ready, panel)).ok, false);
+    assert.ok(postedToPage.some(m => isRecord(m) && m.type === "ZUPOST_CHANNELS_RESULT" && m.reqId === "one" && m.status === "ready"));
+    assert.equal(createdUrls.length, 1);
+    api.sidePanel.open = async () => { throw Error("denied"); };
+    await sendBg({ type: "OPEN_SIDEPANEL" });
+    assert.equal(createdUrls.length, 1);
+    await sendBg(add);
+    assert.equal(createdUrls.length, 2);
+    assert.equal(await pull(), null);
+    tabId = 20;
+    assert.equal((await pull())?.channel, "x");
+    api.tabs.query = async () => [{ id: 20, windowId: 5, url: createdUrls[1]! }];
+    api.sidePanel.open = () => { throw Error("sync"); };
+    await sendBg({ ...add, reqId: "two" });
+    assert.equal(createdUrls.length, 2);
+    Reflect.deleteProperty(api, "sidePanel");
+    api.tabs.query = async () => [];
+    api.tabs.create = async () => { throw Error("private"); };
+    assert.equal((await sendBg(add)).ok, false);
+    assert.equal(await pull(), null);
   } finally {
     globalThis.zupostBridgeCleanup?.();
     await win.happyDOM.close();
@@ -466,7 +520,11 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
     [STORAGE_CONNECTED_ACCOUNTS_KEY]: [initialAccount],
   };
   const consumedIds: string[] = [];
-  let runtimeListener: ((msg: unknown) => void) | undefined;
+  const listeners = new Set<(msg: unknown) => void>();
+  const runtimeListener = (msg: unknown): void => {
+    for (const listener of listeners) listener(msg);
+  };
+  const confirmations: string[] = [];
   let currentHandoff: StudioHandoffState | null = {
     handoffId: "h-ch-1",
     openChannels: true,
@@ -485,6 +543,8 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
     requestAnimationFrame: ui.requestAnimationFrame.bind(ui),
     cancelAnimationFrame: ui.cancelAnimationFrame.bind(ui),
     chrome: {
+      windows: { getCurrent: async () => ({ id: 5 }) },
+      tabs: { getCurrent: async () => undefined },
       permissions: {
         contains: async () => true,
         request: async () => true,
@@ -505,12 +565,13 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
         id: "zupost",
         onMessage: {
           addListener(fn: (msg: unknown) => void) {
-            runtimeListener = fn;
+            listeners.add(fn);
           },
-          removeListener() {},
+          removeListener(fn: (msg: unknown) => void) { listeners.delete(fn); },
         },
         sendMessage: (req: ExtensionRequest, cb?: (res: ExtensionResponse) => void) => {
           let res: ExtensionResponse = { ok: true, runs: [] };
+          if (req.type === "CHANNEL_FORM_READY") confirmations.push(req.channel);
           if (req.type === "GET_DELIVERIES") res = { ok: true, runs: [] };
           else if (req.type === "GET_CACHED_CITY") {
             res = {
@@ -557,7 +618,7 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
 
     await act(async () => {
       currentHandoff = { handoffId: "h-ch-2", openChannels: true, channel: "bsky", createdAt: 2 };
-      runtimeListener?.({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
+      runtimeListener({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
     });
 
     const warmSelect = await waitUntil(() => {
@@ -572,6 +633,11 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
       Object.getOwnPropertyDescriptor(ui.HTMLInputElement.prototype, "value")?.set?.call(handleInput, "alice.bsky.social");
       handleInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await act(async () => {
+      currentHandoff = { handoffId: "repeat", openChannels: true, channel: "bsky", createdAt: 3 };
+      runtimeListener({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
+    });
+    assert.equal(handleInput.value, "alice.bsky.social");
     const saveBtn = Array.from(host.querySelectorAll(".zp-sp-ch-form button")).find(
       (b): b is HTMLButtonElement => b instanceof HTMLButtonElement && b.textContent === "Save Channel",
     );
@@ -631,11 +697,19 @@ test("SidePanelApp opens inline Channels view from handoff, pre-selects channel 
     await waitUntil(() => (!host.querySelector(".zp-sp-channels") ? true : null));
     await act(async () => {
       currentHandoff = { handoffId: "h-ch-3", openChannels: true, createdAt: 3 };
-      runtimeListener?.({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
+      runtimeListener({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
     });
     await waitUntil(() => (host.querySelector(".zp-sp-channels") ? true : null));
     assert.equal(host.querySelector(".zp-sp-ch-form"), null);
     await waitUntil(() => (consumedIds.includes("h-ch-3") ? true : null));
+    await act(async () => { host.querySelector<HTMLButtonElement>(".zp-sp-channels-head button")?.click(); });
+    assert.equal(host.querySelector(".zp-sp-channels"), null);
+    await act(async () => {
+      currentHandoff = { handoffId: "warm-x", openChannels: true, channel: "x", createdAt: 4 };
+      runtimeListener({ type: "STUDIO_HANDOFF_UPDATED", handoff: currentHandoff });
+    });
+    assert.equal(host.querySelector<HTMLSelectElement>(".zp-sp-ch-form select")?.value, "x");
+    assert.equal(confirmations.at(-1), "x");
   } finally {
     await act(async () => {
       root.unmount();

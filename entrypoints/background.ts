@@ -18,6 +18,7 @@ import type {
 } from "../src/contracts/composer.ts";
 import type {
   ActiveDeliveryRun,
+  StudioHandoffState,
   ExtensionRequest,
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
@@ -946,6 +947,67 @@ export default defineBackground(() => {
     }
   });
 
+  interface FormRoute {
+    readonly windowId: number;
+    readonly tabId: number;
+    readonly documentId?: string;
+    readonly reqId?: string;
+    readonly panel: Promise<boolean>;
+  }
+  interface PendingForm extends FormRoute {
+    readonly handoff: StudioHandoffState;
+    fallbackId?: number;
+  }
+  const forms = new Map<number, PendingForm>();
+
+  async function openPanel(windowId: number): Promise<boolean> {
+    try {
+      if (chrome.sidePanel?.open) {
+        await chrome.sidePanel.open({ windowId });
+        return true;
+      }
+    } catch {}
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "CHECK_CHANNEL_PANEL", windowId });
+      return response?.visible === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function showFallback(form: PendingForm): Promise<void> {
+    const { windowId } = form;
+    const url = chrome.runtime.getURL("sidepanel.html") + "#channels";
+    const existing = (await chrome.tabs.query({ windowId })).find(tab =>
+      tab.windowId === windowId && (tab.url === url || tab.pendingUrl === url));
+    const tab = existing?.id !== undefined
+      ? await chrome.tabs.update(existing.id, { active: true })
+      : await chrome.tabs.create({ windowId, url, active: true });
+    if (tab?.id === undefined) throw Error("Cannot open ZuPost.");
+    form.fallbackId = tab.id;
+  }
+
+  async function channelForm(req: Extract<ExtensionRequest, {type: "CHANNEL_FORM_READY" | "GET_CHANNEL_FORM"}>,
+    sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
+    const form = forms.get(req.windowId);
+    const panel = sender?.id === chrome.runtime.id && !sender?.tab && (sender?.frameId === undefined || sender.frameId === 0) &&
+      sender?.url === chrome.runtime.getURL("sidepanel.html");
+    const allowed = form && (form.fallbackId === undefined ? panel : studioSender(sender)) &&
+      sender?.tab?.id === form.fallbackId &&
+      (!sender?.tab || sender.tab.windowId === form.windowId) &&
+      visibleHandoff(form.handoff, await currentSession()) && forms.get(req.windowId) === form;
+    if (req.type === "GET_CHANNEL_FORM") return { ok: true, handoff: allowed ? form.handoff : null };
+    if (!allowed || form.handoff.handoffId !== req.handoffId || form.handoff.channel !== req.channel)
+      return { ok: false, error: "No matching form." };
+    forms.delete(req.windowId);
+    if (form.reqId) {
+      await chrome.tabs.sendMessage(form.tabId, {
+        type: "ZUPOST_CHANNELS_RESULT", reqId: form.reqId, target: req.channel, status: "ready",
+      }, form.documentId ? { documentId: form.documentId } : { frameId: 0 }).catch(() => {});
+    }
+    return { ok: true, runs: [] };
+  }
+
   async function handleRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
     if (
       req.type === "BRIDGE_SYNC_CITY" ||
@@ -955,7 +1017,14 @@ export default defineBackground(() => {
       req.type === "OPEN_SIDEPANEL" ||
       req.type === "CONSUME_STUDIO_HANDOFF"
     ) {
-      const operation = writes.then(() => executeRequest(req, sender));
+      const tab = sender?.tab;
+      const route = req.type === "OPEN_SIDEPANEL" && req.openChannels && parseOpenChannel(req.channel) &&
+        !req.draft && !req.drafts?.length && !req.draftId && !req.draftIds?.length && !req.autoQueue &&
+        !req.clipText && !req.newDraft && !req.eventId && !req.fromPath && tab?.id !== undefined && tab.windowId >= 0
+        ? { windowId: tab.windowId, tabId: tab.id, ...(sender?.documentId ? { documentId: sender.documentId } : {}),
+            ...(req.reqId ? { reqId: req.reqId } : {}), panel: openPanel(tab.windowId) }
+        : undefined;
+      const operation = writes.then(() => executeRequest(req, sender, route));
       writes = operation.then(() => {}, () => {});
       return operation;
     }
@@ -967,7 +1036,7 @@ export default defineBackground(() => {
     return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
   }
 
-  async function executeRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
+  async function executeRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender, route?: FormRoute): Promise<ExtensionResponse> {
     if (
       req.type === "START_DELIVERY" ||
       req.type === "RETRY_TARGET" ||
@@ -1078,6 +1147,9 @@ export default defineBackground(() => {
         const registered = await registerCustomCityScript(req.cityHost, req.protocol);
         return { ok: true, registered };
       }
+      case "GET_CHANNEL_FORM":
+      case "CHANNEL_FORM_READY":
+        return channelForm(req, sender);
       case "OPEN_WORKSPACE":
       case "QUEUE_BATCH":
       case "OPEN_SIDEPANEL":
@@ -1092,8 +1164,8 @@ export default defineBackground(() => {
         const win =
           sender?.tab?.windowId ??
           (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]?.windowId;
-        let panelOpened = false;
-        if (win !== undefined && chrome.sidePanel?.open) {
+        let panelOpened = route ? await route.panel : false;
+        if (!route && win !== undefined && chrome.sidePanel?.open) {
           panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
         }
         const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
@@ -1153,6 +1225,20 @@ export default defineBackground(() => {
               await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
             },
             writeHandoff: async (handoff) => {
+              if (route) {
+                const form: PendingForm = { ...route, handoff: scope ? { ...handoff, scope } : handoff };
+                forms.set(route.windowId, form);
+                try {
+                  if (!panelOpened) await showFallback(form);
+                } catch {
+                  forms.delete(route.windowId);
+                  throw Error("Cannot open ZuPost.");
+                }
+                setTimeout(() => {
+                  if (forms.get(route.windowId) === form) forms.delete(route.windowId);
+                }, 15000);
+                return;
+              }
               await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
             },
             broadcastCityState: (nextCity) => {
@@ -1164,6 +1250,10 @@ export default defineBackground(() => {
                 .catch(() => {});
             },
             broadcastHandoff: (handoff) => {
+              if (route) {
+                void chrome.runtime.sendMessage({ type: "CHANNEL_FORM_UPDATED", windowId: route.windowId }).catch(() => {});
+                return;
+              }
               chrome.runtime
                 .sendMessage({
                   type: "STUDIO_HANDOFF_UPDATED",
