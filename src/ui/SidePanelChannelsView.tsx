@@ -13,7 +13,7 @@ import {
   normalizeSubstackSubdomain,
 } from "../core/channel-settings.ts";
 import { platformToFamilyId } from "../core/entity-scope.ts";
-import { discoverPlatformAccounts } from "../core/pol-bridge.ts";
+import { discoverPlatformAccounts, sendExtensionRequest } from "../core/pol-bridge.ts";
 import { ChannelBrandIcon } from "./ChannelBrandIcon.tsx";
 import type { Locale, MessageKey } from "./i18n.ts";
 
@@ -118,11 +118,27 @@ export function SidePanelChannelsView(props: SidePanelChannelsViewProps): ReactN
   useEffect(() => {
     if (!channelRequest || appliedRequestToken.current === channelRequest.token) return;
     appliedRequestToken.current = channelRequest.token;
+    if (formOpen && form.editingId === undefined && form.channel === channelRequest.channel) return;
     setForm(defaultForm(activeScope, channelRequest.channel));
     setFormError("");
     setDetected([]);
     setFormOpen(true);
-  }, [channelRequest, activeScope]);
+  }, [channelRequest, activeScope, formOpen, form.channel, form.editingId]);
+
+  const confirmed = useRef<string | undefined>(undefined);
+  const formatSelect = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (!channelRequest || !formOpen || form.editingId !== undefined || confirmed.current === channelRequest.token ||
+        formatSelect.current?.value !== channelRequest.channel || typeof chrome === "undefined" || !chrome.windows?.getCurrent) return;
+    confirmed.current = channelRequest.token;
+    void chrome.windows.getCurrent().then(({ id }) => {
+      if (id !== undefined && formatSelect.current?.value === channelRequest.channel &&
+          appliedRequestToken.current === channelRequest.token) {
+        void sendExtensionRequest({ type: "CHANNEL_FORM_READY", windowId: id,
+          handoffId: channelRequest.token, channel: channelRequest.channel });
+      }
+    });
+  }, [channelRequest, formOpen, form.channel, form.editingId]);
 
   const startAdd = (): void => {
     setForm(defaultForm(activeScope));
@@ -246,6 +262,7 @@ export function SidePanelChannelsView(props: SidePanelChannelsViewProps): ReactN
             <span>{t("sp.channelsFormat")}</span>
             <select
               className="zp-chset-select"
+              ref={formatSelect}
               value={form.channel}
               onChange={(ev) => setForm({ ...form, channel: ev.target.value })}
             >

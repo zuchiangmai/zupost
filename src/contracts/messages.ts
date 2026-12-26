@@ -163,6 +163,7 @@ export type ExtensionRequest =
     }
   | {
       readonly type: "OPEN_SIDEPANEL";
+      readonly reqId?: string;
       readonly fromPath?: string;
       readonly articleLang?: string;
       readonly eventId?: string;
@@ -191,6 +192,8 @@ export type ExtensionRequest =
       readonly clipText?: string;
       readonly newDraft?: boolean;
     }
+  | { readonly type: "GET_CHANNEL_FORM"; readonly windowId: number }
+  | { readonly type: "CHANNEL_FORM_READY"; readonly windowId: number; readonly handoffId: string; readonly channel: ChannelId }
   | { readonly type: "CONSUME_STUDIO_HANDOFF"; readonly handoffId?: string }
   | {
       readonly type: "BRIDGE_SYNC_CITY";

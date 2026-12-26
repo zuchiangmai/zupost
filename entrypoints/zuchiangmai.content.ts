@@ -45,7 +45,9 @@ export default defineContentScript({
       }
     };
 
+    const owner = crypto.randomUUID();
     try {
+      document.documentElement.dataset.zupostOwner = owner;
       document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
       document.documentElement.dataset.zupostEditions = "1";
       document.documentElement.dataset.zupostWorkspace = "post";
@@ -131,16 +133,26 @@ export default defineContentScript({
         );
       });
 
+    const report = (reqId: string, target: string, status: "ready" | "failed"): void => {
+      window.postMessage({ channel: BRIDGE_CHANNEL, direction: "from-extension", type: "ZUPOST_CHANNELS_RESULT",
+        reqId, target, status }, window.location.origin);
+    };
+
     const safeSend = (msg: Readonly<Record<string, unknown>>): void => {
       if (!runtimeAlive()) {
         cleanup();
         return;
       }
       try {
-        void chrome.runtime.sendMessage(msg).catch(() => {
+        const fail = (): void => {
+          if (typeof msg.reqId === "string" && typeof msg.channel === "string") report(msg.reqId, msg.channel, "failed");
           if (!runtimeAlive()) cleanup();
-        });
+        };
+        void chrome.runtime.sendMessage(msg).then((res: unknown) => {
+          if (isRecord(res) && res.ok === false) fail();
+        }, fail);
       } catch {
+        if (typeof msg.reqId === "string" && typeof msg.channel === "string") report(msg.reqId, msg.channel, "failed");
         cleanup();
       }
     };
@@ -227,6 +239,9 @@ export default defineContentScript({
         const fromPath = openType === "OPEN_SIDEPANEL" ? parsed.fromPath : (parsed.fromPath ?? currentNonPostPath());
         safeSend({
           type: openType,
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels && parsed.channel &&
+            typeof msg.reqId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(msg.reqId) ? { reqId: msg.reqId } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels && parsed.newDraft ? { newDraft: true } : {}),
           ...(fromPath ? { fromPath } : {}),
           ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
@@ -262,6 +277,12 @@ export default defineContentScript({
       sendResponse: (response?: unknown) => void,
     ): boolean => {
       if (!isRecord(rawMsg) || typeof rawMsg.type !== "string") return false;
+      if (rawMsg.type === "ZUPOST_CHANNELS_RESULT" && typeof rawMsg.reqId === "string" &&
+          typeof rawMsg.target === "string" && rawMsg.status === "ready") {
+        report(rawMsg.reqId, rawMsg.target, rawMsg.status);
+        safeRespond(sendResponse, { ok: true });
+        return false;
+      }
       if (rawMsg.type === "CITY_PUSH_DELIVERY_STATUS" && Array.isArray(rawMsg.runs)) {
         if (!current?.session || !cityScopeKey(current.session)) {
           safeRespond(sendResponse, { ok: false });
@@ -394,6 +415,13 @@ export default defineContentScript({
     };
 
     const cleanup = (): void => {
+      const data = document.documentElement.dataset;
+      if (data.zupostOwner === owner) {
+        delete data.zupostOwner;
+        delete data.zupostExtension;
+        delete data.zupostEditions;
+        delete data.zupostWorkspace;
+      }
       window.removeEventListener("message", onWindowMessage);
       try {
         chrome.runtime.onMessage.removeListener(onRuntimeMessage);
