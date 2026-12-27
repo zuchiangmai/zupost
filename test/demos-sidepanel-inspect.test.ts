@@ -636,6 +636,9 @@ for (const withheld of ["GET_CACHED_CITY", "GET_DELIVERIES"] as const) {
       await flushPanel();
       assert.equal(late.length, 1, "polls must not supersede a slow read");
       t.mock.timers.tick(7000);
+      await Promise.resolve();
+      t.mock.timers.tick(400);
+      assert.equal(late.length, 1, "a poll due before React cleanup must respect the timeout");
       await flushPanel();
       const retry = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent === "Retry");
       assert.ok(retry, host.textContent ?? "");
