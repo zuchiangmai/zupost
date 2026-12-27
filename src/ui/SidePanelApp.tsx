@@ -127,6 +127,7 @@ export function SidePanelApp(): ReactNode {
   const [readState, setReadState] = useState<"loading" | "ready" | "failed">("loading");
   const loading = readState !== "ready";
   const reading = useRef(false);
+  const pollingPaused = useRef(false);
   const mounted = useRef(false);
   const lastHandoff = useRef("");
   const [checking, setChecking] = useState<DeliveryTargetRef>();
@@ -259,9 +260,13 @@ export function SidePanelApp(): ReactNode {
         applyHandoff(city.handoff);
       }
       setCityConnected(city.connected);
+      pollingPaused.current = false;
       setReadState("ready");
     } catch {
-      if (mounted.current && id === requestId.current) setReadState("failed");
+      if (mounted.current && id === requestId.current) {
+        pollingPaused.current = true;
+        setReadState("failed");
+      }
     } finally {
       reading.current = false;
       if (mounted.current && id !== requestId.current) void refresh();
@@ -333,7 +338,9 @@ export function SidePanelApp(): ReactNode {
 
   useEffect(() => {
     if (readState === "failed") return;
-    const timer = setInterval(() => void refresh(), 2500);
+    const timer = setInterval(() => {
+      if (!pollingPaused.current) void refresh();
+    }, 2500);
     return () => clearInterval(timer);
   }, [readState]);
 
