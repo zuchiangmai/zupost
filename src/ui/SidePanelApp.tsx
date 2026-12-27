@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { injectXArticleMainWorld } from "../adapters/x-article.ts";
+import { withDeadline } from "../core/scripting-deadline.ts";
 import { matchesHandoff, selectedCityAccounts, sessionForHandoff } from "../core/city-intake.ts";
 import type {
   ChannelId,
@@ -123,7 +124,11 @@ export function SidePanelApp(): ReactNode {
   const [cityError, setCityError] = useState("");
   const [pendingTrustCity, setPendingTrustCity] = useState<CityRegistryEntry | null>(null);
   const [preparingQuick, setPreparingQuick] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [readState, setReadState] = useState<"loading" | "ready" | "failed">("loading");
+  const loading = readState !== "ready";
+  const reading = useRef(false);
+  const mounted = useRef(false);
+  const lastHandoff = useRef("");
   const [checking, setChecking] = useState<DeliveryTargetRef>();
   const [offline, setOffline] = useState(() => navigator.onLine === false);
   const requestId = useRef(0);
@@ -190,6 +195,8 @@ export function SidePanelApp(): ReactNode {
       readonly channel?: ChannelId;
       readonly panelOnly?: true;
     }) => {
+      if (lastHandoff.current === handoff.handoffId) return;
+      lastHandoff.current = handoff.handoffId;
       const wantsChannels = Boolean(handoff.openChannels || handoff.channel);
       if (wantsChannels) {
         setChannelsOpen(true);
@@ -222,43 +229,47 @@ export function SidePanelApp(): ReactNode {
     [],
   );
 
-  const fetchPanel = async (): Promise<void> => {
-    const id = ++requestId.current;
-    const [nextRuns, city, storedAccounts, storedCities, storedActiveHost] = await Promise.all([
-      requestDeliveries({ type: "GET_DELIVERIES" }),
-      fetchCityBridgeState(),
-      loadConnectedAccountsFromStorage(),
-      loadCityRegistry(),
-      loadActiveCityHost(),
-    ]);
-    if (id !== requestId.current) return;
-    if (nextRuns) {
-      setRuns(nextRuns.filter((item) => canAccessDelivery(item.job, city.bundle.session)));
-    }
-    setCitySession(city.bundle.session);
-    setEntities(city.bundle.entities ?? []);
-    setCityDrafts(city.bundle.drafts);
-    setAuthorized(city.bundle.schedulableAccounts ?? []);
-    setBrowserAccounts(storedAccounts);
-    setCities(storedCities);
-    setActiveCityHost(storedActiveHost || city.bundle.session.cityHost || DEFAULT_CITY_HOST);
-    if (city.handoff) {
-      applyHandoff(city.handoff);
-    }
-    setCityConnected(city.connected);
-  };
-
   const refresh = async (): Promise<void> => {
+    if (reading.current) return;
+    reading.current = true;
+    const id = ++requestId.current;
     try {
-      await fetchPanel();
+      const [nextRuns, city, storedAccounts, storedCities, storedActiveHost] = await withDeadline(
+        Promise.all([
+          requestDeliveries({ type: "GET_DELIVERIES" }),
+          fetchCityBridgeState({ requireResponse: true }),
+          loadConnectedAccountsFromStorage(),
+          loadCityRegistry(),
+          loadActiveCityHost(),
+        ]),
+        12000,
+        new Error("The panel could not refresh in time."),
+      );
+      if (!mounted.current || id !== requestId.current) return;
+      if (nextRuns === null) throw new Error("Draft status unavailable.");
+      setRuns(nextRuns.filter((item) => canAccessDelivery(item.job, city.bundle.session)));
+      setCitySession(city.bundle.session);
+      setEntities(city.bundle.entities ?? []);
+      setCityDrafts(city.bundle.drafts);
+      setAuthorized(city.bundle.schedulableAccounts ?? []);
+      setBrowserAccounts(storedAccounts);
+      setCities(storedCities);
+      setActiveCityHost(storedActiveHost || city.bundle.session.cityHost || DEFAULT_CITY_HOST);
+      if (city.handoff) {
+        applyHandoff(city.handoff);
+      }
+      setCityConnected(city.connected);
+      setReadState("ready");
     } catch {
-      setSyncNotice(t("sp.syncError"));
+      if (mounted.current && id === requestId.current) setReadState("failed");
     } finally {
-      setLoading(false);
+      reading.current = false;
+      if (mounted.current && id !== requestId.current) void refresh();
     }
   };
 
   useEffect(() => {
+    mounted.current = true;
     const connectivity = () => {
       setOffline(navigator.onLine === false);
       if (navigator.onLine) void refresh();
@@ -277,13 +288,16 @@ export function SidePanelApp(): ReactNode {
       setSyncNotice("");
     });
     const unsubHandoff = subscribeStudioHandoffUpdates((handoff) => {
+      ++requestId.current;
       applyHandoff(handoff);
       void refresh();
     });
     const unsubSessions = subscribeChannelSessionChanges(() => {
+      ++requestId.current;
       void refresh();
     });
     const onStorage = (): void => {
+      ++requestId.current;
       setBrowserAccounts(loadConnectedAccounts());
     };
     const onChromeStorage = (
@@ -291,6 +305,7 @@ export function SidePanelApp(): ReactNode {
       area: string,
     ): void => {
       if (area === "local" && STORAGE_CONNECTED_ACCOUNTS_KEY in changes) {
+        ++requestId.current;
         void loadConnectedAccountsFromStorage().then(setBrowserAccounts);
       }
     };
@@ -300,10 +315,8 @@ export function SidePanelApp(): ReactNode {
     if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
       chrome.storage.onChanged.addListener(onChromeStorage);
     }
-    const timer = setInterval(() => {
-      void refresh();
-    }, 2500);
     return () => {
+      mounted.current = false;
       window.removeEventListener("online", connectivity);
       window.removeEventListener("offline", connectivity);
       unsub();
@@ -315,9 +328,14 @@ export function SidePanelApp(): ReactNode {
       if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
         chrome.storage.onChanged.removeListener(onChromeStorage);
       }
-      clearInterval(timer);
     };
   }, [applyHandoff]);
+
+  useEffect(() => {
+    if (readState === "failed") return;
+    const timer = setInterval(() => void refresh(), 2500);
+    return () => clearInterval(timer);
+  }, [readState]);
 
   const acceptRuns = (items: readonly ActiveDeliveryRun[]) => {
     ++requestId.current;
@@ -361,6 +379,7 @@ export function SidePanelApp(): ReactNode {
     }
     setPendingTrustCity(null);
     const saved = await saveActiveCityHost(entry.host);
+    ++requestId.current;
     setActiveCityHost(saved);
     await openWorkspace({ host: entry.host, protocol: entry.protocol });
     void handleRefreshCity();
@@ -388,6 +407,7 @@ export function SidePanelApp(): ReactNode {
     const nextCities = await saveCityRegistry(upsertCityEntry(cities, entry));
     setCities(nextCities);
     const savedHost = await saveActiveCityHost(entry.host);
+    ++requestId.current;
     setActiveCityHost(savedHost);
     setAddingCity(false);
     setCityInput("");
@@ -408,6 +428,7 @@ export function SidePanelApp(): ReactNode {
     const nextCities = await saveCityRegistry(upsertCityEntry(cities, entry));
     setCities(nextCities);
     const savedHost = await saveActiveCityHost(entry.host);
+    ++requestId.current;
     setActiveCityHost(savedHost);
     setPendingTrustCity(null);
     await sendExtensionRequest({
@@ -482,6 +503,7 @@ export function SidePanelApp(): ReactNode {
       setSyncNotice(t("city.standaloneHint"));
       return;
     }
+    ++requestId.current;
     setCitySession(res.bundle.session);
     setEntities(res.bundle.entities ?? []);
     setCityDrafts(res.bundle.drafts);
@@ -962,7 +984,22 @@ export function SidePanelApp(): ReactNode {
       ) : null}
 
       {offline && <div role="status" className="zp-sp-warning">{t("sp.offline")}</div>}
-      {loading ? (
+      {readState === "failed" ? (
+        <div className="zp-sp-warning zp-sp-retry">
+          <span role="status">{t("sp.syncError")}</span>
+          <button
+            type="button"
+            className="zp-link-btn accent"
+            disabled={offline}
+            onClick={() => {
+              setReadState("loading");
+              void refresh();
+            }}
+          >
+            {t("sp.retry")}
+          </button>
+        </div>
+      ) : loading ? (
         <div role="status" className="zp-sp-progress">{t("sp.loading")}</div>
       ) : cityConnected ? (
         <div className="zp-sp-done-row">
@@ -1020,6 +1057,7 @@ export function SidePanelApp(): ReactNode {
 
       {syncNotice && <div role="status" className="zp-sp-notice">{syncNotice}</div>}
 
+      <div hidden={loading && !channelsOpen} inert={loading && !channelsOpen}>
       {channelsOpen ? (
         <SidePanelChannelsView
           locale={locale}
@@ -1036,7 +1074,7 @@ export function SidePanelApp(): ReactNode {
           onSaveBrowserAccounts={handleSaveBrowserAccounts}
           onNotice={setSyncNotice}
         />
-      ) : loading ? null : showBatchCard ? (
+      ) : showBatchCard ? (
         <section className="zp-sp-focus-card" style={{ marginTop: 12 }}>
           <div className="zp-sp-muted-row">
             <strong>{t("sp.batchHead", { count: queuedDrafts.length })}</strong>
@@ -1569,6 +1607,7 @@ export function SidePanelApp(): ReactNode {
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -1677,7 +1716,13 @@ function LockedDrafts({
       <ol className="zp-sp-list">
         {accounts.map((account) => {
           const edition = editions?.get(account.id);
-          const old = linked.get(account.id);
+          const old = errors.has(account.id) ? undefined : linked.get(account.id);
+          const checking = reading === account.id;
+          const label = checking
+            ? t("sp.checking")
+            : old
+              ? old.title + " · #" + old.url.split("/").at(-1)
+              : t("sp.linkDraft");
           return (
             <li className="zp-sp-task" key={account.id}>
               <div className="zp-sp-account">
@@ -1694,15 +1739,13 @@ function LockedDrafts({
                 <button
                   type="button"
                   className="zp-original"
-                  aria-label={t("sp.linkDraft") + " · " + (account.handle || account.displayName)}
+                  aria-busy={checking}
+                  aria-label={label + " · " + (account.handle || account.displayName)}
                   disabled={busy}
                   onClick={() => void link(account)}
                 >
-                  {reading === account.id
-                    ? t("sp.checking")
-                    : old
-                      ? "✓ " + old.title + " · #" + old.url.split("/").at(-1)
-                      : t("sp.linkDraft")}
+                  {old && !checking && <span aria-hidden="true">✓ </span>}
+                  {label}
                 </button>
               )}
               {update && picker?.account === account.id && (
