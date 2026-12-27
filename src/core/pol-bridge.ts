@@ -277,7 +277,7 @@ function deriveEventsFromMaterials(materials: readonly CityMaterialItem[]): read
   return [...seen.values()].sort((a, b) => b.at - a.at);
 }
 
-export async function fetchCityBridgeState(): Promise<{
+export async function fetchCityBridgeState(options?: { requireResponse: boolean }): Promise<{
   readonly bundle: CityBridgeBundle;
   readonly connected: boolean;
   readonly handoff: StudioHandoffState | null;
@@ -294,6 +294,9 @@ export async function fetchCityBridgeState(): Promise<{
     };
   }
   const res = await sendExtensionRequest({ type: "GET_CACHED_CITY" });
+  if (options?.requireResponse && (!res.ok || !("session" in res))) {
+    throw new Error("The workspace did not respond.");
+  }
   if (res.ok && "session" in res && (res.session || res.drafts.length > 0)) {
     const session = res.session ?? EMPTY_CITY_SESSION;
     const entities = res.entities.length > 0 ? res.entities : res.session ? buildFallbackEntities(res.session) : [];

@@ -188,6 +188,19 @@
   background: var(--zp-clay-bg);
 }
 
+.zp-sp-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.zp-sp-retry button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
 .zp-sp-options {
   color: var(--zp-ink-2);
   font-size: 13px;
