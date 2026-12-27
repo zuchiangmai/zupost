@@ -317,12 +317,12 @@ export function SidePanelApp(): ReactNode {
     }
     return () => {
       mounted.current = false;
-      window.removeEventListener("online", connectivity);
-      window.removeEventListener("offline", connectivity);
       unsub();
       unsubHandoff();
       unsubSessions();
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("online", connectivity);
+        window.removeEventListener("offline", connectivity);
         window.removeEventListener("storage", onStorage);
       }
       if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {

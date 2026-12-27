@@ -467,6 +467,8 @@ async function mountPanel(t: TestContext, sendMessage: (req: ExtensionRequest, c
   const root = createRoot(host);
   t.after(async () => {
     root.unmount();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await ui.happyDOM.waitUntilComplete();
     await ui.happyDOM.close();
     for (const key of [...domKeys, "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "chrome"]) {
       const desc = saved[key];
