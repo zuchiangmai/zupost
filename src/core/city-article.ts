@@ -112,7 +112,7 @@ export function renderMarkedInlineHtml(
   }
   const normalized: CityArticleTextMark[] = [];
   for (const rawMark of marks) {
-    const parsed = parseArticleMark(rawMark, text.length);
+    const parsed = parseArticleMark(rawMark, text);
     if (parsed) normalized.push(parsed);
   }
   if (normalized.length === 0) {

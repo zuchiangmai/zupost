@@ -18,20 +18,41 @@ import type {
 } from "../src/contracts/composer.ts";
 import type {
   ActiveDeliveryRun,
+  StudioHandoffState,
   ExtensionRequest,
   ExtensionResponse,
 } from "../src/contracts/messages.ts";
 import {
+  cityCreditContextFromSession,
   isRecord,
   mergeCityDraftLists,
   parseCityStatePayload,
   parseDraft,
+  parseOpenChannel,
   parseSession,
   parseStoredSuggestion,
   parseStudioHandoff,
   runOpenStudioHandoff,
   serializeWireCreators,
 } from "../src/core/city-bridge-parser.ts";
+import {
+  loadConnectedAccountsFromStorage,
+  STORAGE_CONNECTED_ACCOUNTS_KEY,
+} from "../src/core/channel-accounts.ts";
+import {
+  cityEntryFromSession,
+  cityOriginFromEntry,
+  cityOriginPattern,
+  cityWorkspaceUrl,
+  DEFAULT_CITY_HOST,
+  isBuiltInCityHost,
+  loadActiveCityHost,
+  loadCityRegistry,
+  normalizeCityHost,
+  saveCityRegistry,
+  upsertCityEntry,
+} from "../src/core/city-registry.ts";
+import { buildExtensionStatePayload } from "../src/core/extension-state.ts";
 import type { StoredSuggestion } from "../src/core/manuscript-loro.ts";
 import { automaticJob, canQueueFill, matchesAccount, readFillRules, serializedFills } from "../src/core/auto-fill.ts";
 import { canAccessDelivery, cityScopeKey, sameCityScope } from "../src/core/city-scope.ts";
@@ -58,6 +79,21 @@ function getCityTabPatterns(): string[] {
   return hosts.includes("http://127.0.0.1/*")
     ? [...BASE_CITY_TAB_PATTERNS, "http://127.0.0.1/*"]
     : [...BASE_CITY_TAB_PATTERNS];
+}
+
+async function getAllCityTabPatterns(): Promise<string[]> {
+  const patterns = new Set(getCityTabPatterns());
+  const registry = await loadCityRegistry().catch(() => []);
+  for (const entry of registry) {
+    if (isBuiltInCityHost(entry.host)) {
+      patterns.add(cityOriginPattern(entry));
+      continue;
+    }
+    const origin = cityOriginPattern(entry);
+    const allowed = await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false);
+    if (allowed) patterns.add(origin);
+  }
+  return [...patterns];
 }
 const DEFAULT_CITY_LOGIN_URL = "https://zuchiangmai.com/post";
 
@@ -189,7 +225,8 @@ async function downscaleImageBytes(
   }
 }
 async function findCityTabs(): Promise<readonly chrome.tabs.Tab[]> {
-  return chrome.tabs.query({ url: getCityTabPatterns() });
+  const patterns = await getAllCityTabPatterns();
+  return chrome.tabs.query({ url: patterns });
 }
 
 async function sendBlobRequestToTab(
@@ -328,7 +365,7 @@ async function upsertReceiptOnCityTab(
   req: UpsertReceiptRequest,
 ): Promise<{ readonly noteKey: string; readonly receiptCount: number } | null> {
   const tabs = await findCityTabs();
-  const wireCreator = serializeWireCreators(req.creator);
+  const wireCreator = serializeWireCreators(req.creator, req.cityDid ? { cityDid: req.cityDid } : undefined);
   const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
   const payload = {
     ...(req.draftId.length <= 128 ? { draftId: req.draftId } : {}),
@@ -408,13 +445,13 @@ async function callOrderedCityTabRpc(
 
 function studioSender(sender?: chrome.runtime.MessageSender): boolean {
   return !!sender?.id && sender.id === chrome.runtime.id && sender.frameId === 0 &&
-    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("studio.html");
+    sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("sidepanel.html");
 }
 
 function extensionUiSender(sender?: chrome.runtime.MessageSender): boolean {
   if (!sender?.id || sender.id !== chrome.runtime.id || sender.frameId !== 0) return false;
   const page = sender.url?.split(/[?#]/)[0];
-  return page === chrome.runtime.getURL("studio.html") || page === chrome.runtime.getURL("sidepanel.html");
+  return page === chrome.runtime.getURL("sidepanel.html");
 }
 
 async function downscaleScreenshotDataUrl(dataUrl: string): Promise<string | undefined> {
@@ -433,6 +470,43 @@ async function broadcastRunsToCityTabs(runs: readonly ActiveDeliveryRun[]): Prom
     if (tab.id === undefined) continue;
     void chrome.tabs.sendMessage(tab.id, { type: "CITY_PUSH_DELIVERY_STATUS", runs }).catch(() => {});
   }
+}
+
+async function registerCustomCityScript(
+  cityHost: string,
+  protocol?: "https" | "http",
+): Promise<boolean> {
+  const normalized = normalizeCityHost(cityHost, protocol);
+  if (!normalized) return false;
+  const origin = cityOriginPattern(normalized);
+  if (!isBuiltInCityHost(normalized.host)) {
+    const allowed = await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false);
+    if (!allowed) return false;
+  }
+  const scriptId = `zupost-city-${normalized.host.replace(/[^a-z0-9]/gi, "-")}`;
+  if (typeof chrome.scripting?.registerContentScripts === "function") {
+    try {
+      await chrome.scripting.unregisterContentScripts?.({ ids: [scriptId] }).catch(() => {});
+      await chrome.scripting.registerContentScripts([
+        {
+          id: scriptId,
+          matches: [origin],
+          js: ["content-scripts/zuchiangmai.js"],
+          runAt: "document_idle",
+          persistAcrossSessions: true,
+        },
+      ]);
+    } catch {}
+  }
+  if (chrome.tabs?.query) {
+    const tabs = await chrome.tabs.query({ url: [origin] }).catch(() => []);
+    for (const tab of tabs) {
+      if (tab.id !== undefined) {
+        await ensureCityBridgeInjected(tab.id);
+      }
+    }
+  }
+  return true;
 }
 
 async function saveXDraftOnCityTab(
@@ -559,7 +633,7 @@ async function scheduleOnCityTab(req: ServerScheduleRequest): Promise<
   | { readonly ok: true; readonly scheduled: ServerScheduleResult }
   | { readonly ok: false; readonly error: string }
 > {
-  const wireCreator = serializeWireCreators(req.creator);
+  const wireCreator = serializeWireCreators(req.creator, req.cityDid ? { cityDid: req.cityDid } : undefined);
   const cleanCreditText = req.creditText?.trim() ? req.creditText.trim().slice(0, 2000) : undefined;
   const { creator: _rawCreator, creditText: _rawCreditText, ...baseReq } = req;
   void _rawCreator;
@@ -676,7 +750,7 @@ export default defineBackground(() => {
 
   function visibleHandoff(raw: unknown, session?: CityIdentitySession) {
     const item = parseStudioHandoff(raw);
-    if (item?.newDraft && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
+    if ((item?.newDraft || item?.openChannels || item?.channel) && !item.scope && !item.draftId && !item.eventId && !item.clipText) return item;
     return item?.scope && item.scope === cityScopeKey(session) ? item : null;
   }
 
@@ -699,7 +773,10 @@ export default defineBackground(() => {
         },
       })
       .catch(() => null);
-    const draft = isRecord(reply) && reply.ok === true ? parseDraft(reply.data) : null;
+    const draft =
+      isRecord(reply) && reply.ok === true
+        ? parseDraft(reply.data, job.cityDid ? { cityDid: job.cityDid } : undefined)
+        : null;
     if (!draft) return false;
     const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
     const cache = readCachedCityPayload(raw[STORAGE_CITY_KEY]);
@@ -715,6 +792,35 @@ export default defineBackground(() => {
     const live = automaticJob(cache.session, rule, draft, job.automatic.tab);
     return live?.jobId === job.jobId && JSON.stringify(live.targets) === JSON.stringify(job.targets) &&
       JSON.stringify(live.work) === JSON.stringify(job.work);
+  }
+
+  async function currentCityPayload(): Promise<CachedCityPayload | undefined> {
+    const raw = await chrome.storage.local.get(STORAGE_CITY_KEY);
+    return readCachedCityPayload(raw[STORAGE_CITY_KEY]);
+  }
+
+  async function buildCurrentExtensionState(runsOverride?: readonly ActiveDeliveryRun[]) {
+    const [cached, browserAccounts, runs] = await Promise.all([
+      currentCityPayload(),
+      loadConnectedAccountsFromStorage(),
+      runsOverride ? Promise.resolve(runsOverride) : runner.getRuns(),
+    ]);
+    return buildExtensionStatePayload({
+      version: chrome.runtime.getManifest().version ?? "0.3.0",
+      ...(cached ? { bundle: cached, session: cached.session } : {}),
+      browserAccounts,
+      runs,
+    });
+  }
+
+  async function broadcastExtensionStateToCityTabs(runsOverride?: readonly ActiveDeliveryRun[]): Promise<void> {
+    if (!chrome.tabs?.query || !chrome.tabs?.sendMessage) return;
+    const state = await buildCurrentExtensionState(runsOverride);
+    const tabs = await findCityTabs();
+    for (const tab of tabs) {
+      if (tab.id === undefined) continue;
+      void chrome.tabs.sendMessage(tab.id, { type: "EXTENSION_STATE_UPDATED", state }).catch(() => {});
+    }
   }
 
   const runner = new SequentialRunner({
@@ -748,6 +854,7 @@ export default defineBackground(() => {
       }),
     onRunsChanged: (runs) => {
       void broadcastRunsToCityTabs(runs).catch(() => {});
+      void broadcastExtensionStateToCityTabs(runs).catch(() => {});
     },
     readBlobBytes: async (cid) => {
       const localBytes = await readCachedLocalMediaBytes(cid);
@@ -834,14 +941,90 @@ export default defineBackground(() => {
     await Promise.all(other.map((run) => runner.pauseRun(run.job.jobId)));
   }
 
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "local" && STORAGE_CONNECTED_ACCOUNTS_KEY in changes) {
+      void broadcastExtensionStateToCityTabs().catch(() => {});
+    }
+  });
+
+  interface FormRoute {
+    readonly windowId: number;
+    readonly tabId: number;
+    readonly documentId?: string;
+    readonly reqId?: string;
+    readonly panel: Promise<boolean>;
+  }
+  interface PendingForm extends FormRoute {
+    readonly handoff: StudioHandoffState;
+    fallbackId?: number;
+  }
+  const forms = new Map<number, PendingForm>();
+
+  async function openPanel(windowId: number): Promise<boolean> {
+    try {
+      if (chrome.sidePanel?.open) {
+        await chrome.sidePanel.open({ windowId });
+        return true;
+      }
+    } catch {}
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "CHECK_CHANNEL_PANEL", windowId });
+      return response?.visible === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function showFallback(form: PendingForm): Promise<void> {
+    const { windowId } = form;
+    const url = chrome.runtime.getURL("sidepanel.html") + "#channels";
+    const existing = (await chrome.tabs.query({ windowId })).find(tab =>
+      tab.windowId === windowId && (tab.url === url || tab.pendingUrl === url));
+    const tab = existing?.id !== undefined
+      ? await chrome.tabs.update(existing.id, { active: true })
+      : await chrome.tabs.create({ windowId, url, active: true });
+    if (tab?.id === undefined) throw Error("Cannot open ZuPost.");
+    form.fallbackId = tab.id;
+  }
+
+  async function channelForm(req: Extract<ExtensionRequest, {type: "CHANNEL_FORM_READY" | "GET_CHANNEL_FORM"}>,
+    sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
+    const form = forms.get(req.windowId);
+    const panel = sender?.id === chrome.runtime.id && !sender?.tab && (sender?.frameId === undefined || sender.frameId === 0) &&
+      sender?.url === chrome.runtime.getURL("sidepanel.html");
+    const allowed = form && (form.fallbackId === undefined ? panel : studioSender(sender)) &&
+      sender?.tab?.id === form.fallbackId &&
+      (!sender?.tab || sender.tab.windowId === form.windowId) &&
+      visibleHandoff(form.handoff, await currentSession()) && forms.get(req.windowId) === form;
+    if (req.type === "GET_CHANNEL_FORM") return { ok: true, handoff: allowed ? form.handoff : null };
+    if (!allowed || form.handoff.handoffId !== req.handoffId || form.handoff.channel !== req.channel)
+      return { ok: false, error: "No matching form." };
+    forms.delete(req.windowId);
+    if (form.reqId) {
+      await chrome.tabs.sendMessage(form.tabId, {
+        type: "ZUPOST_CHANNELS_RESULT", reqId: form.reqId, target: req.channel, status: "ready",
+      }, form.documentId ? { documentId: form.documentId } : { frameId: 0 }).catch(() => {});
+    }
+    return { ok: true, runs: [] };
+  }
+
   async function handleRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
     if (
       req.type === "BRIDGE_SYNC_CITY" ||
       req.type === "OPEN_STUDIO" ||
+      req.type === "OPEN_WORKSPACE" ||
+      req.type === "QUEUE_BATCH" ||
       req.type === "OPEN_SIDEPANEL" ||
       req.type === "CONSUME_STUDIO_HANDOFF"
     ) {
-      const operation = writes.then(() => executeRequest(req, sender));
+      const tab = sender?.tab;
+      const route = req.type === "OPEN_SIDEPANEL" && req.openChannels && parseOpenChannel(req.channel) &&
+        !req.draft && !req.drafts?.length && !req.draftId && !req.draftIds?.length && !req.autoQueue &&
+        !req.clipText && !req.newDraft && !req.eventId && !req.fromPath && tab?.id !== undefined && tab.windowId >= 0
+        ? { windowId: tab.windowId, tabId: tab.id, ...(sender?.documentId ? { documentId: sender.documentId } : {}),
+            ...(req.reqId ? { reqId: req.reqId } : {}), panel: openPanel(tab.windowId) }
+        : undefined;
+      const operation = writes.then(() => executeRequest(req, sender, route));
       writes = operation.then(() => {}, () => {});
       return operation;
     }
@@ -853,7 +1036,7 @@ export default defineBackground(() => {
     return { ok: true, runs: result.runs.filter((item) => canAccessDelivery(item.job, session)) };
   }
 
-  async function executeRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender): Promise<ExtensionResponse> {
+  async function executeRequest(req: ExtensionRequest, sender?: chrome.runtime.MessageSender, route?: FormRoute): Promise<ExtensionResponse> {
     if (
       req.type === "START_DELIVERY" ||
       req.type === "RETRY_TARGET" ||
@@ -949,70 +1132,150 @@ export default defineBackground(() => {
         const created = await chrome.tabs.create({ url: req.url, active: true });
         return { ok: true, openedTabId: created.id ?? -1 };
       }
+      case "GET_EXTENSION_STATE": {
+        const state = await buildCurrentExtensionState();
+        return { ok: true, state };
+      }
+      case "CHANNELS_UPDATED": {
+        void broadcastExtensionStateToCityTabs().catch(() => {});
+        return { ok: true, runs: [] };
+      }
+      case "REGISTER_CITY_CONTENT_SCRIPT": {
+        if (!extensionUiSender(sender)) {
+          return { ok: false, error: "Register custom cities from ZuPost." };
+        }
+        const registered = await registerCustomCityScript(req.cityHost, req.protocol);
+        return { ok: true, registered };
+      }
+      case "GET_CHANNEL_FORM":
+      case "CHANNEL_FORM_READY":
+        return channelForm(req, sender);
+      case "OPEN_WORKSPACE":
+      case "QUEUE_BATCH":
       case "OPEN_SIDEPANEL":
       case "OPEN_STUDIO": {
         const locked = Boolean(req.draft?.targetEditions?.length);
-        const isSidePanelOnly = req.type === "OPEN_SIDEPANEL" || locked;
-        let panelOpened = false;
-        if (isSidePanelOnly) {
-          const win = sender?.tab?.windowId ?? (await chrome.tabs.query({ active:true, currentWindow:true }).catch(() => []))[0]?.windowId;
-          if (win !== undefined && chrome.sidePanel?.open) {
-            panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
-          }
+        const isQueueBatch = req.type === "QUEUE_BATCH" || req.autoQueue === true;
+        const fromPath = req.fromPath;
+        const wantsWorkspaceTab =
+          req.type === "OPEN_WORKSPACE" ||
+          (req.type === "OPEN_STUDIO" && !locked) ||
+          (req.type !== "OPEN_SIDEPANEL" && Boolean(fromPath));
+        const win =
+          sender?.tab?.windowId ??
+          (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]?.windowId;
+        let panelOpened = route ? await route.panel : false;
+        if (!route && win !== undefined && chrome.sidePanel?.open) {
+          panelOpened = await chrome.sidePanel.open({ windowId: win }).then(() => true, () => false);
         }
         const scope = cityScopeKey(req.bundle?.session ?? await currentSession());
-        if ((req.draftId || req.draft || req.drafts?.length || req.eventId) && !scope) {
+        if (
+          req.type !== "OPEN_WORKSPACE" &&
+          (req.draftId || req.draft || req.drafts?.length || req.draftIds?.length || req.eventId) &&
+          !scope
+        ) {
           return { ok: false, error: "Reconnect the city account and open this draft again." };
         }
-        await runOpenStudioHandoff(req, {
-          openStudioTab: !isSidePanelOnly,
-          defaultSession: EMPTY_CITY_SESSION,
-          studioBaseUrl: chrome.runtime.getURL("studio.html"),
-          nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,
-          nowMs: () => Date.now(),
-          readCityCache: async () => {
-            const rawCity = await chrome.storage.local.get(STORAGE_CITY_KEY);
-            return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
-          },
-          writeCityCache: async (nextCity) => {
-            await pauseOtherSessions(nextCity.session);
-            const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
-            if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
-              await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
-            }
-            await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
-          },
-          writeHandoff: async (handoff) => {
-            await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
-          },
-          broadcastCityState: (nextCity) => {
-            chrome.runtime
-              .sendMessage({
-                type: "CITY_STATE_UPDATED",
-                ...nextCity,
-              })
-              .catch(() => {});
-          },
-          broadcastHandoff: (handoff) => {
-            chrome.runtime
-              .sendMessage({
-                type: "STUDIO_HANDOFF_UPDATED",
-                handoff: scope ? { ...handoff, scope } : handoff,
-              })
-              .catch(() => {});
-          },
-          queryStudioTabs: async (pattern) => chrome.tabs.query({ url: pattern }),
-          updateTab: async (tabId, props) => {
-            await chrome.tabs.update(tabId, props);
-          },
-          focusWindow: async (windowId) => {
-            await chrome.windows.update(windowId, { focused: true }).catch(() => {});
-          },
-          createTab: async (url) => {
-            await chrome.tabs.create({ url, active: true });
-          },
+        const requestedHost =
+          req.type === "OPEN_WORKSPACE" && req.cityHost
+            ? req.cityHost
+            : req.bundle?.session.cityHost ?? (await currentSession())?.cityHost ?? (await loadActiveCityHost());
+        const normalizedTarget = normalizeCityHost(
+          requestedHost || DEFAULT_CITY_HOST,
+          req.type === "OPEN_WORKSPACE" ? req.protocol : undefined,
+        );
+        const targetHost = normalizedTarget?.host ?? DEFAULT_CITY_HOST;
+        const targetProtocol = normalizedTarget?.protocol;
+        const targetOrigin = cityOriginFromEntry({
+          host: targetHost,
+          ...(targetProtocol ? { protocol: targetProtocol } : {}),
         });
-        if (locked && !panelOpened) await chrome.tabs.create({url:chrome.runtime.getURL("sidepanel.html"), active:true});
+        const workspaceBase = `${targetOrigin}/post`;
+        const wantsChannels = req.type === "OPEN_WORKSPACE" || req.type === "OPEN_SIDEPANEL";
+        const openChannels = wantsChannels && req.openChannels === true;
+        const channel = wantsChannels ? parseOpenChannel(req.channel) : undefined;
+        const { openChannels: _ignoredOpenChannels, channel: _ignoredChannel, ...baseReq } =
+          wantsChannels ? req : { ...req, openChannels: undefined, channel: undefined };
+        void _ignoredOpenChannels;
+        void _ignoredChannel;
+        await runOpenStudioHandoff(
+          {
+            ...baseReq,
+            ...(isQueueBatch ? { autoQueue: true } : {}),
+            ...(openChannels ? { openChannels: true } : {}),
+            ...(channel ? { channel } : {}),
+            ...(fromPath ? { fromPath } : {}),
+          },
+          {
+            openStudioTab: wantsWorkspaceTab,
+            defaultSession: EMPTY_CITY_SESSION,
+            studioBaseUrl: workspaceBase,
+            nextHandoffId: () => `handoff-${Date.now()}-${++handoffSeq}`,
+            nowMs: () => Date.now(),
+            readCityCache: async () => {
+              const rawCity = await chrome.storage.local.get(STORAGE_CITY_KEY);
+              return readCachedCityPayload(rawCity[STORAGE_CITY_KEY]);
+            },
+            writeCityCache: async (nextCity) => {
+              await pauseOtherSessions(nextCity.session);
+              const raw = await chrome.storage.local.get(STORAGE_HANDOFF_KEY);
+              if (raw[STORAGE_HANDOFF_KEY] && !visibleHandoff(raw[STORAGE_HANDOFF_KEY], nextCity.session)) {
+                await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
+              }
+              await chrome.storage.local.set({ [STORAGE_CITY_KEY]: nextCity });
+            },
+            writeHandoff: async (handoff) => {
+              if (route) {
+                const form: PendingForm = { ...route, handoff: scope ? { ...handoff, scope } : handoff };
+                forms.set(route.windowId, form);
+                try {
+                  if (!panelOpened) await showFallback(form);
+                } catch {
+                  forms.delete(route.windowId);
+                  throw Error("Cannot open ZuPost.");
+                }
+                setTimeout(() => {
+                  if (forms.get(route.windowId) === form) forms.delete(route.windowId);
+                }, 15000);
+                return;
+              }
+              await chrome.storage.local.set({ [STORAGE_HANDOFF_KEY]: scope ? { ...handoff, scope } : handoff });
+            },
+            broadcastCityState: (nextCity) => {
+              chrome.runtime
+                .sendMessage({
+                  type: "CITY_STATE_UPDATED",
+                  ...nextCity,
+                })
+                .catch(() => {});
+            },
+            broadcastHandoff: (handoff) => {
+              if (route) {
+                void chrome.runtime.sendMessage({ type: "CHANNEL_FORM_UPDATED", windowId: route.windowId }).catch(() => {});
+                return;
+              }
+              chrome.runtime
+                .sendMessage({
+                  type: "STUDIO_HANDOFF_UPDATED",
+                  handoff: scope ? { ...handoff, scope } : handoff,
+                })
+                .catch(() => {});
+            },
+            queryStudioTabs: async (pattern) => chrome.tabs.query({ url: pattern }),
+            updateTab: async (tabId, props) => {
+              await chrome.tabs.update(tabId, props);
+            },
+            focusWindow: async (windowId) => {
+              await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+            },
+            createTab: async (url) => {
+              await chrome.tabs.create({ url: fromPath ? cityWorkspaceUrl(targetHost, { ...(targetProtocol ? { protocol: targetProtocol } : {}), fromPath }) : url, active: true });
+            },
+          },
+        );
+        if (locked && !panelOpened) {
+          await chrome.tabs.create({ url: chrome.runtime.getURL("sidepanel.html"), active: true });
+        }
         return { ok: true, runs: [] };
       }
       case "CONSUME_STUDIO_HANDOFF": {
@@ -1034,10 +1297,12 @@ export default defineBackground(() => {
         const prevCity = readCachedCityPayload(rawPrev[STORAGE_CITY_KEY]);
         const handoff = visibleHandoff(rawPrev[STORAGE_HANDOFF_KEY], req.session);
         if (!handoff && rawPrev[STORAGE_HANDOFF_KEY]) await chrome.storage.local.remove(STORAGE_HANDOFF_KEY);
-        const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d) ?? d);
+        const cityCtx = cityCreditContextFromSession(req.session, req.entities);
+        const normalizedDrafts = (req.drafts ?? []).map((d) => parseDraft(d, cityCtx) ?? d);
         const mergedDrafts = mergeCityDraftLists(
           sameCityScope(req.session, prevCity?.session) ? prevCity?.drafts ?? [] : [],
           normalizedDrafts,
+          cityCtx,
         );
         const mergedPosted = mergeLocalReceiptsIntoPosted(req.posted ?? [], localReceipts);
         const normalizedMaterials = normalizeMaterialUrls(req.materials, req.session.cityHost);
@@ -1052,6 +1317,17 @@ export default defineBackground(() => {
           syncedAt: Date.now(),
         };
         await chrome.storage.local.set({ [STORAGE_CITY_KEY]: payload });
+        const cityEntry = cityEntryFromSession(req.session, payload.syncedAt ?? Date.now());
+        if (cityEntry) {
+          const origin = cityOriginPattern(cityEntry);
+          const trusted =
+            isBuiltInCityHost(cityEntry.host) ||
+            (await chrome.permissions?.contains?.({ origins: [origin] }).catch(() => false));
+          if (trusted) {
+            const existingCities = await loadCityRegistry().catch(() => []);
+            await saveCityRegistry(upsertCityEntry(existingCities, cityEntry)).catch(() => {});
+          }
+        }
         const tab = sender?.tab?.id;
         if (
           tab !== undefined &&
@@ -1073,6 +1349,7 @@ export default defineBackground(() => {
             ...payload,
           })
           .catch(() => {});
+        void broadcastExtensionStateToCityTabs().catch(() => {});
         return {
           ok: true,
           session: payload.session,

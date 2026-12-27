@@ -124,7 +124,7 @@ function renderMarkedInlineNodes(
   }
   const normalized: CityArticleTextMark[] = [];
   for (const rawMark of marks) {
-    const parsed = parseArticleMark(rawMark, text.length);
+    const parsed = parseArticleMark(rawMark, text);
     if (parsed) normalized.push(parsed);
   }
   if (normalized.length === 0) {
@@ -650,7 +650,11 @@ export function AssetLightbox(props: AssetLightboxProps): ReactNode {
         ) : (
           <div className="zp-deck-fallback-slide">
             <div className="zp-deck-fallback-kicker">
-              {loadingSlides ? t("modal.loadingSlides") : `${item.eventTitle ?? "ZuChiangMai"} · P${slidePage}`}
+              {loadingSlides
+                ? t("modal.loadingSlides")
+                : item.eventTitle?.trim()
+                  ? `${item.eventTitle.trim()} · P${slidePage}`
+                  : `P${slidePage}`}
             </div>
             <div className="zp-deck-fallback-title">
               {activeChapterForSlide &&

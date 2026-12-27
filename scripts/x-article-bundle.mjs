@@ -205,7 +205,7 @@ export function createArticleFixture(session) {
 
   async function verify({ send, runs, waitFor, job, pictures, loadTab }) {
     const start = async (target) => {
-      const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("studio.html") };
+      const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("sidepanel.html") };
       const result = await send({ type: "START_DELIVERY", job: { ...target, directXArticles: true } }, sender);
       assert.equal(result.ok, true, result.error);
     };

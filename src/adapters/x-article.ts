@@ -305,7 +305,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     return text.normalize("NFC").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, "");
   }
 
-  function layout(root: Element | DocumentFragment, check: XArticleCheck, lexicalSource = false) {
+  function layout(root: Element | DocumentFragment, check: XArticleCheck, lexicalSource = false, readBold = check.mode === "readback") {
     const slots: Array<{
       offset: number;
       token?: string;
@@ -318,13 +318,20 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     const headings: string[] = [];
     const chunks: string[] = [];
     const words: string[] = [];
+    const bold = new Set<number>();
     let length = 0;
-    function visit(node: Node): void {
+    function visit(node: Node, parent = node.parentElement): void {
       if (node.nodeType === Node.TEXT_NODE) {
         const text = compact(node.nodeValue ?? "");
         words.push(node.nodeValue ?? "");
         if (text) {
           chunks.push(text);
+          if (readBold && parent) {
+            const weight = parent.isConnected ? getComputedStyle(parent).fontWeight : "";
+            if (parent.closest("strong,b") || weight === "bold" || weight === "bolder" || Number(weight) >= 600) {
+              for (let i = 0; i < text.length; i++) bold.add(length + i);
+            }
+          }
           length += text.length;
         }
         return;
@@ -338,7 +345,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       if (mediaSection || imageBlock || node.matches('figure,[data-lexical-decorator="true"],img,[data-testid="tweetPhoto"]')) {
         const img = node instanceof HTMLImageElement ? node : node.querySelector("img");
         if (img && (img.src.includes("/emoji/") || img.classList.contains("Emoji"))) {
-          visit(document.createTextNode(img.alt));
+          visit(document.createTextNode(img.alt), img);
           return;
         }
         if (!img && node.querySelector("hr")) return;
@@ -392,7 +399,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
       if (block) words.push(" ");
     }
     for (const node of root.childNodes) visit(node);
-    return { text: chunks.join(""), words: normalize(words.join("").normalize("NFC").replace(/[\u200b\ufeff]/g, "")), slots, links, headings };
+    return { text: chunks.join(""), words: normalize(words.join("").normalize("NFC").replace(/[\u200b\ufeff]/g, "")), slots, links, headings, bold };
   }
 
   function inspect(check: XArticleCheck, title: HTMLElement, body: HTMLElement): InjectResult {
@@ -402,7 +409,7 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     const template = document.createElement("template");
     template.innerHTML = check.html;
     let wanted = layout(template.content, check, lexical);
-    const actual = layout(body, check);
+    const actual = layout(body, check, false, wanted.bold.size > 0);
     const paragraphCaptions = !lexical && check.legacyHtml && (actual.text !== wanted.text || actual.words !== wanted.words);
     if (paragraphCaptions && check.legacyHtml) {
       template.innerHTML = check.legacyHtml;
@@ -413,6 +420,9 @@ async function runXArticleMainWorld(request?: ArticleInjectPayload | XArticleMed
     }
     if (JSON.stringify(wanted.links) !== JSON.stringify(actual.links)) return failure("Check the links in the X draft.", "save-pending");
     if (JSON.stringify(wanted.headings) !== JSON.stringify(actual.headings)) return failure("Check the headings in the X draft.", "save-pending");
+    for (const i of wanted.bold) {
+      if (!actual.bold.has(i)) return failure("Check the bold text in the X draft. Your edits are intact.", "save-pending");
+    }
     const covers = coverImages(body);
     const needsCover = check.cover && !covers.length;
     if (covers.length > (check.cover ? 1 : 0) || covers.some((img) => !hasImage(img, check.mode === "readback"))) {

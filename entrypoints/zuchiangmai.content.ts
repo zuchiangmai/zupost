@@ -1,6 +1,7 @@
 import { DRAFT_WAIT_MS, matchesDraftRoute, UNCONFIRMED_DRAFT } from "../src/core/x-draft-rpc.ts";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import {
+  cityCreditContextFromSession,
   isRecord,
   parseCityStatePayload,
   parseDraft,
@@ -9,7 +10,7 @@ import {
 
 import { cityScopeKey, canAccessDelivery, sameCityScope } from "../src/core/city-scope.ts";
 import type { CityBridgeBundle } from "../src/contracts/composer.ts";
-import type { ActiveDeliveryRun } from "../src/contracts/messages.ts";
+import type { ActiveDeliveryRun, ExtensionStatePayloadWire } from "../src/contracts/messages.ts";
 
 export { parseDraft };
 
@@ -44,10 +45,59 @@ export default defineContentScript({
       }
     };
 
+    const owner = crypto.randomUUID();
     try {
+      document.documentElement.dataset.zupostOwner = owner;
       document.documentElement.dataset.zupostExtension = chrome.runtime.getManifest().version;
       document.documentElement.dataset.zupostEditions = "1";
+      document.documentElement.dataset.zupostWorkspace = "post";
     } catch {}
+
+    const postExtensionState = (state: ExtensionStatePayloadWire): void => {
+      window.postMessage(
+        {
+          channel: BRIDGE_CHANNEL,
+          direction: "from-extension",
+          type: "ZUPOST_EXTENSION_STATE",
+          payload: state,
+        },
+        window.location.origin,
+      );
+    };
+
+    const requestAndPostExtensionState = (): void => {
+      if (!runtimeAlive()) {
+        cleanup();
+        return;
+      }
+      try {
+        void Promise.resolve(chrome.runtime.sendMessage({ type: "GET_EXTENSION_STATE" }))
+          .then((resp: unknown) => {
+            if (isRecord(resp) && resp.ok === true && isRecord(resp.state)) {
+              const rawState = resp.state;
+              const channels = Array.isArray(rawState.channels) ? rawState.channels : [];
+              const runs = Array.isArray(rawState.runs) ? rawState.runs : [];
+              postExtensionState({
+                version: typeof rawState.version === "string" ? rawState.version : chrome.runtime.getManifest().version,
+                channels,
+                runs,
+              });
+            }
+          })
+          .catch(() => {
+            if (!runtimeAlive()) cleanup();
+          });
+      } catch {
+        cleanup();
+      }
+    };
+
+    const currentNonPostPath = (): string | undefined => {
+      const path = window.location.pathname;
+      if (/^\/post(?:\/|$)/.test(path)) return undefined;
+      const combined = `${path}${window.location.search}`;
+      return combined.startsWith("/") && !combined.startsWith("//") ? combined.slice(0, 500) : undefined;
+    };
 
     const safeRespond = (
       sendResponse: (response?: unknown) => void,
@@ -83,16 +133,26 @@ export default defineContentScript({
         );
       });
 
+    const report = (reqId: string, target: string, status: "ready" | "failed"): void => {
+      window.postMessage({ channel: BRIDGE_CHANNEL, direction: "from-extension", type: "ZUPOST_CHANNELS_RESULT",
+        reqId, target, status }, window.location.origin);
+    };
+
     const safeSend = (msg: Readonly<Record<string, unknown>>): void => {
       if (!runtimeAlive()) {
         cleanup();
         return;
       }
       try {
-        void chrome.runtime.sendMessage(msg).catch(() => {
+        const fail = (): void => {
+          if (typeof msg.reqId === "string" && typeof msg.channel === "string") report(msg.reqId, msg.channel, "failed");
           if (!runtimeAlive()) cleanup();
-        });
+        };
+        void chrome.runtime.sendMessage(msg).then((res: unknown) => {
+          if (isRecord(res) && res.ok === false) fail();
+        }, fail);
       } catch {
+        if (typeof msg.reqId === "string" && typeof msg.channel === "string") report(msg.reqId, msg.channel, "failed");
         cleanup();
       }
     };
@@ -128,8 +188,22 @@ export default defineContentScript({
         return;
       }
 
-      if (msg.type === "ZUPOST_OPEN_STUDIO" || msg.type === "ZUPOST_OPEN_SIDEPANEL") {
-        const openType = msg.type === "ZUPOST_OPEN_SIDEPANEL" ? "OPEN_SIDEPANEL" : "OPEN_STUDIO";
+      if (msg.type === "ZUPOST_REQUEST_EXTENSION_STATE") {
+        requestAndPostExtensionState();
+        return;
+      }
+
+      if (
+        msg.type === "ZUPOST_OPEN_STUDIO" ||
+        msg.type === "ZUPOST_OPEN_SIDEPANEL" ||
+        msg.type === "ZUPOST_QUEUE_BATCH"
+      ) {
+        const openType =
+          msg.type === "ZUPOST_QUEUE_BATCH"
+            ? "QUEUE_BATCH"
+            : msg.type === "ZUPOST_OPEN_SIDEPANEL"
+              ? "OPEN_SIDEPANEL"
+              : "OPEN_STUDIO";
         const parsed = parseOpenStudioBridgeMessage(msg);
         if (!parsed) return;
         if (parsed.bundle && parsed.bundle.session.cityHost !== window.location.host) return;
@@ -152,15 +226,30 @@ export default defineContentScript({
             current = incoming;
           }
         }
-        if (openType === "OPEN_STUDIO" && (parsed.draft || parsed.drafts?.length || parsed.draftId || parsed.eventId) && !cityScopeKey(current?.session)) return;
+        if (
+          (openType === "OPEN_STUDIO" || openType === "QUEUE_BATCH") &&
+          (parsed.draft || parsed.drafts?.length || parsed.draftIds?.length || parsed.draftId || parsed.eventId) &&
+          !cityScopeKey(current?.session)
+        ) {
+          return;
+        }
         const approved = current?.drafts.find(item => !parsed.draft?.targetEditions && item.autoFill && item.id === parsed.draft?.id &&
           item.updatedAt === parsed.draft.updatedAt && item.title === parsed.draft.title &&
           item.lead === parsed.draft.lead && JSON.stringify(item.articleBlocks) === JSON.stringify(parsed.draft.articleBlocks));
+        const fromPath = openType === "OPEN_SIDEPANEL" ? parsed.fromPath : (parsed.fromPath ?? currentNonPostPath());
         safeSend({
           type: openType,
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels && parsed.channel &&
+            typeof msg.reqId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(msg.reqId) ? { reqId: msg.reqId } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels && parsed.newDraft ? { newDraft: true } : {}),
+          ...(fromPath ? { fromPath } : {}),
           ...(parsed.articleLang ? { articleLang: parsed.articleLang } : {}),
           ...(parsed.eventId ? { eventId: parsed.eventId } : {}),
           ...(parsed.draftId ? { draftId: parsed.draftId } : {}),
+          ...(parsed.draftIds ? { draftIds: parsed.draftIds } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.openChannels ? { openChannels: true } : {}),
+          ...(openType === "OPEN_SIDEPANEL" && parsed.channel ? { channel: parsed.channel } : {}),
+          ...(openType === "QUEUE_BATCH" || parsed.autoQueue ? { autoQueue: true } : {}),
           ...(parsed.draft ? { draft: approved ?? parsed.draft } : {}),
           ...(parsed.drafts ? { drafts: parsed.drafts } : {}),
           ...(current ? { bundle: current } : {}),
@@ -188,6 +277,12 @@ export default defineContentScript({
       sendResponse: (response?: unknown) => void,
     ): boolean => {
       if (!isRecord(rawMsg) || typeof rawMsg.type !== "string") return false;
+      if (rawMsg.type === "ZUPOST_CHANNELS_RESULT" && typeof rawMsg.reqId === "string" &&
+          typeof rawMsg.target === "string" && rawMsg.status === "ready") {
+        report(rawMsg.reqId, rawMsg.target, rawMsg.status);
+        safeRespond(sendResponse, { ok: true });
+        return false;
+      }
       if (rawMsg.type === "CITY_PUSH_DELIVERY_STATUS" && Array.isArray(rawMsg.runs)) {
         if (!current?.session || !cityScopeKey(current.session)) {
           safeRespond(sendResponse, { ok: false });
@@ -208,6 +303,18 @@ export default defineContentScript({
         safeRespond(sendResponse, { ok: true });
         return false;
       }
+      if (rawMsg.type === "EXTENSION_STATE_UPDATED" && isRecord(rawMsg.state)) {
+        const rawState = rawMsg.state;
+        const channels = Array.isArray(rawState.channels) ? rawState.channels : [];
+        const runs = Array.isArray(rawState.runs) ? rawState.runs : [];
+        postExtensionState({
+          version: typeof rawState.version === "string" ? rawState.version : chrome.runtime.getManifest().version,
+          channels,
+          runs,
+        });
+        safeRespond(sendResponse, { ok: true });
+        return false;
+      }
       if (rawMsg.type === "CITY_PULL_STATE") {
         window.postMessage(
           {
@@ -217,6 +324,7 @@ export default defineContentScript({
           },
           window.location.origin,
         );
+        requestAndPostExtensionState();
         safeRespond(sendResponse, { ok: true });
         return false;
       }
@@ -231,8 +339,9 @@ export default defineContentScript({
           safeRespond(sendResponse, { ok: false });
           return false;
         }
+        const cityCtx = cityCreditContextFromSession(current?.session, current?.entities) ?? { cityDid };
         void callCityRpc("ZUPOST_CHECK_DRAFT", { cityDid, viewerDid, draftId, revision }).then((res) =>
-          safeRespond(sendResponse, { ok: res.ok === true, data: res.ok ? parseDraft(res.data) : null }),
+          safeRespond(sendResponse, { ok: res.ok === true, data: res.ok ? parseDraft(res.data, cityCtx) : null }),
         );
         return true;
       }
@@ -306,6 +415,13 @@ export default defineContentScript({
     };
 
     const cleanup = (): void => {
+      const data = document.documentElement.dataset;
+      if (data.zupostOwner === owner) {
+        delete data.zupostOwner;
+        delete data.zupostExtension;
+        delete data.zupostEditions;
+        delete data.zupostWorkspace;
+      }
       window.removeEventListener("message", onWindowMessage);
       try {
         chrome.runtime.onMessage.removeListener(onRuntimeMessage);
@@ -335,5 +451,6 @@ export default defineContentScript({
       },
       window.location.origin,
     );
+    requestAndPostExtensionState();
   },
 });

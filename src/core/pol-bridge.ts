@@ -714,13 +714,36 @@ export function subscribeStudioHandoffUpdates(onHandoff: (handoff: StudioHandoff
   if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) {
     return () => {};
   }
-  const listener = (raw: unknown): void => {
-    if (!isRecord(raw) || raw.type !== "STUDIO_HANDOFF_UPDATED") return;
+  let active = true;
+  let windowId: number | undefined;
+  let isPanel = false;
+  const pull = async (): Promise<void> => {
+    if (windowId === undefined) return;
+    const res = await sendExtensionRequest({ type: "GET_CHANNEL_FORM", windowId });
+    if (active && res.ok && "handoff" in res && res.handoff) onHandoff(res.handoff);
+  };
+  if (chrome.windows?.getCurrent) {
+    void Promise.all([chrome.windows.getCurrent(), chrome.tabs.getCurrent()]).then(([win, tab]) => {
+      windowId = win.id;
+      isPanel = !tab;
+      if (active) void pull();
+    });
+  }
+  const listener = (raw: unknown, _sender: chrome.runtime.MessageSender, respond: (response: object) => void): void => {
+    if (!isRecord(raw)) return;
+    if (raw.windowId === windowId && windowId !== undefined) {
+      if (raw.type === "CHECK_CHANNEL_PANEL" && isPanel && document.visibilityState === "visible") respond({ visible: true });
+      if (raw.type === "CHANNEL_FORM_UPDATED") void pull();
+    }
+    if (raw.type !== "STUDIO_HANDOFF_UPDATED") return;
     const handoff = parseStudioHandoff(raw.handoff);
     if (handoff) onHandoff(handoff);
   };
   chrome.runtime.onMessage.addListener(listener);
-  return () => chrome.runtime.onMessage.removeListener(listener);
+  return () => {
+    active = false;
+    chrome.runtime.onMessage.removeListener(listener);
+  };
 }
 
 export function subscribeChannelSessionChanges(onChange: () => void): () => void {
@@ -888,7 +911,7 @@ export async function requestCityEditorialSuggestions(req: EditorialSuggestReque
           : `${firstLong.replace(/[.!]+$/, "")}, keeping sub-second response times completely offline.`;
       out.push({
         id: `demo-sug-text-${Date.now()}`,
-        authorLabel: "City Editor",
+        authorLabel: "Suggested edit",
         kind: "replace-text",
         summary: hasCjk ? "润色首段核心现场细节" : "Tighten opening detail",
         targetText: firstLong,
@@ -908,7 +931,7 @@ export async function requestCityEditorialSuggestions(req: EditorialSuggestReque
       const anchor = paragraphs[Math.min(1, Math.max(0, paragraphs.length - 1))];
       out.push({
         id: `demo-sug-fig-${unusedPhoto.asset.cid}`,
-        authorLabel: "City Archive",
+        authorLabel: "Archive",
         kind: "insert-figure",
         summary: `${/[\u4e00-\u9fff]/.test(req.plainText) ? "插入新入库现场图" : "Add Archive photo"}: ${unusedPhoto.title}`,
         ...(anchor ? { targetText: anchor } : {}),

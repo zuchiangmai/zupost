@@ -570,7 +570,7 @@ test("X Articles Draft.js with internal selection state, prepended lead, multi-i
 
 test("Substack, LinkedIn Article, Medium, and Reddit preserve inline images interleaved with text instead of dropping images or piling them on top", async () => {
   const rawHtml = [
-    "<p>First section text.</p>",
+    "<p>First <strong>section</strong> text.</p>",
     '<img data-cid="fig-1" alt="First visual" />',
     "<p>Second section text.</p>",
     '<img data-cid="fig-2" alt="Second visual" />',
@@ -658,6 +658,7 @@ test("Substack, LinkedIn Article, Medium, and Reddit preserve inline images inte
 
     const res = await evaluateInPage(win, fn.toString(), [payload]);
     assert.ok(isInjectResult(res) && res.ok);
+    assert.equal(editor.querySelector("strong")?.textContent, "section", channel);
     const fullOrder = Array.from(editor.querySelectorAll("p, img"))
       .map((n) => (n.tagName.toLowerCase() === "img" ? `IMG:${n.getAttribute("alt")}` : (n.textContent ?? "").trim()))
       .filter(Boolean);

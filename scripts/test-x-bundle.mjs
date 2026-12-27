@@ -256,7 +256,7 @@ async function verifyOfficialDrafts() {
     owner: ["me", "city", "delegated"][i],
     ...(i === 2 ? { holder: "did:zu:team" } : {}),
   }));
-  const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("studio.html") };
+  const sender = { id: chrome.runtime.id, frameId: 0, url: chrome.runtime.getURL("sidepanel.html") };
   await chrome.storage.local.set({
     zupost_city_cache_v1: {
       session: { ...identity, activeEntityId: "city:main", activeEntityName: "Team", xDraftApi: true },
